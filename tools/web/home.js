@@ -170,22 +170,24 @@
   async function saveRules(list) {             // refused: the rows are drawn again from the Pi's list (a flipped switch flips back)
     if (!(await cmd({ cmd: 'rules', rules: list }))) { const b = $h('#ov-rules'); if (b) delete b.dataset.sig; }
   }
+  let plugName = 'the smart plug';
   function renderRules(R, bs) {
     const box = $h('#ov-rules');
     if (!R) return;
+    plugName = R.light_name || 'the smart plug';
     const names = Object.fromEntries(bs.map((b) => [b.key, b.name]));
     const list = R.list || [];
     const rows = list.map((r, i) => {
       const st = (R.state || {})[r.id] || {};
       const flip = (k) => { const c = list.map((x) => ({ ...x })); c[i][k] = !c[i][k]; saveRules(c); };
       const act = (k, label, ready) => el('button', { type: 'button', className: `ov-act${r[k] ? ' on' : ''}`, title: ready === false ? `${label}: set it up in Settings first` : label,
-        textContent: label + (ready === false && r[k] ? ' (not set up)' : ''), onclick: () => flip(k) });
+        textContent: label + (ready === false && r[k] ? ' (off in Settings)' : ''), onclick: () => flip(k) });
       return el('div', { className: `ov-rule${st.on ? ' firing' : ''}${r.on ? '' : ' off'}` },
         el('label', { className: 'switch inline' }, el('input', { type: 'checkbox', checked: r.on, onchange: () => flip('on') }),
           el('span', { className: 'track' }, el('span', { className: 'knob' }))),
         el('div', { className: 'ov-rule-main' }, el('b', { textContent: r.name + (st.on ? ' · ON now' : '') }),
           el('div', { className: 'muted small', textContent: ruleText(r, names) })),
-        el('div', { className: 'ov-acts' }, act('notify', 'Phone', R.notify_ready), act('light', 'Light', R.light_ready), act('buzz', 'Board LED + buzzer')),
+        el('div', { className: 'ov-acts' }, act('notify', 'Phone', R.notify_ready), act('light', R.light_name || 'Smart plug', R.light_ready), act('buzz', 'Board LED + buzzer')),
         el('button', { type: 'button', className: 'ghost small', textContent: 'Edit', onclick: () => { editing = { ...r, boards: [...r.boards] }; renderEditor(bs, list); } }),
         el('button', { type: 'button', className: 'ghost small', textContent: '✕', title: 'Delete this alert',
           onclick: () => { if (confirm(`Delete the alert '${r.name}'?`)) saveRules(list.filter((x) => x.id !== r.id)); } }));
@@ -194,10 +196,10 @@
       editing = { id: null, name: '', boards: [], need: 'any', where: 'any', sure: 'likely', notify: true, light: false, buzz: false, on: true };
       renderEditor(bs, list);
     } });
-    const sig = JSON.stringify([list, R.state, R.notify_ready, R.light_ready, bs.map((b) => [b.key, b.name])]);
+    const sig = JSON.stringify([list, R.state, R.notify_ready, R.light_ready, R.light_name, bs.map((b) => [b.key, b.name])]);
     if (box.dataset.sig === sig) return;        // a tap on a button being replaced is lost (phones)
     box.dataset.sig = sig;
-    box.replaceChildren(...(rows.length ? rows : [el('p', { className: 'muted', textContent: 'No alerts: nothing notifies you or switches the light.' })]), add);
+    box.replaceChildren(...(rows.length ? rows : [el('p', { className: 'muted', textContent: 'No alerts: nothing notifies you or switches the smart plug.' })]), add);
   }
   function renderEditor(bs, list) {
     const box = $h('#ov-editor');
@@ -222,7 +224,7 @@
       el('label', { className: 'field' }, el('span', { textContent: 'How many must see it' }), sel(needOpts, r.need, (v) => { r.need = /^\d+$/.test(v) ? Number(v) : v; })),
       el('label', { className: 'field' }, el('span', { textContent: 'Where' }), sel(Object.entries(whereText), r.where, (v) => { r.where = v; })),
       el('label', { className: 'field' }, el('span', { textContent: 'How sure' }), sel(Object.entries(sureText), r.sure || 'likely', (v) => { r.sure = v; })),
-      el('div', { className: 'ov-ed-acts' }, ...[['notify', 'Phone notification'], ['light', 'Switch the light'], ['buzz', "Hub's LED + buzzer"]].map(([k, t]) =>
+      el('div', { className: 'ov-ed-acts' }, ...[['notify', 'Phone notification'], ['light', `Switch ${plugName}`], ['buzz', "Hub's LED + buzzer"]].map(([k, t]) =>
         el('label', {}, el('input', { type: 'checkbox', checked: r[k], onchange: (e) => { r[k] = e.target.checked; } }), el('span', { textContent: t })))),
       el('div', { className: 'ov-ed-btns' },
         el('button', { type: 'button', textContent: 'Save', onclick: async () => {

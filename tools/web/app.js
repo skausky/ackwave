@@ -315,12 +315,14 @@ function renderLight(l) {
   hl.hidden = !l.enabled;
   if (l.enabled) {
     const fail = l.last && !l.last.ok;
-    hl.textContent = l.live === false ? 'Light: waits for the board (no board, no switching)'
-      : `Light: ${l.busy ? 'switching…' : l.state}` + (fail ? ` · last call failed (${l.last.msg})` : '');
+    const nm = l.name || 'Smart plug';
+    hl.textContent = l.live === false ? `${nm}: waits for the board (no board, no switching)`
+      : `${nm}: ${l.busy ? 'switching…' : l.state}` + (fail ? ` · last call failed (${l.last.msg})` : '');
     hl.style.color = fail ? 'var(--motion)' : '';
   }
   if (page !== 'settings') return;
   if (document.activeElement !== $('#light-on')) $('#light-on').checked = l.enabled;
+  if (document.activeElement !== $('#light-name')) $('#light-name').value = l.name && l.name !== 'Smart plug' ? l.name : '';
   for (const [id, host] of [['#light-on-url', l.on_host], ['#light-off-url', l.off_host]]) {
     const e = $(id);
     e.dataset.saved = host ? `saved · goes to ${host} (paste a new one to replace it)` : '';
@@ -333,7 +335,7 @@ function renderLight(l) {
     sel.value = String(l.off_after);
   }
   $('#light-state').textContent = !l.enabled ? '' : l.live === false
-    ? '· acts only while the board is connected (tests still work)' : `· light is ${l.state}`;
+    ? '· acts only while the board is connected (tests still work)' : `· ${l.name || 'it'} is ${l.state}`;
   $('#light-test-on').disabled = !l.on_host;
   $('#light-test-off').disabled = !l.off_host;
   const last = $('#light-last');
@@ -350,7 +352,7 @@ $('#light-on').onchange = async (e) => {
   else { $('#light-on-url').value = ''; $('#light-off-url').value = ''; }
 };
 $('#light-save').onclick = async () => {
-  const body = { cmd: 'light', off_after: +$('#light-after').value };
+  const body = { cmd: 'light', off_after: +$('#light-after').value, name: $('#light-name').value.trim() };
   const on = $('#light-on-url').value.trim(), off = $('#light-off-url').value.trim();
   if (on) body.on_url = on;
   if (off) body.off_url = off;

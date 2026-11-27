@@ -408,10 +408,10 @@ class Dashboard:
                                      for m, d in bc.items() if isinstance(m, str) and MAC_RE.fullmatch(m) and isinstance(d, dict)}
         state.devices.allow_boards = self.cfg['peer_links']   # the hub's own board links follow it too
         state.devices.known_boards = set(self.cfg['paired'])  # boards even when their hello isn't heard
-        # Light on motion: web hooks called when motion starts / the room goes still
+        # Smart plug on motion: web hooks called when motion starts / the room goes still
         if demo:                         # a light that only pretends: the demo shows the automation
             self.light = Light(dict(enabled=True, on_url='http://demo.invalid/on', off_url='http://demo.invalid/off',
-                                    off_after=20), call=lambda url: (True, 'demo'), run=light_run)
+                                    off_after=20, name='Desk lamp'), call=lambda url: (True, 'demo'), run=light_run)
         else:
             self.light = Light(got.get('light') if isinstance(got.get('light'), dict) else None,
                                call=light_call, run=light_run)
@@ -2212,8 +2212,9 @@ class Dashboard:
         was = self.light.on
         self.light.update(bool(light_rules))
         if self.light.on != was and self.light.on is not None and self.light.cfg.get('enabled'):
-            self._event('automation', f"Light on · {', '.join(r['name'] for r in light_rules)}" if self.light.on
-                        else 'Light off · its alerts are quiet', 'light', important=True)
+            nm = self.light.cfg['name']
+            self._event('automation', f"{nm} on · {', '.join(r['name'] for r in light_rules)}" if self.light.on
+                        else f'{nm} off · its alerts are quiet', 'light', important=True)
         now = time.monotonic()
         if ext and (not self.ext_sent or now - self.ext_at >= EXT_EVERY_S):
             self.s.outbox.append('EXT,1')
@@ -2553,14 +2554,14 @@ class Dashboard:
                     msg += ' (switch on per-link analysis for them to count)'
             elif what == 'light':
                 try:
-                    self.light.set(**{k: c.get(k) for k in ('enabled', 'on_url', 'off_url', 'off_after')})
+                    self.light.set(**{k: c.get(k) for k in ('enabled', 'on_url', 'off_url', 'off_after', 'name')})
                 except (ValueError, TypeError) as e:
                     return False, str(e) if isinstance(e, ValueError) else 'bad light setting'
                 self._save_settings()
                 cf = self.light.cfg
-                msg = ('Light on motion: off' if not cf['enabled'] else
-                       'Light on motion: on, off as soon as the room is still' if not cf['off_after'] else
-                       f"Light on motion: on, off after {fmt_age(cf['off_after'])} of stillness")
+                msg = (f"{cf['name']}: off" if not cf['enabled'] else
+                       f"{cf['name']}: on with its alerts, off as soon as they are quiet" if not cf['off_after'] else
+                       f"{cf['name']}: on with its alerts, off after {fmt_age(cf['off_after'])} quiet")
             elif what == 'teach':                        # record labelled seconds of one board's features
                 board, label = c.get('which'), c.get('label')
                 secs = c.get('secs', 30)
@@ -2829,7 +2830,7 @@ class Dashboard:
                        sat_cmds={m: self._sat_cmd_view(m) for m in self.sats},
                        rules=dict(list=self.cfg.get('rules') or [], state=self.trig.view(time.time()),
                                   notify_ready=bool(self.notify.cfg.get('enabled') and self.notify.cfg.get('token')),
-                                  light_ready=bool(self.light.cfg.get('enabled'))),
+                                  light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
                        teach=self._teach_view(),
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],
