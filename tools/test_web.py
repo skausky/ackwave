@@ -111,7 +111,12 @@ def main():
                 {'off_after': [5]}, {'on_url': 7}):
         assert not dl.command(dict(cmd='light', **bad))[0], bad
     assert dl.command({'cmd': 'light', 'enabled': True, 'on_url': on, 'off_url': off, 'off_after': 30})[0]
-    assert json.load(open(lpath))['light'] == {'enabled': True, 'on_url': on, 'off_url': off, 'off_after': 30}
+    assert json.load(open(lpath))['light'] == {'enabled': True, 'on_url': on, 'off_url': off, 'off_after': 30,
+                                             'name': 'Smart plug'}
+    assert dl.command({'cmd': 'light', 'name': '  Desk\n lamp  '})[0] and dl.light.cfg['name'] == 'Desk lamp'
+    assert dl.fast(30)['header']['light']['name'] == 'Desk lamp' and dl.slow(30)['rules']['light_name'] == 'Desk lamp'
+    assert dl.command({'cmd': 'light', 'name': ''})[0] and dl.light.cfg['name'] == 'Smart plug', "empty: the default"
+    assert not dl.command({'cmd': 'light', 'name': 5})[0]
     assert os.stat(lpath).st_mode & 0o077 == 0, "only the owner can read the tokens"
     os.chmod(lpath, 0o644)                           # an older, readable file is tightened too
     assert dl.command({'cmd': 'light', 'off_after': 30})[0] and os.stat(lpath).st_mode & 0o077 == 0
@@ -142,7 +147,7 @@ def main():
     assert len(saved.pop('board_secret') or '0' * 64) == 64, "the boards' secret, if a board was seen"
     assert dict(saved, hub=None, rules=None) == {
         'per_link': True, 'peer_links': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {},
-        'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120},
+        'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'},
         'notify': {'enabled': False, 'token': '', 'user': '', 'quiet_min': 10, 'max_day': 50, 'hours': None,
                    'urgent': False, 'offline': True, 'zones_only': False}}
     for line in lines[half:]:

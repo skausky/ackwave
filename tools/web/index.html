@@ -60,7 +60,7 @@
     </article>
     <div class="ov-grid2">
       <article class="card">
-        <div class="card-head"><h2>Alerts <span class="muted small">phone, light and buzzer: by board, how many, where</span></h2></div>
+        <div class="card-head"><h2>Alerts <span class="muted small">phone, smart plug and buzzer: by board, how many, where</span></h2></div>
         <div id="ov-rules" class="ov-rules"></div>
         <div id="ov-editor" class="ov-editor" hidden></div>
       </article>
@@ -506,7 +506,7 @@
       <div class="card-head"><h2>Several boards</h2><span id="house-state" class="muted small"></span></div>
       <div class="dlg-tools gap"><button type="button" id="net-sync" title="Every board on the hub's router: they can then link to each other">Bring the boards onto the hub's network</button></div>
       <div hidden><div class="seg" id="house-rule"></div><div class="house-uses" id="house-use"></div><p id="house-none" hidden></p></div>
-      <p class="muted small">Which boards set off the phone, the light and the buzzer, and how many must agree: <a href="#/home">Home → Alerts</a>. Each board's recalibrate and beep are below.</p>
+      <p class="muted small">Which boards set off the phone, the smart plug and the buzzer, and how many must agree: <a href="#/home">Home → Alerts</a>. Each board's recalibrate and beep are below.</p>
       <div class="house-uses" id="house-cmds"></div>
       <div class="field-row"><span><b>Links between boards</b> <span class="muted small">each satellite pokes boards it hears well (a sensing path with both ends where you placed them)</span></span>
         <label class="switch inline"><input type="checkbox" id="set-peer-links"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label></div>
@@ -584,17 +584,24 @@
       </svg>
       <p class="small"><b>Buzzer:</b> red (+) to <b>GPIO 4</b>, black (−) to <b>GND</b>. A passive piezo works either way round; an active buzzer needs + on GPIO 4. Then pick Beeps or Alarm above, and <b>Test sounds</b>.</p>
       <p class="small"><b>Button:</b> the board's own <b>BOOT</b> button recalibrates (hold it 5 s to reset the settings). <b>LED:</b> the one on the board (GPIO 48), nothing to wire.</p>
-      <p class="small"><b>A light (next firmware):</b> never wire a light straight to a pin: a pin gives 3.3 V and a few milliamps. Put a switch module in between: <b>IN</b> to <b>GPIO 5</b>, <b>VCC</b> to <b>5V</b>, <b>GND</b> to <b>GND</b>, and the light's own red and black wires through the module's output. For a USB or 5–24 V DC light (LED strip, lamp with a DC plug), a <b>logic-level MOSFET module</b> (e.g. one built on an IRLZ44N or AO3400). For anything plugged into the wall, <b>don't wire mains yourself</b>: use a smart plug and the "Light or smart device on motion" card below.</p>
+      <p class="small"><b>A wired light:</b> never wire a light straight to a pin: a pin gives 3.3 V and a few milliamps. Put a switch module in between: <b>IN</b> to <b>GPIO 5</b>, <b>VCC</b> to <b>5V</b>, <b>GND</b> to <b>GND</b>, and the light's own red and black wires through the module's output. For a USB or 5–24 V DC light (LED strip, lamp with a DC plug), a <b>logic-level MOSFET module</b> (e.g. one built on an IRLZ44N or AO3400). For anything plugged into the wall, <b>don't wire mains yourself</b>: use a smart plug and the "Smart plug on motion" card above.</p>
     </section>
 
-    <section data-adv class="card" id="out-card">
-      <div class="card-head"><h2>Light output <span class="muted small">GPIO 5, through a switch module</span></h2><span id="out-state" class="muted small"></span></div>
-      <div class="led-row"><span>Board</span><div class="seg" id="out-board"></div></div>
-      <div class="led-row"><span>Light</span><div class="seg" id="out-mode">
-        <button type="button" data-m="off">Off</button><button type="button" data-m="motion">With motion</button><button type="button" data-m="on">Always on</button></div></div>
-      <label class="led-row"><span>Off after the room is still for</span>
-        <select id="out-secs"><option value="0">right away</option><option value="15">15 s</option><option value="30">30 s</option><option value="60" selected>1 min</option><option value="120">2 min</option><option value="300">5 min</option><option value="900">15 min</option><option value="1800">30 min</option></select></label>
-      <p class="muted small">Switches a light wired to the board through a MOSFET or relay module (see Wiring a board). Each board decides from its own motion, so it works with no PC or Pi running. Saved on the board; another board's setting goes through the hub. Needs the firmware from 2026-11-21 or later.</p>
+
+    <section class="card" id="light-card">
+      <div class="card-head">
+        <h2>Smart plug on motion <span id="light-state" class="muted small"></span></h2>
+        <label class="switch inline"><input type="checkbox" id="light-on"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label>
+      </div>
+      <p class="muted small">Your smart plug (or anything a URL can switch): its name, its URLs and how long it stays on. <b>What</b> turns it on (which boards, how many, where) is set on <a href="#/home">Home → Alerts</a>: tick it on an alert. It is the alerts' second button, under the name you give it here.</p>
+      <label class="field"><span>Name <span class="muted">(shown on the alerts)</span></span><input type="text" id="light-name" maxlength="30" autocomplete="off" placeholder="Smart plug"></label>
+      <label class="field"><span>URL that turns it on</span><input type="password" id="light-on-url" autocomplete="off" spellcheck="false" placeholder="https://… (the trigger URL from your smart home app)"></label>
+      <label class="field"><span>URL that turns it off <span class="muted">(optional)</span></span><input type="password" id="light-off-url" autocomplete="off" spellcheck="false" placeholder="https://… (the trigger URL from your smart home app)"></label>
+      <label class="field"><span>Turn off after its alerts are quiet for</span>
+        <select id="light-after"><option value="0">right away</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option><option value="600">10 min</option><option value="1800">30 min</option></select></label>
+      <div class="dlg-tools gap"><button type="button" class="primary" id="light-save">Save</button><button type="button" id="light-test-on">Test on</button><button type="button" id="light-test-off">Test off</button><button type="button" id="light-clear">Forget URLs</button></div>
+      <p class="muted small" id="light-last"></p>
+      <p class="muted small">Calls the first URL the moment one of its alerts starts and the second once they have been quiet for the time above ("right away" switches it off as soon as they end; brief blips then flick it on and off, and some services slow down very frequent calls). It only switches off what it switched on. For an Amazon Smart Plug: make a URL trigger for "motion" and one for "still" in <b>Virtual Smart Home</b> (or Voice Monkey), then two Alexa Routines that turn the plug on and off when each one fires, and paste each trigger URL here. Any URL that switches something works (Home Assistant, IFTTT webhooks). The URLs hold secret tokens: they are kept in <code>dashboard.json</code> with the board secret and never shown again.</p>
     </section>
 
     <section class="card" id="notify-card">
@@ -616,22 +623,18 @@
       <label class="check"><input type="checkbox" id="notify-offline"> Also tell me when a board stops being heard</label>
       <div class="dlg-tools gap"><button type="button" class="primary" id="notify-save">Save keys</button><button type="button" id="notify-test">Send a test</button><button type="button" id="notify-clear">Forget keys</button></div>
       <p class="muted small" id="notify-last"></p>
-      <p class="muted small">Uses the <a href="https://pushover.net" target="_blank" rel="noopener">Pushover</a> app (iPhone and Android). Make an application on pushover.net called ackwave, then paste its API token and your user key above. One message when the house goes from still to motion, then nothing until it has been quiet for the time above, so a busy evening is one message, not hundreds. It goes with the same boards as the light (Settings, boards that count). The keys are kept in <code>dashboard.json</code> with the board secret and never shown again.</p>
+      <p class="muted small">Uses the <a href="https://pushover.net" target="_blank" rel="noopener">Pushover</a> app (iPhone and Android). Make an application on pushover.net called ackwave, then paste its API token and your user key above. One message when the house goes from still to motion, then nothing until it has been quiet for the time above, so a busy evening is one message, not hundreds. Which boards and how sure: <a href="#/home">Home → Alerts</a>. The keys are kept in <code>dashboard.json</code> with the board secret and never shown again.</p>
     </section>
 
-    <section class="card" id="light-card">
-      <div class="card-head">
-        <h2>Light or smart device on motion <span id="light-state" class="muted small"></span></h2>
-        <label class="switch inline"><input type="checkbox" id="light-on"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label>
-      </div>
-      <p class="muted small">The light's URLs and how long it stays on. <b>What</b> turns it on (which boards, how many, where) is set on <a href="#/home">Home → Alerts</a>: tick Light on an alert.</p>
-      <label class="field"><span>URL that turns it on</span><input type="password" id="light-on-url" autocomplete="off" spellcheck="false" placeholder="https://api-v3.voicemonkey.io/trigger?token=…&amp;device=…"></label>
-      <label class="field"><span>URL that turns it off <span class="muted">(optional)</span></span><input type="password" id="light-off-url" autocomplete="off" spellcheck="false" placeholder="https://api-v3.voicemonkey.io/trigger?token=…&amp;device=…"></label>
-      <label class="field"><span>Turn off after the room is still for</span>
-        <select id="light-after"><option value="0">right away</option><option value="5">5 s</option><option value="10">10 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="120">2 min</option><option value="300">5 min</option><option value="600">10 min</option><option value="1800">30 min</option></select></label>
-      <div class="dlg-tools gap"><button type="button" class="primary" id="light-save">Save URLs</button><button type="button" id="light-test-on">Test on</button><button type="button" id="light-test-off">Test off</button><button type="button" id="light-clear">Forget URLs</button></div>
-      <p class="muted small" id="light-last"></p>
-      <p class="muted small">Calls the first URL the moment motion starts and the second once the room has been still for the time above ("right away" switches it off as soon as the motion ends; brief blips then flick it on and off, and Voice Monkey may slow down very frequent calls). It only switches off a light it switched on. For an Amazon Smart Plug, make two Routine Trigger devices in <a href="https://voicemonkey.io" target="_blank" rel="noopener">Voice Monkey</a> (e.g. "ackwave motion" and "ackwave still"), then two Alexa Routines: when each one is pressed, turn the plug on / off. Paste each device's trigger URL here. Any URL that switches something works (Home Assistant, IFTTT webhooks). The URLs hold secret tokens: they are kept in <code>sessions/dashboard.json</code> on this PC and never shown again.</p>
+
+    <section data-adv class="card" id="out-card">
+      <div class="card-head"><h2>Wired light <span class="muted small">a light wired to a board (GPIO 5, through a switch module); not the smart plug</span></h2><span id="out-state" class="muted small"></span></div>
+      <div class="led-row"><span>Board</span><div class="seg" id="out-board"></div></div>
+      <div class="led-row"><span>Light</span><div class="seg" id="out-mode">
+        <button type="button" data-m="off">Off</button><button type="button" data-m="motion">With motion</button><button type="button" data-m="on">Always on</button></div></div>
+      <label class="led-row"><span>Off after the room is still for</span>
+        <select id="out-secs"><option value="0">right away</option><option value="15">15 s</option><option value="30">30 s</option><option value="60" selected>1 min</option><option value="120">2 min</option><option value="300">5 min</option><option value="900">15 min</option><option value="1800">30 min</option></select></label>
+      <p class="muted small">Switches a light wired to the board through a MOSFET or relay module (see Wiring a board). Each board decides from its own motion, so it works with no PC or Pi running. Saved on the board; another board's setting goes through the hub. Needs the firmware from 2026-11-21 or later.</p>
     </section>
   </section>
 </main>

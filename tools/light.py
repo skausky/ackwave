@@ -1,7 +1,9 @@
-"""Light on motion: calls a web hook when motion starts, and another once the
-room has been still for a while. Made for smart plugs that only a cloud can
-switch (an Amazon Smart Plug: Voice Monkey turns each URL into an Alexa
-Routine), but any URL that switches something works (Home Assistant, IFTTT...).
+"""Smart plug on motion: calls a web hook when motion starts, and another once
+the room has been still for a while. Made for smart plugs that only a cloud can
+switch (an Amazon Smart Plug: Virtual Smart Home or Voice Monkey turn a URL
+into an Alexa Routine), but any URL that switches something works (Home
+Assistant, IFTTT...). It has a name you choose ("Smart plug" until then), used
+on the alerts and in the log.
 
 Only edges are sent: one call when motion starts, one when it has been still
 for `off_after` seconds. A light it didn't switch on is never switched off by
@@ -18,7 +20,8 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-DEFAULTS = {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120}
+DEFAULTS = {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'}
+NAME_MAX = 30
 OFF_AFTER = (0, 3600)           # allowed seconds of stillness before "off" (0 = as soon as still)
 RETRY_S = 30.0                  # a failed call is tried again at most this often
 TIMEOUT_S = 10.0
@@ -86,9 +89,14 @@ class Light:
         self.last = None                         # dict(t, what, ok, msg) of the last call
 
     # ---------- settings ----------
-    def set(self, enabled=None, on_url=None, off_url=None, off_after=None):
+    def set(self, enabled=None, on_url=None, off_url=None, off_after=None, name=None):
         """Change some settings (None = keep). Raises ValueError on a bad one."""
         new = dict(self.cfg)
+        if name is not None:
+            if not isinstance(name, str):
+                raise ValueError('bad name')
+            n = ' '.join(''.join(c for c in name if c.isprintable()).split())[:NAME_MAX]
+            new['name'] = n or DEFAULTS['name']
         for k, v in (('on_url', on_url), ('off_url', off_url)):
             if v is not None:
                 if not url_ok(v):
@@ -104,7 +112,7 @@ class Light:
         if enabled is not None:
             new['enabled'] = bool(enabled)
         if new['enabled'] and not new['on_url']:
-            raise ValueError('add the URL that turns the light on first')
+            raise ValueError(f"add the URL that turns {new['name']} on first")
         self.cfg = new
         if not new['enabled']:
             self.on, self.retry_at = None, 0.0   # forget: we no longer own the light
@@ -170,7 +178,7 @@ class Light:
         host = lambda u: (urlparse(u).hostname or '') if u else ''
         with self.lock:
             c = self.cfg
-            return dict(enabled=c['enabled'], on_host=host(c['on_url']), off_host=host(c['off_url']),
+            return dict(enabled=c['enabled'], name=c['name'], on_host=host(c['on_url']), off_host=host(c['off_url']),
                         off_after=c['off_after'],
                         state={True: 'on', False: 'off', None: 'unknown'}[self.on],
                         busy=self.busy, last=dict(self.last) if self.last else None)
