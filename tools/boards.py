@@ -1,4 +1,4 @@
-"""Several boards in one dashboard (docs/redesign/multi-board.md, step A).
+"""Several boards in one dashboard (docs/multi-board.md, step A).
 
 The primary board (the hub, chosen by its saved MAC) is the dashboard's
 State as always. Every other board on USB gets an OtherBoard: its own
@@ -129,7 +129,7 @@ class OtherBoard:
                     bssid=(s.nodes.get(0) or '').lower() or None, ch=s.channel[0] if s.channel else None)
 
 
-# ---------- The house verdict (docs/redesign/multi-board.md, step C) ----------
+# ---------- The house verdict (docs/multi-board.md, step C) ----------
 HOUSE_RULES = ('any', 'confirm', 'two')
 HOUSE_TEXT = {'any': 'any board', 'confirm': 'any board; a blip needs a second board',
               'two': 'two boards must agree'}

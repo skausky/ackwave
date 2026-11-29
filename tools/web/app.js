@@ -19,6 +19,8 @@ const ROUTES = ['home', 'activity', 'graphs', 'stats', 'links', 'map', 'debug', 
 
 let win = 30, paused = false, es = null;
 let link = null;                         // per-link focus for breathing / Doppler (null = router)
+let abo = 'hub';                         // the board the Activity page shows ('hub' or a board's MAC)
+try { abo = localStorage.getItem('ackwave.abo') || 'hub'; } catch (e) { /* private mode */ }
 let fast = null, slow = null, dbg = null, stats = null;   // latest payloads
 let page = 'home';
 // Charts glide between updates on a display clock that follows the newest data
@@ -49,7 +51,13 @@ let netScanned = false, statsTimer = null, tailFilter = '';
 
 // ---------------------------------------------------------------- small DOM helpers
 function el(tag, props = {}, ...kids) {
-  const e = Object.assign(document.createElement(tag), props);
+  const { dataset, ...rest } = props;
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(rest)) {
+    if (k.includes('-')) e.setAttribute(k, v);      // aria-label and friends are attributes
+    else e[k] = v;
+  }
+  if (dataset) Object.assign(e.dataset, dataset);
   for (const k of kids) if (k !== null && k !== undefined) e.append(k);
   return e;
 }
@@ -71,7 +79,7 @@ function fillRows(tbody, rows, empty) {
 // ---------------------------------------------------------------- data link
 function connect() {
   if (es) es.close();
-  es = new EventSource(`events?win=${win}${link !== null ? `&link=${link}` : ''}`);
+  es = new EventSource(`events?win=${win}${link !== null ? `&link=${link}` : ''}&abo=${encodeURIComponent(abo)}`);
   setLive('connecting');
   es.addEventListener('fast', (e) => { fast = JSON.parse(e.data); syncClock(); setLive(paused ? 'paused' : 'live'); renderFast(); });
   es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); renderSlow(); });
@@ -173,22 +181,14 @@ function renderHeader(h) {
     e.querySelector('.value').style.color = t.color;
     e.querySelector('.detail').textContent = t.detail;
   }
-  renderRecent(h.recent);
-  // Breathing on Home: the router link's, and each link's own (per-link analysis)
-  const bt = h.tiles.breathing, per = ((slow && slow.radio) || []).filter((r) => r.breathing && r.key !== 'ap:0');
-  $('#home-breath-val').textContent = bt.value;
-  $('#home-breath-val').style.color = bt.color;
-  $('#home-breath-sub').textContent = [`router · ${bt.detail}`,
-    ...per.map((r) => `${r.label} ${Math.round(r.breathing.rate)}/min (${r.breathing.level})`)].join(' · ');
+  $('#meter-board').textContent = (slow && slow.hub_board && slow.hub_board.name) || 'hub';
   const al = $('#home-alert'), names = h.alerting || [];
   al.hidden = !names.length;
   if (names.length) al.textContent = `Alert: motion near ${names.join(' + ')} (device link${names.length > 1 ? 's' : ''})`;
-  for (const id of ['#counts', '#home-counts']) {
-    const counts = $(id);
-    counts.replaceChildren();
-    for (const [n, label] of [[h.counts.motion, 'motion'], [h.counts.brief, 'brief'], [h.counts.scans, 'scans ignored']])
-      counts.append(el('span', { className: 'chip' }, el('b', { textContent: n }), ` ${label}`));
-  }
+  const counts = $('#counts');
+  counts.replaceChildren();
+  for (const [n, label] of [[h.counts.motion, 'motion'], [h.counts.brief, 'brief'], [h.counts.scans, 'scans ignored']])
+    counts.append(el('span', { className: 'chip' }, el('b', { textContent: n }), ` ${label}`));
   $('#foot-board').textContent = `board says ${h.board}`;
   $('#foot-dev').textContent = h.devices;
   $('#foot-log').textContent = h.log ? `logging to ${h.log}` : '';
@@ -257,64 +257,76 @@ $('#light-clear').onclick = async () => {
     for (const id of ['#light-on-url', '#light-off-url']) { $(id).dataset.saved = ''; $(id).placeholder = $(id).dataset.hint; }
 };
 
-// Recent motion as short sentences: when, what, how long, where
-function renderRecent(rows) {
-  const ol = $('#recent');
-  ol.replaceChildren();
-  if (!rows.length) ol.append(el('li', { className: 'muted empty', textContent: 'No motion yet. Walk between the board and the router to see it appear here.' }));
-  for (const r of rows) {
-    const cls = r.only ? 'only' : r.going ? 'going' : r.brief ? 'brief' : '';
-    const li = el('li', { className: cls });
-    li.dataset.strength = r.strength || (r.brief ? 'blip' : '');
-    const ago = Math.max(0, (fast ? (fast.header.now || Date.now() / 1000) : Date.now() / 1000) - r.t);
-    const what = r.going ? `${r.what}, still going` : r.what;
-    const dur = r.going ? r.dur.replace('now ', '') : r.brief ? '' : r.dur;
-    li.append(el('span', { className: 'when', textContent: r.at.slice(0, 5) }),
-      el('span', { className: 'pip' }),
-      el('span', { className: 'what' }, el('b', { textContent: what }),
-        el('span', { className: 'muted', textContent: [dur, r.where && r.where !== 'router' ? r.where : ''].filter(Boolean).join(' · ') })),
-      el('span', { className: 'ago muted', textContent: r.going ? 'now' : `${fmtAgo(ago)} ago` }));
-    if (r.peak !== null) li.title = `peak ×${r.peak.toFixed(1)} of the quiet level (motion threshold ×2.8)`;
-    if (r.only) li.title = "Seen by a device link only: the board's own verdict stayed still";
-    ol.append(li);
-  }
-}
 function fmtAgo(s) {
   s = Math.round(s);
   return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} min`;
 }
 
-// Other ackwave boards: their own verdicts, from the hellos the board on USB hears
+// A board's name you can edit in place: click it (or ✎), type, Enter saves,
+// Esc cancels, empty goes back to the default name. While one is open the
+// card isn't redrawn under it.
+let naming = null;                       // the MAC whose name is being edited
+function nameEdit(mac, name, nick, onDone) {
+  const wrap = el('span', { className: 'name-edit' });
+  if (!mac) return el('b', { textContent: name });
+  if (naming === mac) {
+    const inp = el('input', { type: 'text', value: nick || '', maxLength: 24, placeholder: 'e.g. Bedroom',
+      'aria-label': `Name for ${name}` });
+    let done = false;
+    const finish = (save) => {
+      if (done) return;
+      done = true;
+      naming = null;
+      if (save && inp.value.trim() !== (nick || '')) cmd({ cmd: 'board_name', mac, name: inp.value.trim() });
+      if (onDone) onDone();
+    };
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') finish(false); };
+    inp.onblur = () => finish(true);
+    wrap.append(inp);
+    setTimeout(() => { inp.focus(); inp.select(); }, 0);
+    return wrap;
+  }
+  const start = (e) => { e.stopPropagation(); naming = mac; if (onDone) onDone(); };
+  wrap.append(el('b', { textContent: name, title: `Rename (${mac})`, onclick: start }),
+    el('button', { type: 'button', className: 'pen', title: `Rename ${name}`, 'aria-label': `Rename ${name}`, textContent: '✎', onclick: start }));
+  return wrap;
+}
+const editingIn = (sel) => !!naming && document.activeElement?.tagName === 'INPUT' && !!document.activeElement.closest(sel);
+
+// Every board: the hub (on this PC) first, then the others; each with its own
+// verdict, the activity it recognises and a name you can change in place
 function renderBoards() {
-  const bs = (slow && slow.boards) || [];
-  $('#boards-card').hidden = !bs.length;
-  if (!bs.length) return;
-  const n = bs.filter((b) => b.state === 'motion').length;
-  $('#boards-state').textContent = `${bs.length} heard${n ? ` · ${n} see${n > 1 ? '' : 's'} motion` : ''}`;
-  const WORD = { motion: 'Motion', still: 'Still', calibrating: 'Calibrating', gone: 'Not heard', unpaired: 'Needs its key', quiet: 'No reports' };
+  if (editingIn('#boards')) return;
+  const bs = (slow && slow.boards) || [], hub = slow && slow.hub_board;
+  const acts = new Map(((slow && slow.act && slow.act.boards) || []).map((b) => [b.key === 'hub' ? 'hub' : b.mac, b]));
+  const n = bs.filter((b) => b.state === 'motion').length + (hub && hub.state === 'motion' ? 1 : 0);
+  $('#boards-state').textContent = `${bs.length + 1} board${bs.length ? 's' : ''}${n ? ` · ${n} see${n > 1 ? '' : 's'} motion` : ''}`;
+  const WORD = { motion: 'Motion', still: 'Still', calibrating: 'Calibrating', gone: 'Not heard', unpaired: 'Needs its key',
+    quiet: 'No reports', waiting: 'Waiting' };
   const nowS = Date.now() / 1000;
-  $('#boards').replaceChildren(...bs.map((b) => {
+  const tile = (b, isHub) => {
     const pct = Math.max(0, Math.min(100, b.level * 50));            // 1.0 = threshold = middle
-    const sub = b.state === 'quiet' ? 'paired, but no reports reach the hub: is it powered and in range? It finds the hub within ~10 s of starting'
+    const sub = isHub ? `on this PC's USB · router ${b.acks}/s`
+      : b.state === 'quiet' ? 'paired, but no reports reach the hub: is it powered and in range? It finds the hub within ~10 s of starting'
       : b.state === 'unpaired' ? 'plug it into this PC once while the dashboard runs: it gets its key, then its reports show here'
       : b.state === 'gone' ? `last heard ${fmtSpan(b.heard_s)} ago`
       : b.state === 'calibrating' ? 'measuring the quiet level'
-      : `${b.state === 'motion' ? 'moving' : 'still'} for ${fmtSpan(nowS - b.since)}`;
-    const ren = el('button', { type: 'button', className: 'ghost small', textContent: b.nick ? 'Rename' : 'Name it',
-      onclick: () => {
-        const name = prompt(`A name for ${b.name} (${b.mac}), e.g. its room. Leave empty for "Board ${b.mac.slice(-5)}".`, b.nick);
-        if (name !== null) cmd({ cmd: 'board_name', mac: b.mac, name });
-      } });
-    return el('div', { className: `board-tile ${b.state}` },
-      el('div', { className: 'name' }, el('span', {}, el('i', { className: 'dot' }), el('b', { textContent: b.name })),
+      : `${b.state === 'motion' ? 'moving' : 'still'} for ${fmtSpan(nowS - b.since)} · ${b.via === 'usb' ? 'on USB' : 'over the air'}`;
+    const ac = acts.get(isHub ? 'hub' : b.mac);
+    const actLine = el('a', { className: 'bt-act', href: '#/activity', onclick: () => pickBoard(isHub ? 'hub' : b.mac) },
+      el('span', { className: 'muted', textContent: 'Activity ' }),
+      el('b', { textContent: !ac ? 'no data yet' : ac.label || (ACT_STATES[ac.state] || [ac.state])[0] }),
+      el('span', { className: 'muted', textContent: ' · teach ›' }));
+    return el('div', { className: `board-tile ${b.state}${isHub ? ' hub' : ''}` },
+      el('div', { className: 'name' }, el('span', {}, el('i', { className: 'dot' }), nameEdit(b.mac, b.name, b.nick, renderBoards),
+        isHub ? el('span', { className: 'tag', textContent: 'hub' }) : null),
         el('span', { className: 'word', textContent: WORD[b.state] || b.state })),
-      el('div', { className: 'muted small', textContent: sub }),
       el('div', { className: 'bt-meter', title: 'How close its link is to the motion threshold (the mark)' },
         el('div', { className: 'bt-fill', style: `width:${pct}%` })),
-      ['unpaired', 'quiet'].includes(b.state) ? null : el('div', { className: 'muted small', textContent:
-        `router ${b.acks}/s · ${b.router_rssi} dBm${b.weak ? ' · weak link' : ''} · ${b.links} other link${b.links === 1 ? '' : 's'} · ${b.via === 'usb' ? 'on USB' : `heard at ${b.rssi} dBm, sealed`}` }),
-      ren);
-  }));
+      el('div', { className: 'muted small', textContent: sub }),
+      ['unpaired', 'quiet'].includes(b.state) ? null : actLine);
+  };
+  $('#boards').replaceChildren(...(hub ? [tile(hub, true)] : []), ...bs.map((b) => tile(b, false)));
 }
 
 // ---------------------------------------------------------------- the live stream
@@ -448,7 +460,7 @@ async function loadWhere() {
   } catch (e) {
     $('#where-state').textContent = 'could not load';
   }
-  if (page === 'home') { drawWhere(); renderWhereList(); renderActList(); }
+  if (page === 'home') { drawWhere(); renderWhereList(); }
 }
 function whereRange(h) {
   where.hours = h; where.sel = null;
@@ -459,6 +471,7 @@ function whereRange(h) {
   if (page === 'home') where.timer = setInterval(loadWhere, h < 0.1 ? 2000 : h <= 1 ? 5000 : 20000);
 }
 for (const b of $('#where-range').children) b.onclick = () => whereRange(+b.dataset.h);
+const isAct = (k) => k === 'activity' || k.startsWith('act:');   // an activity lane (hub, or act:<mac>)
 function whereEvents() {
   // all lanes' periods merged into motions (gaps under 10 s join), newest first
   const d = where.data;
@@ -467,7 +480,7 @@ function whereEvents() {
   const ps = d.spans.slice().sort((a, b) => a[0] - b[0]);
   const out = [];
   for (const [a, b, key, going] of ps) {
-    if (key === 'activity') continue;              // activities have their own list
+    if (isAct(key)) continue;                      // activities aren't motion
     const e = out[out.length - 1];
     if (e && a <= e.t1 + 10) {
       e.t1 = Math.max(e.t1, b); e.keys.add(key); e.going = e.going || going;
@@ -497,15 +510,6 @@ function renderWhereList() {
     li.onclick = () => { where.sel = where.sel === e.t0 ? null : e.t0; drawWhere(); renderWhereList(); };
     return li;
   }), where.data ? 'no motion in this time' : 'loading…');
-}
-function renderActList() {
-  const d = where.data;
-  const acts = d ? d.spans.filter((p) => p[2] === 'activity').sort((x, y) => y[0] - x[0]) : [];
-  fillList($('#home-acts'), acts.slice(0, 60).map(([a, b, , going, name]) =>
-    el('li', { className: going ? 'going' : '' }, el('b', { textContent: dayClock(a) }),
-      el('span', { textContent: going ? `${fmtSpan(b - a)}, now` : fmtSpan(b - a) }),
-      el('span', { className: 'who', textContent: name }))),
-  !d ? 'loading…' : 'none in this time (record activities on the Activity page)');
 }
 function drawWhere() {
   const d = where.data, box = $('#where'), cv = box.querySelector('canvas');
@@ -542,12 +546,12 @@ function drawWhere() {
     if (i === undefined) continue;
     const xa = Math.max(G, X(a)), xb = Math.min(w, X(b));
     if (xb < G || xa > w) continue;
-    ctx.fillStyle = key === 'board' || key === 'house' ? C.motion : key === 'activity' ? C.blue : C.brief;
+    ctx.fillStyle = key === 'board' || key === 'house' ? C.motion : isAct(key) ? C.blue : C.brief;
     ctx.fillRect(xa, i * LH + 4, Math.max(2, xb - xa), LH - 8);   // at least 2 px: a short one still shows
   }
   ctx.font = '11px ui-sans-serif, system-ui, sans-serif'; ctx.fillStyle = C.bg || '#0d1116';
   for (const [a, b, key, , name] of d.spans) {    // an activity's name, where it fits
-    if (key !== 'activity' || row[key] === undefined) continue;
+    if (!isAct(key) || row[key] === undefined) continue;
     const xa = Math.max(G, X(a)), xb = Math.min(w, X(b));
     if (xb - xa > ctx.measureText(name).width + 8) ctx.fillText(name, xa + 4, row[key] * LH + LH / 2 + 1);
   }
@@ -560,9 +564,10 @@ function drawWhere() {
   ctx.textAlign = 'left';
   hoverable('#where', { r: { l: G, r: w, t: 0, b: lanes.length * LH }, o: { t0, t1, y0: 0, y1: 1 } }, (t) => {
     const tol = (t1 - t0) / (w - G) * 3;                      // 3 px either side: easy to hit with a finger
-    const saw = lanes.filter((ln) => ln.key !== 'activity' && d.spans.some(([a, b, k]) => k === ln.key && a - tol <= t && t <= b + tol));
-    const act = d.spans.find(([a, b, k]) => k === 'activity' && a <= t && t <= b);
-    return [saw.length ? `motion: ${saw.map((l) => l.name).join(', ')}` : 'no motion', act && `activity: ${act[4]}`];
+    const saw = lanes.filter((ln) => !isAct(ln.key) && d.spans.some(([a, b, k]) => k === ln.key && a - tol <= t && t <= b + tol));
+    const acts = lanes.filter((ln) => isAct(ln.key)).map((ln) => [ln, d.spans.find(([a, b, k]) => k === ln.key && a <= t && t <= b)])
+      .filter(([, sp]) => sp).map(([ln, sp]) => `${ln.name.replace(/^Activity( · )?/, '') || 'activity'}: ${sp[4]}`);
+    return [saw.length ? `motion: ${saw.map((l) => l.name).join(', ')}` : 'no motion', ...acts];
   });
 }
 
@@ -974,7 +979,7 @@ function renderSlow() {
   const n = slow.network;
   $('#net').textContent = n && n.ap_list && n.ap_list.length ? `${n.ap_list.length} chosen access point${n.ap_list.length > 1 ? 's' : ''}`
     : n && n.name ? `${n.name}${n.how === 'default' ? '' : n.how === 'chosen' ? ' · chosen' : ''}` : '';
-  if (page === 'home') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
+  if (page === 'home') { renderHome(); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') drawTimeline();
   else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
   else if (page === 'map') window.AckMap.update(slow, fast && fast.header);
@@ -1607,20 +1612,31 @@ function renderRouters() {
 }
 
 // ---------------------------------------------------------------- activity
-// Activity recognition by example (tools/activity.py): record a short clip of
-// each activity; the live verdict is the activity whose clips look closest,
-// or "unknown" when none does. ✓ / ✗ keep the last 6 s as another example.
+// Activity recognition by example (tools/activity.py), one model per board.
+// Pick the board at the top; everything below is that board's: what it
+// recognises now, recording, its clips. A board on USB (or the hub) has the
+// full model; one heard only over the air has the basic one (its motion
+// scores: states like empty / still / moving, no postures or moments).
+// The ESPectre starter set fills in until you record your own.
 const ACT_STATES = {
-  uncalibrated: ['Not calibrated', 'record a clip of each activity below to start'],
-  'no-data': ['No data', 'waiting for the router link'],
-  unknown: ['Unknown', 'nothing looks like your clips'],
+  uncalibrated: ['Not taught yet', 'record a clip of an activity below, or turn on the starter set'],
+  'no-data': ['No data', 'waiting for this board'],
+  unknown: ['Unknown', 'nothing looks like what it was taught'],
 };
 const ACT_WHY = {
-  'weak link': 'the router link is too weak to judge', starting: 'collecting the first seconds',
-  'router glitch': 'the router changed its signal: ignored', 'nothing close': 'nothing looks like your clips',
-  changing: 'changing…', 'no states calibrated': 'only moments are calibrated: add a state (empty, still, walking)',
+  'weak link': 'its router link is too weak to judge', starting: 'collecting the first seconds',
+  'router glitch': 'the router changed its signal: ignored', 'nothing close': 'nothing looks like what it was taught',
+  changing: 'changing…', 'no states calibrated': 'only moments are taught: add a state (empty, still, walking)',
 };
+const ACT_MAIN = ['empty', 'still', 'moving', 'walking', 'sitting', 'lying'];   // the rest go under "More"
 let actPicking = false;
+function pickBoard(key) {
+  if (key === abo) return;
+  abo = key;
+  actPicking = false;
+  try { localStorage.setItem('ackwave.abo', key); } catch (e) { /* private mode */ }
+  connect();
+}
 function actName(key) {
   const l = slow && slow.act && slow.act.labels.find((x) => x.key === key);
   return l ? l.name : key.replace(/_/g, ' ');
@@ -1628,24 +1644,47 @@ function actName(key) {
 function renderActHome() {
   const a = fast.activity, e = $('#home-act');
   const n = a && a.now;
-  if (!n || ['uncalibrated', 'no-data'].includes(n.state)) { e.hidden = true; return; }
+  if (!n || a.board !== 'hub' || ['uncalibrated', 'no-data'].includes(n.state)) { e.hidden = true; return; }
   e.hidden = false;
   e.replaceChildren('Activity: ', el('b', { textContent: n.name || ACT_STATES[n.state]?.[0] || n.state }),
     n.conf ? ` · ${n.conf} match` : '');
+}
+function renderActBoards() {
+  const a = slow && slow.act;
+  if (!a || editingIn('#act-boards')) return;
+  const bs = a.boards || [];
+  if (a.board !== abo && !bs.some((b) => b.key === abo)) abo = a.board;   // a board that went away
+  $('#act-boards').hidden = bs.length < 2 && !naming;
+  $('#act-boards').replaceChildren(...bs.map((b) => {
+    const on = b.key === a.board;
+    const st = ACT_STATES[b.state] ? ACT_STATES[b.state][0] : b.label || b.state;
+    const nick = b.key === 'hub' ? (slow.hub_board && slow.hub_board.nick) : ((slow.boards || []).find((x) => x.mac === b.mac) || {}).nick;
+    return el('div', { className: `act-board${on ? ' on' : ''}`, role: 'button', tabIndex: 0, dataset: { state: ACT_STATES[b.state] ? b.state : 'known' },
+      onclick: () => pickBoard(b.key), onkeydown: (e) => { if (e.key === 'Enter') pickBoard(b.key); } },
+      el('div', { className: 'ab-top' }, nameEdit(b.mac, b.name, nick, renderActBoards),
+        b.recording ? el('span', { className: 'tag rec', textContent: 'recording' }) : null),
+      el('div', { className: 'ab-state', textContent: st }),
+      el('div', { className: 'muted small', textContent: `${b.mode === 'csi' ? 'full' : 'basic'} · ${b.clips} clip${b.clips === 1 ? '' : 's'}` }));
+  }));
 }
 function renderActNow() {
   const a = fast.activity;
   if (!a) return;
   const n = a.now || { state: 'uncalibrated' };
   const known = !ACT_STATES[n.state];
+  const lite = a.mode === 'lite';
+  $('#act-board-name').textContent = a.name;
   $('#act-now').dataset.state = known ? 'known' : n.state;
   $('#act-word').textContent = known ? (n.name || n.state) : ACT_STATES[n.state][0];
   $('#act-sub').textContent = known
     ? `${n.conf === 'close' ? 'close match' : 'likely'} · ${n.dist}× the usual difference`
     : (ACT_WHY[n.why] || ACT_STATES[n.state][1]);
-  $('#act-meta').textContent = n.rate ? `${n.rate} ACK/s · ch ${n.ch}` : '';
+  $('#act-meta').textContent = lite ? 'basic model' : n.rate ? `${n.rate} ACK/s · ch ${n.ch}` : '';
+  $('#act-source').textContent = lite
+    ? `From ${a.name}'s motion reports, heard over the air (twice a second). That tells empty, still and moving apart; plug ${a.name} into this PC for postures and moments.`
+    : `From ${a.name}'s link to its router (CSI, about 100 times a second). It never changes the board's motion verdict.`;
   // the two answers: movement (from how the signal moves) and posture (where a still body is)
-  const ax = $('#act-axes'), hasAxes = 'movement' in n;
+  const ax = $('#act-axes'), hasAxes = 'movement' in n && !lite;
   ax.hidden = !hasAxes;
   if (hasAxes) {
     const PN = { away: 'away', standing: 'standing', sitting: 'sitting', lying: 'lying' };
@@ -1657,6 +1696,7 @@ function renderActNow() {
   $('#act-fix').hidden = actPicking || !(known || n.state === 'unknown');
   $('#act-yes').hidden = !known;
   $('#act-pick').hidden = !actPicking;
+  $('#act-events-box').hidden = lite;
   fillList($('#act-events'), (a.events || []).slice().reverse().map((ev) =>
     el('li', {}, el('span', { textContent: clock(ev.wall, true) }), ev.name)), 'none yet');
   // recording card
@@ -1667,7 +1707,7 @@ function renderActNow() {
   $('#act-cancel').hidden = !r;
   if (r) {
     const info = slow && slow.act && slow.act.labels.find((x) => x.key === r.label);
-    $('#act-rec-label').textContent = actName(r.label);
+    $('#act-rec-label').textContent = `${actName(r.label)} · ${a.name}`;
     $('#act-rec-hint').textContent = info ? info.hint : '';
     $('#act-rec-phase').textContent = r.phase === 'countdown' ? 'Get ready…' : 'Recording';
     $('#act-rec-left').textContent = `${Math.ceil(r.left)} s`;
@@ -1676,8 +1716,8 @@ function renderActNow() {
   }
   const sv = a.saved;
   $('#act-saved').textContent = sv && Date.now() / 1000 - sv.t < 60
-    ? (sv.ok ? `Saved a clip of ${actName(sv.label).toLowerCase()} (${sv.windows} windows).`
-      : `Nothing usable was recorded for ${actName(sv.label).toLowerCase()}: was the router link weak? Try again.`)
+    ? (sv.ok ? `Saved a clip of ${actName(sv.label).toLowerCase()} for ${a.name} (${sv.windows} windows).`
+      : `Nothing usable was recorded for ${actName(sv.label).toLowerCase()}: was the link weak? Try again.`)
     : '';
 }
 function localDay(t) {                   // YYYY-MM-DD of a wall time, in local time
@@ -1687,60 +1727,83 @@ function localDay(t) {                   // YYYY-MM-DD of a wall time, in local 
 function fillList(ul, items, empty) {
   ul.replaceChildren(...(items.length ? items : [el('li', { className: 'muted', textContent: empty })]));
 }
+function starterText(st, a) {
+  if (!st.on) return 'Starter set off: only your own clips are used.';
+  if (st.building) return `Getting the starter set ready from the public ESPectre dataset${st.pct != null ? ` (${st.pct}%)` : ''}… ${st.msg || ''}`;
+  if (!st.ready) return st.failed ? `The starter set couldn't be built (${st.msg}). It needs the internet once; it tries again when the dashboard restarts.`
+    : 'The starter set will be built the next time the dashboard starts with internet access.';
+  const used = a.labels.filter((l) => l.starter === true).map((l) => l.name.toLowerCase());
+  const replaced = a.labels.filter((l) => l.starter === false).map((l) => l.name.toLowerCase());
+  return `Starter set (ESPectre dataset, empty · still · moving) ${used.length ? `fills in for ${used.join(', ')}` : 'no longer needed'}` +
+    (replaced.length ? `; your own clips replaced ${replaced.join(', ')}` : '') + '. Record an activity to make it yours: a few clips on different days work best.';
+}
 function renderActCal() {
   const a = slow.act;
   if (!a) return;
-  $('#act-ch').textContent = a.channel ? `router link on channel ${a.channel}` : '';
+  renderActBoards();
+  const lite = a.mode === 'lite';
+  $('#act-teach-name').textContent = a.board === 'hub' && a.name === 'Hub' ? 'the hub' : a.name;
+  const st = a.starter || {};
+  if (document.activeElement !== $('#act-starter-on')) $('#act-starter-on').checked = !!st.on;
+  $('#act-starter').textContent = starterText(st, a);
   // which postures your clips showed can be trusted (tested on your own clips)
   const pc = a.posture_check || {}, keys = Object.keys(pc);
-  $('#act-trust').textContent = !keys.length ? 'Postures: record two of sitting, lying, standing or empty (still) to tell them apart.'
+  $('#act-moved').hidden = lite;
+  $('#act-trust').textContent = lite ? `${a.name} is heard over the air: plug it into this PC to teach postures and moments.`
+    : !keys.length ? 'Postures: record two of sitting, lying or standing to tell them apart.'
     : 'Postures shown: ' + (a.posture_ok.length ? a.posture_ok.join(', ') : 'none yet') +
       (keys.filter((k) => !a.posture_ok.includes(k)).length
         ? ` · need more clips: ${keys.filter((k) => !a.posture_ok.includes(k)).map((k) => `${k} (${pc[k][1] ? Math.round(100 * pc[k][0] / pc[k][1]) + '% right' : 'never picked'})`).join(', ')}` : '');
   const recording = fast && fast.activity && fast.activity.recording;
-  $('#act-labels').replaceChildren(...a.labels.map((l) => {
+  const tile = (l) => {
     const chWarn = l.clips && a.channel && l.chs && l.chs.length && !l.chs.includes(a.channel);
-    const info = l.clips
-      ? `${l.clips} clip${l.clips > 1 ? 's' : ''} · last ${fmtAgo(Date.now() / 1000 - l.last)} ago${chWarn ? ' · on another channel: record again here' : ''}`
-      : 'not recorded yet';
-    const rec = el('button', { type: 'button', textContent: 'Record', disabled: !!recording,
-      onclick: () => cmd({ cmd: 'act_record', label: l.key }) });
-    const clr = el('button', { type: 'button', className: 'ghost', textContent: 'Clear', hidden: !l.clips,
-      onclick: () => { if (confirm(`Delete every clip of ${l.name.toLowerCase()}?`)) cmd({ cmd: 'act_clear', label: l.key }); } });
-    return el('li', { className: l.clips ? 'has' : '' },
+    const info = l.clips ? `${l.clips} clip${l.clips > 1 ? 's' : ''} · ${fmtAgo(Date.now() / 1000 - l.last)} ago${chWarn ? ' · other channel' : ''}`
+      : l.starter ? 'starter set' : 'not taught';
+    const rec = el('button', { type: 'button', className: 'small', textContent: 'Record', disabled: !!recording,
+      onclick: () => cmd({ cmd: 'act_record', label: l.key, abo: a.board }) });
+    const clr = el('button', { type: 'button', className: 'ghost small', textContent: '✕', title: `Delete every clip of ${l.name.toLowerCase()}`,
+      hidden: !l.clips,
+      onclick: () => { if (confirm(`Delete every clip of ${l.name.toLowerCase()} for ${a.name}?`)) cmd({ cmd: 'act_clear', label: l.key, abo: a.board }); } });
+    return el('li', { className: l.clips ? 'has' : l.starter ? 'starter' : '', title: l.hint || '' },
       el('div', { className: 'act-name' }, l.name, l.kind === 'event' ? el('i', { textContent: ' · moment' }) : null),
-      el('div', { className: 'act-btns' }, rec, clr),
-      l.hint ? el('div', { className: 'act-hint', textContent: l.hint }) : null,
-      el('div', { className: 'act-info' + (chWarn ? ' warn' : ''), textContent: info }));
-  }));
-  fillRows($('#act-log'), a.log.slice().reverse().map(([w0, w1, st]) =>
-    [clock(w0, true), ACT_STATES[st] ? ACT_STATES[st][0] : actName(st),
+      el('div', { className: 'act-info' + (chWarn ? ' warn' : ''), textContent: info }),
+      el('div', { className: 'act-btns' }, rec, clr));
+  };
+  const main = a.labels.filter((l) => ACT_MAIN.includes(l.key)), more = a.labels.filter((l) => !ACT_MAIN.includes(l.key));
+  $('#act-labels').replaceChildren(...main.map(tile));
+  $('#act-labels-more').replaceChildren(...more.map(tile));
+  fillRows($('#act-log'), a.log.slice().reverse().map(([w0, w1, s]) =>
+    [clock(w0, true), ACT_STATES[s] ? ACT_STATES[s][0] : actName(s),
       w1 ? fmtSpan(w1 - w0) : `${fmtSpan(Date.now() / 1000 - w0)}, now`]), 'nothing yet');
   fillRows($('#act-clips'), a.clips.map((c) => [`${dayLabel(localDay(c.t))} ${clock(c.t, false)}`,
     c.name, c.ch ?? '–', c.source,
-    el('button', { type: 'button', className: 'ghost', textContent: 'Delete',
-      onclick: () => cmd({ cmd: 'act_delete', id: c.id }) })]), 'no clips yet');
-  // the ✗ list: every activity that has clips
-  const have = a.labels.filter((l) => l.clips && l.kind === 'state');
+    el('button', { type: 'button', className: 'ghost small', textContent: 'Delete',
+      onclick: () => cmd({ cmd: 'act_delete', id: c.id, abo: a.board }) })]), 'no clips yet');
+  // the ✗ list: every state it knows (yours or the starter's)
+  const have = a.labels.filter((l) => (l.clips || l.starter) && l.kind === 'state');
   $('#act-pick-list').replaceChildren(...have.map((l) => el('button', { type: 'button', textContent: l.name,
-    onclick: () => { actPicking = false; cmd({ cmd: 'act_fix', label: l.key }); } })),
+    onclick: () => { actPicking = false; cmd({ cmd: 'act_fix', label: l.key, abo: a.board }); } })),
     el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { actPicking = false; renderActNow(); } }));
 }
 $('#act-yes').onclick = () => {
   const n = fast && fast.activity && fast.activity.now;
-  if (n && n.state && !ACT_STATES[n.state]) cmd({ cmd: 'act_fix', label: n.state });
+  if (n && n.state && !ACT_STATES[n.state]) cmd({ cmd: 'act_fix', label: n.state, abo: fast.activity.board });
 };
 $('#act-no').onclick = () => { actPicking = true; if (slow) renderActCal(); renderActNow(); };
-$('#act-cancel').onclick = () => cmd({ cmd: 'act_cancel' });
+$('#act-cancel').onclick = () => cmd({ cmd: 'act_cancel', abo: fast && fast.activity ? fast.activity.board : abo });
 $('#act-moved').onclick = () => {
-  if (confirm('Did you move the board or the router? Movement keeps working; postures (sitting, lying…) need a short new clip of each here.')) cmd({ cmd: 'act_moved' });
+  if (confirm('Did you move this board or its router? Movement keeps working; postures (sitting, lying…) need a short new clip of each here.')) cmd({ cmd: 'act_moved' });
 };
-$('#act-clear').onclick = () => { if (confirm('Delete every activity clip? It will have to be calibrated again.')) cmd({ cmd: 'act_clear' }); };
+$('#act-clear').onclick = () => {
+  const a = slow && slow.act;
+  if (a && confirm(`Delete every activity clip of ${a.name}? The starter set (if on) still fills in.`)) cmd({ cmd: 'act_clear', abo: a.board });
+};
+$('#act-starter-on').onchange = (e) => cmd({ cmd: 'act_prior', on: e.target.checked });
 $('#act-own').onsubmit = (e) => {
   e.preventDefault();
   const key = $('#act-own-name').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24);
   if (!key) { toast('type a name first', true); return; }
-  cmd({ cmd: 'act_record', label: key });
+  cmd({ cmd: 'act_record', label: key, abo: slow && slow.act ? slow.act.board : abo });
 };
 
 // ---------------------------------------------------------------- pages
@@ -1841,7 +1904,7 @@ $('#tail-filter').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea') || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
-  const pages = { h: 'home', a: 'activity', g: 'graphs', s: 'stats', l: 'links', d: 'debug' };
+  const pages = { h: 'home', a: 'activity', g: 'graphs', s: 'stats', l: 'links', m: 'map', d: 'debug' };
   if (k === ' ' && page === 'graphs') { e.preventDefault(); togglePause(); }
   else if (k === '1' || k === '2' || k === '3') setWin([30, 120, 600][+k - 1]);
   else if (k === 'c') $('#btn-cal').click();
