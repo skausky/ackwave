@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Activity recognition by example (activity.py): features, clips, matching,
-"unknown", moments, storage, corrections, and the dashboard's commands.
+"unknown", moments, storage, corrections, the dashboard's commands, the
+starter set (espectre_prior.py), the basic model of boards heard over the air,
+and one model per board in the dashboard.
 
 Recognition is checked on the two real ESP32-S3 captures in test/data (a still
 room, and a person moving): clips from one part of a capture must recognise
@@ -13,7 +15,7 @@ from collections import Counter
 
 import numpy as np
 
-from activity import MAX_CLIPS, Activities, Features, label_info
+from activity import MAX_CLIPS, Activities, Features, LiteFeatures, label_info, windows_of
 from analyze import parse_line
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -299,8 +301,157 @@ def posture_and_movement():
     print("posture and movement: both learned; after a move, movement still works and posture waits")
 
 
+def _capture_windows(name, lo=0.0, hi=1e9):
+    with gzip.open(os.path.join(DATA, f'{name}.log.gz'), 'rt') as fh:
+        return [w for w in windows_of(fh) if w['ok'] and not w['glitch'] and lo <= w['t'] <= hi]
+
+
+def starter_set():
+    """With no clips of your own, the starter set answers; each of your own
+    activities replaces the starter's one it covers; it is never saved with
+    your clips, and switching it off leaves only yours."""
+    # a starter set from the real captures (as espectre_prior makes from ESPectre's)
+    prior = [dict(label='still', wins=[dict(dyn=w['dyn'], t=w['t']) for w in _capture_windows('still', 0, 60)]),
+             dict(label='moving', wins=[dict(dyn=w['dyn'], t=w['t']) for w in _capture_windows('move', 45, 66)])]
+    tmp = tempfile.mkdtemp()
+    a = Activities(os.path.join(tmp, 'a.json'))
+    a.set_prior(prior)
+    assert a.prior_used() == {'still': True, 'moving': True}
+    clk = Clock()
+    got = run(a, clk.capture('still'), lo=70)
+    assert got['still'] >= 0.8 * sum(got.values()), f"starter only, still room: {got}"
+    a.recent.clear()
+    got = run(a, clk.capture('move'), lo=57, hi=66)
+    assert got['moving'] >= 0.6 * sum(got.values()), f"starter only, moving: {got}"
+    # your own "still" replaces the starter's (so would sitting, lying, standing)
+    run(a, clk.capture('still'), record=('still', 3, 12))
+    assert a.prior_used() == {'still': False, 'moving': True}
+    assert [c['source'] for c in a._used()] == ['recorded', 'espectre']
+    a.recent.clear()
+    got = run(a, clk.capture('still'), lo=20)
+    assert got['still'] >= 0.9 * sum(got.values()), got
+    with open(os.path.join(tmp, 'a.json')) as f:
+        assert {c['label'] for c in json.load(f)['clips']} == {'still'}, "the starter set is never saved"
+    b = Activities(None)
+    b.clips = [dict(label='sitting', wins=[])]
+    b.set_prior(prior)
+    assert b.prior_used() == {'still': False, 'moving': True}, "sitting covers still too"
+    a.set_prior([])
+    assert a.prior_used() == {} and len(a._used()) == 1
+    # bad starter clips (wrong length) are ignored
+    a.set_prior([dict(label='still', wins=[dict(dyn=[0.0] * 3)]), dict(label='cooking', wins=prior[0]['wins'])])
+    assert a.prior == []
+    print("starter set: answers alone; your clips replace it activity by activity; never saved")
+
+
+def empty_stays_empty():
+    """An empty room read "Still" whenever the posture was unsure: the
+    movement axis ("still") renamed it. Empty is kept now; other verdicts
+    still take the movement's name."""
+    a = Activities(None)
+    a._axes = lambda _w: (None, ('still', True))       # movement: still; posture: not sure
+    for _ in range(3):
+        r = a._with_axes(dict(state='empty', name='Empty'), {})
+    assert r['state'] == 'empty' and r['name'] == 'Empty' and r['movement'] == 'still', r
+    r = a._with_axes(dict(state='unknown'), {})
+    assert r['state'] == 'still' and r['label_only'] == 'unknown', r
+    print("empty stays empty (not renamed still by the movement axis)")
+
+
+def basic_model():
+    """A board heard only over the air: learned from its two scores."""
+    rng = np.random.default_rng(2)
+    a = Activities(None, mode='lite')
+    t = [0.0]
+
+    def feed(n, ks, kl, noise, motion=None):
+        out = []
+        for _ in range(n):
+            t[0] += 0.5
+            out.append(a.feed_scores(max(0, ks + noise * rng.standard_normal()),
+                                     max(0, kl + 0.5 * noise * rng.standard_normal()), t[0], motion))
+        return out
+
+    assert feed(10, 0.3, 0.4, 0.05)[-1]['state'] == 'uncalibrated'
+    assert not LiteFeatures().feed(0.3, 0.4, 0.0)['ok'], "needs 12 s first"
+    a.start('still', t[0], delay=0, secs=15)
+    feed(40, 0.3, 0.4, 0.05)
+    a.start('moving', t[0], delay=0, secs=15)
+    feed(40, 2.0, 1.6, 0.6)
+    assert Counter(c['label'] for c in a.clips) == {'still': 1, 'moving': 1}
+    assert all(len(w['shape']) == 0 and len(w['dyn']) == 7 for c in a.clips for w in c['wins'])
+    a.recent.clear()
+    assert Counter(r['state'] for r in feed(40, 0.3, 0.4, 0.05)[-20:])['still'] >= 18
+    assert Counter(r['state'] for r in feed(40, 2.0, 1.6, 0.6)[-20:])['moving'] >= 16
+    # it follows the board's own verdict where they disagree
+    r = feed(30, 0.3, 0.4, 0.05, motion=True)[-1]
+    assert r['state'] == 'moving' and r['by_board'] and r['label_only'] == 'still', r
+    r = feed(30, 2.0, 1.6, 0.6, motion=False)[-1]
+    assert r['state'] == 'still' and r['by_board'], r
+    # a gap in the reports starts over
+    assert not a.feat.feed(0.3, 0.4, t[0] + 60)['ok']
+    print("basic model: still and moving from reports; follows the board's verdict; gaps start over")
+
+
+def boards_dashboard():
+    """One model per board: the hub's full one, a basic one for each board
+    heard over the air, each with its own clips file and timeline lane."""
+    from gui import State
+    from web import Dashboard
+    tmp = tempfile.mkdtemp()
+    dash = Dashboard(State(600), send=lambda _c: None, settings=os.path.join(tmp, 'dashboard.json'),
+                     sessions_dir=tmp)
+    mac = ':'.join(f'{x:02x}' for x in (0x68, 0x9d, 0xd2, 0x10, 0x20, 0x32))   # a made-up board
+    now = __import__('time').time() - 200            # all in the past: the timeline shows it
+    assert dash._act_key(mac) is None, "no model before it is heard"
+    ok, msg = dash.command({'cmd': 'act_record', 'label': 'still', 'abo': mac})
+    assert not ok and 'no activity model' in msg
+    rng = np.random.default_rng(3)
+    for i in range(80):                                   # 40 s of a quiet board's reports
+        d = dict(mac=mac, motion=False, calibrated=True, k_short=0.3 + 0.03 * rng.standard_normal(),
+                 k_long=0.4, seq=i, rssi=-70, weak=False, acks=95, router_rssi=-55, links=2, up_s=100)
+        dash._sat_act(d, now + i * 0.5)
+        if i == 40:
+            ok, msg = dash.command({'cmd': 'act_record', 'label': 'still', 'abo': mac, 'delay': 0, 'secs': 12})
+            assert ok and 'still' in msg.lower(), msg
+            assert not dash.command({'cmd': 'act_record', 'label': 'sit_down', 'abo': mac})[0], "no moments"
+    tr = dash.acts[mac]
+    assert tr.mode == 'lite' and len(tr.act.clips) == 1
+    assert os.path.exists(os.path.join(tmp, 'activities-689dd2102032-basic.json'))
+    assert not os.path.exists(os.path.join(tmp, 'activities.json')), "the hub's clips are separate"
+    sl = dash.slow(30, abo=mac)['act']
+    assert sl['board'] == mac and sl['mode'] == 'lite' and {b['key'] for b in sl['boards']} == {'hub', mac}
+    assert [l['key'] for l in sl['labels']][:4] == ['empty', 'still', 'moving', 'walking']
+    assert not any(l['kind'] == 'event' for l in sl['labels']), "the basic model offers no moments"
+    f = dash.fast(30, abo=mac)['activity']
+    assert f['board'] == mac and f['mode'] == 'lite' and f['now']['state'] == 'still', f['now']
+    assert dash.fast(30)['activity']['board'] == 'hub', "the hub by default"
+    assert dash.slow(30, abo=':'.join(['aa'] * 6))['act']['board'] == 'hub', "an unknown board: the hub"
+    # rename it: every page names it so
+    assert dash.command({'cmd': 'board_name', 'mac': mac, 'name': 'Bedroom'})[0]
+    assert dash.slow(30, abo=mac)['act']['name'] == 'Bedroom'
+    # its periods get their own lane
+    for i in range(80, 140):
+        dash._sat_act(dict(mac=mac, motion=True, calibrated=True, k_short=2.5, k_long=1.8, seq=i, rssi=-70),
+                      now + i * 0.5)
+    r = dash.timeline_range(1)
+    lane = next(l for l in r['lanes'] if l['key'] == 'act:' + mac)
+    assert lane['name'] == 'Activity · Bedroom', lane
+    json.dumps(dash.fast(30, abo=mac)), json.dumps(dash.slow(30, abo=mac))
+    # the starter set switch is kept in the settings
+    assert dash.command({'cmd': 'act_prior', 'on': False})[0] and dash.cfg['act_prior'] is False
+    assert not dash.command({'cmd': 'act_prior', 'on': 'yes'})[0]
+    with open(os.path.join(tmp, 'dashboard.json')) as fh:
+        assert json.load(fh)['act_prior'] is False
+    print("boards: a model per board, own clips file, own lane, renamed everywhere, starter switch kept")
+
+
 def main():
     features_basics()
+    starter_set()
+    empty_stays_empty()
+    basic_model()
+    boards_dashboard()
     posture_and_movement()
     real_captures()
     unknown_and_weak()

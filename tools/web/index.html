@@ -131,7 +131,7 @@
         <div class="hero-alert" id="home-alert" hidden></div>
         <div class="hero-sub muted" id="home-light" hidden></div>
         <div class="meter" id="meter" title="How close the room is to the motion threshold right now">
-          <div class="meter-label"><span>Activity now</span><b id="meter-word">–</b></div>
+          <div class="meter-label"><span>Motion level · <span id="meter-board">hub</span></span><b id="meter-word">–</b></div>
           <div class="meter-track"><div class="meter-fill" id="meter-fill"></div><div class="meter-mark"></div></div>
           <div class="meter-scale muted"><span>quiet</span><span class="mark-label">motion threshold</span><span>2×</span></div>
           <div class="meter-val muted" id="meter-val"></div>
@@ -141,7 +141,6 @@
           <div class="stat"><b id="home-min">–</b><span>minutes of motion</span></div>
           <div class="stat"><b id="home-blips">–</b><span>brief blips</span></div>
         </div>
-        <div class="hero-breath" id="home-breath" title="Breathing found in the signal over the last 40 s (someone still near a link)"><span class="muted">Breathing</span> <b id="home-breath-val">…</b> <span class="muted" id="home-breath-sub"></span></div>
         <div class="hero-row bottom">
           <span class="health" id="home-link" title="Link health"><i></i><span></span></span>
           <button id="btn-cal" class="primary" title="Measure the quiet level again (step away for 5 s)">Recalibrate</button>
@@ -163,7 +162,7 @@
     <article class="card where-card">
       <div class="card-head"><h2>Where and when <span class="muted small" id="where-state"></span></h2>
         <div class="seg" id="where-range"><button type="button" data-h="0.008333">30 s</button><button type="button" data-h="0.083333">5 min</button><button type="button" data-h="0.5">30 min</button><button type="button" data-h="1">1 h</button><button type="button" data-h="6">6 h</button><button type="button" data-h="24">24 h</button><button type="button" data-h="168">7 days</button></div></div>
-      <p class="cap">One row per link: when each saw motion (red = the board's own verdict, orange = a router or device link; blue = the activity it recognised). Drag across it to read the time; tap a period below for its details.</p>
+      <p class="cap">One row per link: when each saw motion (red = the board's own verdict, orange = a router or device link; blue = the activity each board recognised). Drag across it to read the time; tap a period below for its details.</p>
       <div class="chart where" id="where"><canvas></canvas></div>
       <p class="muted small" id="where-hint" hidden>Only the board's verdict is shown: switch on per-link analysis (Links page) to also see which link saw each motion.</p>
       <ol class="where-list" id="where-list"></ol>
@@ -433,9 +432,9 @@
     </section>
   </section>
 
-  <!-- ======================= SETTINGS ======================= -->
   <!-- ======================= ACTIVITY ======================= -->
   <section class="page" data-page="activity" hidden>
+    <nav class="act-boards" id="act-boards" aria-label="Board"></nav>
     <section class="card" id="teach-card">
       <div class="card-head"><h2>Teach the boards <span class="muted small">their learned detector: empty, someone still, moving</span></h2><span id="teach-state" class="muted small"></span></div>
       <div class="led-row"><span>Board</span><div class="seg" id="teach-board"></div></div>
@@ -452,9 +451,9 @@
     </section>
     <section class="row2">
       <article class="card act-now" id="act-now" data-state="uncalibrated">
-        <div class="card-head"><h2>Activity now</h2><span id="act-meta" class="muted small"></span></div>
+        <div class="card-head"><h2>Activity now · <span id="act-board-name">hub</span></h2><span id="act-meta" class="muted small"></span></div>
         <div class="act-word" id="act-word">–</div>
-        <div class="act-sub muted" id="act-sub">record a clip of each activity below to start</div>
+        <div class="act-sub muted" id="act-sub"></div>
         <div class="act-axes" id="act-axes" hidden></div>
         <div class="act-fix" id="act-fix" hidden>
           <span class="muted small">Right?</span>
@@ -465,13 +464,12 @@
           <span class="muted small">What are you doing? The last 6 s are kept as an example of it.</span>
           <div class="chips act-pick-list" id="act-pick-list"></div>
         </div>
-        <div class="act-events"><span class="muted small">Moments</span><ul id="act-events" class="act-list"></ul></div>
-        <div class="act-trust"><span class="muted small" id="act-trust"></span>
-          <button type="button" id="act-moved" class="ghost" title="Movement keeps working; postures are learned again for the new spot">I moved the board or router</button></div>
+        <p class="act-source muted small" id="act-source"></p>
+        <div class="act-events" id="act-events-box"><span class="muted small">Moments</span><ul id="act-events" class="act-list"></ul></div>
       </article>
       <article class="card act-rec" id="act-rec-card">
         <div class="card-head"><h2>Recording</h2><button type="button" id="act-cancel" class="ghost" hidden>Cancel</button></div>
-        <div id="act-rec-idle" class="muted small">Pick an activity below and press <b>Record</b>. Do the activity where you usually do it; the first 2 s and the last 1 s are not used, so tapping the button doesn't count.</div>
+        <div id="act-rec-idle" class="muted small">Press <b>Record</b> on an activity below, then do it where you usually do it, in the room of the board you picked above. The first 2 s and the last 1 s are not used, so tapping the button doesn't count.</div>
         <div id="act-rec-live" hidden>
           <div class="act-rec-label" id="act-rec-label"></div>
           <div class="act-rec-hint muted" id="act-rec-hint"></div>
@@ -482,13 +480,20 @@
       </article>
     </section>
     <section class="card">
-      <div class="card-head"><h2>Calibrate activities</h2><span id="act-ch" class="muted small"></span></div>
-      <p class="muted small">Record a short clip of each activity. A few clips per activity, on different days, make it sturdy; so does every ✓ / ✗ above (each becomes a clip). States last (empty, still, walking…); moments are one movement (sitting down, getting up), recorded doing it once. Sitting and lying are told apart by where your body is, which depends on the router's channel: if the router changes channel, record them again there.</p>
-      <ul class="act-cal" id="act-labels"></ul>
-      <form class="act-own" id="act-own">
-        <input type="text" id="act-own-name" maxlength="24" placeholder="Your own activity, e.g. cooking" aria-label="Your own activity">
-        <button type="submit">Record it</button>
-      </form>
+      <div class="card-head"><h2>Teach <span id="act-teach-name">the hub</span></h2>
+        <label class="switch inline" title="Use the ESPectre starter set until you record your own"><input type="checkbox" id="act-starter-on"><span class="track"><span class="knob"></span></span><span class="small">starter set</span></label></div>
+      <p class="cap" id="act-starter"></p>
+      <ul class="act-grid" id="act-labels"></ul>
+      <details class="act-more" id="act-more">
+        <summary>More activities: postures while moving, moments, your own</summary>
+        <ul class="act-grid" id="act-labels-more"></ul>
+        <form class="act-own" id="act-own">
+          <input type="text" id="act-own-name" maxlength="24" placeholder="Your own activity, e.g. cooking" aria-label="Your own activity">
+          <button type="submit">Record it</button>
+        </form>
+      </details>
+      <div class="act-foot"><span class="muted small" id="act-trust"></span>
+        <button type="button" id="act-moved" class="ghost small" title="Movement keeps working; postures are learned again for the new spot">I moved this board or its router</button></div>
     </section>
     <section class="row2">
       <article class="card">
@@ -496,7 +501,7 @@
         <div class="table-wrap short"><table><thead><tr><th>Started</th><th>Activity</th><th>For</th></tr></thead><tbody id="act-log"></tbody></table></div>
       </article>
       <article class="card">
-        <div class="card-head"><h2>Clips</h2><button type="button" id="act-clear" class="ghost">Delete all</button></div>
+        <div class="card-head"><h2>Your clips</h2><button type="button" id="act-clear" class="ghost">Delete all</button></div>
         <div class="table-wrap short"><table><thead><tr><th>Recorded</th><th>Activity</th><th>Ch</th><th>Kind</th><th></th></tr></thead><tbody id="act-clips"></tbody></table></div>
       </article>
     </section>
@@ -653,7 +658,8 @@
   <form method="dialog" class="dlg">
     <header><h2>Help</h2><button class="icon" value="close" aria-label="Close">✕</button></header>
     <dl class="keys">
-      <dt>h a g s l d</dt><dd>Home, Activity, Graphs, Stats, Links, Debug</dd>
+      <dt>h a s m</dt><dd>Home, Activity, Stats, Map</dd>
+      <dt>g l d</dt><dd>Graphs, Links, Debug (Advanced)</dd>
       <dt>space</dt><dd>pause / live (logging never stops)</dd>
       <dt>1 2 3</dt><dd>show 30 s / 2 min / 10 min</dd>
       <dt>c</dt><dd>recalibrate (step away for 5 s)</dd>

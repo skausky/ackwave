@@ -1,4 +1,4 @@
-"""Step A of several boards (docs/redesign/multi-board.md): boards.py's clock
+"""Step A of several boards (docs/multi-board.md): boards.py's clock
 and tags, the dashboard routing lines from several ports and a tagged
 stream, the primary chosen by saved MAC, and compare.py."""
 import json
