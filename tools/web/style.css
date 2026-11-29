@@ -704,6 +704,21 @@ body.simple .map-link > div.muted.small { display: none; }       /* per-link tec
 .ov-head.none .ov-head-dot { background: var(--brief); }
 @keyframes ov-pulse { 0% { box-shadow: 0 0 0 0 rgba(255,93,85,.55); } 100% { box-shadow: 0 0 0 14px rgba(255,93,85,0); } }
 
+/* the places (one per alert): the first thing on Home */
+.ov-places { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--gap); }
+.ov-place { padding: 16px 20px; border-left: 5px solid var(--still); display: grid; gap: 4px; transition: border-color .3s, background .3s; }
+.ov-place-name { font-size: 13px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.ov-place-main { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 750; }
+.ov-place-main .ov-head-dot { grid-row: auto; background: var(--still); flex: none; }
+.ov-place-sub { color: var(--muted); }
+.ov-place.on { border-left-color: var(--motion); background: linear-gradient(90deg, rgba(255,93,85,.12), var(--card) 60%); }
+.ov-place.on .ov-place-main { color: var(--motion); }
+.ov-place.on .ov-head-dot { background: var(--motion); animation: ov-pulse 1.4s infinite; }
+.sn-card.short { gap: 2px; padding: 12px 14px; }
+.sn-card .err { color: var(--motion); }
+.ov details summary { cursor: pointer; margin-top: 6px; }
+@media (max-width: 860px) { .ov-place-main { font-size: 20px; } }
+
 .ov-boards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--gap); }
 .ov-board { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px;
   border-top: 4px solid var(--empty); display: grid; gap: 4px; align-content: start; transition: border-color .3s; }

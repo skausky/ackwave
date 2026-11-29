@@ -60,6 +60,30 @@
   }
 
   // ------------------------------------------------------------ cards
+  // Home's short card: the state, since when, where, and a line only when something is wrong;
+  // the evidence is in its hover text, the rest on the Log page and in Settings
+  function shortCard(b, s, st) {
+    const nowS = Date.now() / 1000;
+    const state = s ? s.state : b.state;
+    const where = state !== 'moving' ? ''
+      : b.where === 'yours' ? 'right by this board'
+      : b.where === 'over' ? `away from your boards${b.agree && b.agree.length ? `: by ${b.agree.join(', ')}` : ''}`
+      : b.by && b.by.length ? `on its line to ${b.by.join(', ')}` : 'on its line to its router';
+    const qv = quality(b);
+    const bad = Object.entries(st || {}).filter(([, v]) => v.state === 'failed').map(([k]) => SET_NAME[k] || k);
+    const problem = state === 'gone' ? 'not heard: check its power and range'
+      : qv.q === 'poor' && state !== 'weak' ? 'weak link to its router: movement may be missed'
+      : bad.length ? `settings not confirmed: ${bad.join(', ')}`
+      : b.reports_cfg === false ? 'older firmware: reflash it over USB' : '';
+    const tip = [HELP[state] || '', ...((s && s.why) || []), `router link: ${qv.text}`].filter(Boolean).join('\n');
+    return el('div', { className: `sn-card short ${state}`, title: tip },
+      el('div', { className: 'sn-top' }, el('b', { textContent: b.name }),
+        el('span', { className: `sn-state ${state}`, textContent: WORD[state] || state })),
+      el('div', { className: 'muted small', textContent: s && s.since ? `for ${span(nowS - s.since)}${state === 'moving' && s.grade ? ` · ${s.grade}` : ''}` : '' }),
+      where ? el('div', { className: 'small sn-where', textContent: where }) : null,
+      problem ? el('div', { className: 'small err', textContent: problem }) : null);
+  }
+
   function card(b, s, st, cmdv) {
     const nowS = Date.now() / 1000;
     const state = s ? s.state : b.state;
@@ -97,13 +121,14 @@
       inflight);
   }
 
-  function cards(sl) {
+  function cards(sl, opt) {
+    const make = opt && opt.compact ? (b, s, st) => shortCard(b, s, st) : card;
     const now = Object.fromEntries(((sl.sensors || {}).now || []).map((s) => [s.key, s]));
     const boards = Object.fromEntries((sl.boards || []).map((b) => [`sat:${b.mac}`, b]));
     return (sl.bstates || []).map((b) => {
       const mac = b.key.startsWith('sat:') ? b.key.slice(4) : null;
       const extra = mac ? boards[b.key] || {} : {};
-      return card(Object.assign({}, b, { pokes: extra.pokes, policy: extra.policy, reports_cfg: mac ? extra.reports_cfg : undefined }), now[b.key],
+      return make(Object.assign({}, b, { pokes: extra.pokes, policy: extra.policy, reports_cfg: mac ? extra.reports_cfg : undefined }), now[b.key],
         mac ? (sl.sat_settings || {})[mac] : null, mac ? (sl.sat_cmds || {})[mac] : null);
     });
   }

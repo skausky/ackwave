@@ -21,9 +21,9 @@ def main():
     t = Triggers([only1, one3, all3, two, over])
     on = lambda res: sorted(r['id'] for r, _s in res)
     assert on(t.update(mv(), 0)) == []
-    assert on(t.update(mv(S2), 1)) == ['e'], "board 2 alone: only its rule"
+    assert on(t.update(mv(S2), 1)) == [], "board 2 alone, away: its 'over' rule waits SETTLE_S first"
     res = t.update(mv(S1), 2)
-    assert on(res) == ['a', 'd', 'e'] and dict((r['id'], s) for r, s in res)['a'], "board 1: its rule starts; 2 within 3 s: 'any two'"
+    assert on(res) == ['a', 'd'] and dict((r['id'], s) for r, s in res)['a'], "board 1: its rule starts; 2 within 3 s: 'any two'"
     assert on(t.update(mv(S3), 3)) == ['a', 'b', 'c', 'd', 'e'], "1 and 3 a second apart: both; 2, 1, 3 within 3 s: all 3"
     t4 = Triggers([all3])
     t4.update(mv(S1), 0)
@@ -34,6 +34,17 @@ def main():
     assert on(t.update(mv(), later)) == [], "all quiet after the hold"
     # where: near board 2 itself does not set off an 'over there' rule
     assert 'e' not in on(t.update(mv(S2, near=(S2,)), later + 1))
+    # by your boards wins: a board near it within TOL_S keeps every 'over' rule quiet,
+    # and a lone wire or a board's own verdict (where unclear) is never 'over'
+    t5 = Triggers([clean_rule(dict(id='o', boards=[S1, S2], where='over')), clean_rule(dict(id='y', boards=[S1, S2], where='yours'))])
+    on5 = lambda b, n: sorted(r['id'] for r, _s in t5.update(b, n))
+    away = lambda k: dict(moving=True, where='over')
+    assert on5({S1: away(S1)}, 0) == [] and on5({S1: away(S1), S2: dict(moving=True, where='yours')}, 1) == ['y']
+    assert 'o' not in on5({S1: away(S1)}, 2.5), "S2 was by its board 1.5 s ago"
+    assert on5({S1: away(S1)}, 4.5) == [] and on5({S1: away(S1)}, 6.6) == ['o'], "then held 2 s on its own: away"
+    t6 = Triggers([clean_rule(dict(id='o', where='over'))])
+    for n in range(6):
+        assert t6.update({S1: dict(moving=True, where=None)}, n) == [], "unclear: never 'over'"
     # 'all' of a board not heard never fires
     t2 = Triggers([clean_rule(dict(id='x', boards=[S1, S2], need='all'))])
     b = mv(S1)
@@ -64,6 +75,24 @@ def main():
     assert on == {'a', 'b'}, on
     on = {r['id'] for r, _s in t.update({'hub': dict(moving=True, near_me=False, conf=0.9)}, 1002.0)}
     assert on == {'a', 'b', 'c'}, on
+    # today's history (Home's places): times on, time on in all, last start / end; survives a restart
+    import time as _t
+    day = _t.mktime((2026, 11, 28, 12, 0, 0, 0, 0, -1))
+    t = Triggers([clean_rule(dict(id='a', name='A'))])
+    for k in range(5):                                   # on for 5 s (and HOLD_S after)
+        t.update({'hub': dict(moving=True, near_me=False)}, day + k)
+    v = t.view(day + 4)['a']
+    assert v['on'] and v['n_today'] == 1 and abs(v['secs_today'] - 4) < 0.01 and v['last_start'] == day, v
+    t.update({'hub': dict(moving=False, near_me=False)}, day + 20)
+    v = t.view(day + 20)['a']
+    assert not v['on'] and v['last_end'] == day + 20 and v['secs_today'] == 20 and t.changed, v
+    t.update({'hub': dict(moving=True, near_me=False)}, day + 100)
+    t2 = Triggers([clean_rule(dict(id='a', name='A'))])
+    t2.load_history(t.history())
+    v = t2.view(day + 101)['a']
+    assert v['n_today'] == 2 and v['last_start'] == day + 100 and not v['on'], v
+    assert t2.view(day + 86400)['a']['n_today'] == 0, 'a new day starts from 0'
+    t2.load_history({'a': 'junk', 'b': dict(day=1)})      # a damaged file is skipped
     assert clean_rule(dict(name='x'))['sure'] == 'likely'
     try:
         clean_rule(dict(name='x', sure='maybe'))

@@ -72,7 +72,19 @@ MAP_UNITS, MAP_ENVS = ('ft', 'm'), ('outdoor', 'open', 'home', 'cluttered')
 FAST_S, SLOW_S, DEBUG_S = 0.25, 1.0, 2.0     # update periods of the three event types
 TAIL_N = 250                                # board lines kept for the Debug page (not CSI)
 TODAY_S = 10.0                              # today's totals: recomputed this often
-SETTINGS = {'per_link': False, 'peer_links': True}            # dashboard settings (sessions/dashboard.json)
+SETTINGS = {'per_link': False, 'peer_links': True, 'hub_devices': False}   # dashboard settings (sessions/dashboard.json)
+# hub_devices: the hub pokes devices too. Off (recommended): its 100 pokes/s, shared with its USB
+# stream, go to the routers and boards only; the satellites (200 device pokes/s) poke the devices.
+# Measured 11-26/27: with the hub on devices its own router links read ~50 % busier at night.
+
+# Each satellite's recommended settings: what a board gets for every setting you never changed,
+# again each time it restarts or comes back (newer firmware: once it reports what it has).
+# A setting you change is yours from then on (board_cfg), until 'back to recommended'.
+# Detection settings only: the buzzer and the LED are yours, never reset for you (the firmware's
+# default buzzer beeps on motion: a 'recommended' reset switched quiet boards back to beeping).
+RECOMMENDED = {'SENS': 'SENS,default',      # the firmware's tested threshold
+               'DEVHZ': 'DEVHZ,default',    # 200 device pokes/s on a satellite
+               'OUT': 'OUT,off,60'}         # the wired light pin stays off until you wire one and switch it on
 
 
 THRESHOLD_KEYS = ('on_short', 'off_short', 'on_long', 'off_long', 'short_gate')
@@ -262,6 +274,7 @@ class Dashboard:
         self.sat_q = {}                  # MAC -> deque of commands waiting for it (one in flight at a time:
                                          # the hub holds one order per board and a newer one replaces it)
         self.sat_applied = {}            # MAC -> {setting kind: 'verified' | 'done' | 'pending' | 'failed'} (board_cfg)
+        self._rec_sent = set()           # boards sent their recommended settings since they (re)started
         self.sat_cfg = {}                # MAC -> what the board itself says it is set to, and what its slots poke (SATC)
         self.hub_pol = None              # the hub's own poke policy as it says (POLICY lines; newer firmware)
         self._cfg_fix_at = {}            # (board, kind) -> when a setting the board doesn't show was sent again
@@ -294,6 +307,13 @@ class Dashboard:
         self.sensorlog = sensors.SensorLog(sessions_dir)   # each board's periods: moving / still / empty ..., how sure
         self.board_since = {}                    # board key -> (state, since)
         self.trig = triggers.Triggers()          # the alert rules (Home: Alerts)
+        self.alerts_path = os.path.join(sessions_dir, 'alerts-today.json') if sessions_dir else None
+        if self.alerts_path:                     # today's counts per alert survive a restart (Home: places)
+            try:
+                with open(self.alerts_path) as f:
+                    self.trig.load_history(json.load(f))
+            except (OSError, ValueError):
+                pass
         self.trig_active = []
         self.rule_off_at = {}                    # rule id -> when it last ended (phone: quiet_min before the next)
         self.picker = linkpick.LinkPicker()      # which devices each board pings: learned over time
@@ -407,6 +427,8 @@ class Dashboard:
                                                  and v.startswith(k) and len(v) < 80}
                                      for m, d in bc.items() if isinstance(m, str) and MAC_RE.fullmatch(m) and isinstance(d, dict)}
         state.devices.allow_boards = self.cfg['peer_links']   # the hub's own board links follow it too
+        self.cfg['hub_devices'] = bool(self.cfg.get('hub_devices', False))
+        state.devices.allow_devices = self.cfg['hub_devices']
         state.devices.known_boards = set(self.cfg['paired'])  # boards even when their hello isn't heard
         # Smart plug on motion: web hooks called when motion starts / the room goes still
         if demo:                         # a light that only pretends: the demo shows the automation
@@ -861,7 +883,11 @@ class Dashboard:
             if air:
                 kind = line.split(',')[0]
                 if kind in BOARD_CFG_KINDS and line != 'SOUND,test':   # kept here: applied again after a restart
-                    self.cfg['board_cfg'].setdefault(mac, {})[kind] = line
+                    mine = self.cfg['board_cfg'].setdefault(mac, {})
+                    if line == RECOMMENDED.get(kind):
+                        mine.pop(kind, None)             # the recommended value: no longer one of yours
+                    else:
+                        mine[kind] = line
                     self.sat_applied.setdefault(mac, {})[kind] = 'pending'
                     self._save_settings()
                 self._sat_send(mac, line, 'your setting')
@@ -874,6 +900,29 @@ class Dashboard:
                 return False, f'not sent: {e}'
             self.sent_cmds.append((self._now(), f'{mac[-5:]}: {line}'))
             return True, msg
+
+    def _recommend_cmd(self, board):
+        """'Back to recommended': forget your settings for one satellite ('all': every one)
+        and send it the recommended ones."""
+        with self.lock:
+            if board == 'all':
+                macs = sorted(self.sats)
+            elif isinstance(board, str) and board.lower() in self.sats:
+                macs = [board.lower()]
+            else:
+                return False, 'no such board'
+            if not self.send:
+                return False, 'settings need a board'
+            for mac in macs:
+                self.cfg['board_cfg'].pop(mac, None)
+                for kind, line in sorted(RECOMMENDED.items()):
+                    self.sat_applied.setdefault(mac, {})[kind] = 'pending'
+                    self._sat_send(mac, line, 'back to recommended')
+                self._rec_sent.add(mac)
+            self._save_settings()
+            self._flush()
+            who = 'every board' if board == 'all' else self.board_label(macs[0])
+            return True, f'{who}: back to the recommended settings (through the hub, a few seconds each)'
 
     def _board_settings(self):
         """Each other board on USB: what its buzzer, sensitivity and LED are now."""
@@ -1741,6 +1790,10 @@ class Dashboard:
         live = {m for m, d in self.sats.items() if now - d['at'] <= SAT_GONE_S and d.get('via') != 'usb'}
         boards = live | ({hub} if hub else set())
         self._policy_step(pol, sorted(live), now)
+        for sat in sorted(live):                         # after the policy: recommended settings wait behind it
+            c = self.sat_cfg.get(sat)
+            if c and now - c['at'] < 60:
+                self._sat_recommend(sat, c['lines'])
         for sat in sorted(live):
             if 'sat:' + sat in self.mlw_q:
                 continue                                 # (a policy command goes ahead of what waits: front of its queue)
@@ -1917,9 +1970,28 @@ class Dashboard:
         elif kind in BOARD_CFG_KINDS:
             self.sat_applied.setdefault(mac, {})[kind] = 'failed'
 
+    def _board_want(self, mac):
+        """What this board should be set to: the recommended settings, and yours over them."""
+        return dict(RECOMMENDED, **self.cfg['board_cfg'].get(mac, {}))
+
+    def _sat_recommend(self, mac, have):
+        """The recommended settings this board doesn't show yet, sent once per start (newer
+        firmware only: it reports what it has, so an older one is never sent what it can't take)."""
+        if mac in self._rec_sent:
+            return
+        self._rec_sent.add(mac)
+        mine = self.cfg['board_cfg'].get(mac, {})
+        for kind, line in sorted(RECOMMENDED.items()):
+            if kind in mine or have.get(kind) == line:
+                continue
+            self.sat_applied.setdefault(mac, {})[kind] = 'pending'
+            self._sat_send(mac, line, 'recommended setting')
+
     def _sat_reapply(self, mac, why):
         """Every setting you gave this board, sent again (it restarted, or came back):
-        the board saves each one itself, so this only repairs one it never got."""
+        the board saves each one itself, so this only repairs one it never got. The
+        recommended ones follow once it reports what it has (_sat_recommend)."""
+        self._rec_sent.discard(mac)
         for kind, line in sorted(self.cfg['board_cfg'].get(mac, {}).items()):
             if self.sat_applied.get(mac, {}).get(kind) not in ('done', 'verified') or why == 'restarted':
                 self.sat_applied.setdefault(mac, {})[kind] = 'pending'
@@ -1935,10 +2007,15 @@ class Dashboard:
         d, now = ev[1], time.time()
         mac = d['mac']
         self.sat_cfg[mac] = dict(d, at=now)
-        for kind, want in self.cfg['board_cfg'].get(mac, {}).items():
+        mine = self.cfg['board_cfg'].get(mac, {})
+        for kind, want in self._board_want(mac).items():
             have = d['lines'].get(kind)
             if have is None or want.endswith(',default'):
                 continue                                 # 'back to the firmware's': nothing to compare with
+            if kind not in mine:                         # recommended: sent once per start (_sat_recommend), here only checked
+                if have == want:
+                    self.sat_applied.setdefault(mac, {})[kind] = 'verified'
+                continue
             if kind == 'OUT':                            # the report holds up to 65535 s (18 h)
                 m, _, secs = want.partition(',')[2].partition(',')
                 want = f'OUT,{m},{min(int(secs or 0), 65535)}'
@@ -2102,8 +2179,17 @@ class Dashboard:
             elif kind == 'open' and e['state'] == 'gone':
                 self._event('sensor', sensors.SensorLog.text(e), e['key'], important=True)
         conf = {k: (c['peak'] if c['state'] == 'moving' else c['conf']) for k, c in self.sensorlog.cur.items()}
-        self.trig_active = self.trig.update({k: dict(moving=b['moving'], near_me=b['near_me'], conf=conf.get(k, 0.0))
+        self.trig_active = self.trig.update({k: dict(moving=b['moving'], near_me=b['near_me'], where=b['where'], conf=conf.get(k, 0.0))
                                              for k, b in self.bstates.items() if b['state'] not in ('gone', 'calibrating')}, now)
+        if self.trig.changed:
+            self.trig.changed = False
+            if self.send and self.alerts_path:       # a live board: a file or demo input writes nothing
+                try:
+                    with open(self.alerts_path + '.tmp', 'w') as f:
+                        json.dump(self.trig.history(), f)
+                    os.replace(self.alerts_path + '.tmp', self.alerts_path)
+                except OSError:
+                    pass
         on = {r['id'] for r, _s in self.trig_active}
         for r in self.cfg['rules']:
             if r['id'] not in on and self.trig.state.get(r['id'], {}).get('since') is not None:
@@ -2115,12 +2201,17 @@ class Dashboard:
                 continue
             names = ', '.join(self.bstates[k]['name'] for k in self.trig.state[r['id']]['boards'] if k in self.bstates)
             where = next((w['text'] for w in (self.wv or {}).get('words', [])), '')
+            ws = ', '.join(f"{self.bstates[k]['name']} {self.bstates[k].get('where') or 'unclear'}"
+                           for k in self.trig.state[r['id']]['boards'] if k in self.bstates)
             self._event('automation', f"Alert '{r['name']}': {names}" + (f" · {where}" if where else ''), 'rule:' + r['id'],
                         important=True)
+            if self.send:                                # the add-on's log: which alerts fired, and why
+                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  Alert '{r['name']}' ({r['where']}): {ws}", flush=True)
             quiet = 60 * self.notify.cfg['quiet_min']
             if r['notify'] and self.send and (off_at is None or now - off_at >= quiet):   # quiet_min since it ended
                 if self.notify.zone(f"{r['name']}: {names}" + (f" · {where}" if where else '')):
                     self._event('automation', f"Phone notified · {r['name']}", 'notify')
+                    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  Phone notified: {r['name']}", flush=True)
 
     def _board_states(self, wv, now):
         """One state per board, from everything it has: its own verdict, every
@@ -2159,8 +2250,13 @@ class Dashboard:
             if not was or was[0] != state:
                 self.board_since[k] = (state, now)
             agree = sorted({names.get(far(w), far(w)) for w in moving_w if (wv['ends'].get(far(w)) or {}).get('hot')})
+            # away: a router or device it reaches is hot (most wires to it react); a hot board end is your side
+            away = any((wv['ends'].get(far(w)) or {}).get('hot') and (wv['ends'].get(far(w)) or {}).get('kind') != 'board'
+                       for w in moving_w)
+            near = bool(end.get('hot')) and moving
             out[k] = dict(key=k, name=name, state=state, since=r2(self.board_since[k][1]), moving=moving, agree=agree,
-                          own=bool(own) and online, near_me=bool(end.get('hot')) and moving,
+                          own=bool(own) and online, near_me=near,
+                          where='yours' if near else 'over' if moving and away else None,
                           by=[names.get(far(w), far(w)) for w in moving_w],
                           wires=[dict(to=names.get(far(w), far(w)), state=w['state'], level=w['level']) for w in mine],
                           model=model, learned=(('empty', 'still', 'moving')[max(range(3), key=lambda i: ml['p'][i])]
@@ -2301,8 +2397,10 @@ class Dashboard:
         c = self.sat_cfg.get(mac)
         fresh = bool(c and time.time() - c['at'] < 60)
         st = lambda k: self.sat_applied.get(mac, {}).get(k, 'unknown')
-        out = {k: dict(line=v, state='done' if st(k) == 'verified' and not fresh else st(k))   # 'verified' only while it reports
-               for k, v in sorted(self.cfg['board_cfg'].get(mac, {}).items())}
+        mine = self.cfg['board_cfg'].get(mac, {})
+        out = {k: dict(line=v, state='done' if st(k) == 'verified' and not fresh else st(k),   # 'verified' only while it reports
+                       yours=k in mine, recommended=RECOMMENDED.get(k))
+               for k, v in sorted(self._board_want(mac).items())}
         pol = self._sat_policy()
         out['POLICY'] = dict(line=f"devices {'on' if pol['devices'] else 'off'}, board links {'on' if pol['boards'] else 'off'}",
                              state=('verified' if (c['devices'], c['boards']) == (pol['devices'], pol['boards']) else 'pending')
@@ -2356,6 +2454,8 @@ class Dashboard:
         what = c.get('cmd')
         if not isinstance(what, str):
             return False, 'unknown command'
+        if what == 'recommend':
+            return self._recommend_cmd(c.get('board'))
         board = c.get('board')
         if board is not None and board != self.primary and board != self.s.me:
             return self._board_command(board, c)
@@ -2458,12 +2558,15 @@ class Dashboard:
                 self.cfg.update(changed)
                 if 'peer_links' in changed:          # the hub's own board links too
                     self.s.outbox += self.s.devices.set_boards(self.cfg['peer_links'])
+                if 'hub_devices' in changed:
+                    self.s.outbox += self.s.devices.set_devices(self.cfg['hub_devices'])
                 if not self.cfg['per_link']:
                     self._drop_links()               # free the analysers
                 self._save_settings()
                 self._peer_at = 0.0                  # the boards are brought in line at the next tick
                 words = {'per_link': ('Per-link analysis on (experimental)', 'Per-link analysis off'),
-                         'peer_links': ('Links between boards on', 'Links between boards off: the boards stop poking each other')}
+                         'peer_links': ('Links between boards on', 'Links between boards off: the boards stop poking each other'),
+                         'hub_devices': ('The hub pokes devices too', 'The hub pokes only routers and boards (recommended)')}
                 msg = ' · '.join(words[k][0 if v else 1] for k, v in changed.items())
             elif what == 'sound':
                 if not self.send:

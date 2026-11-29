@@ -17,6 +17,14 @@ A board counts while it moves, and for TOL_S after (boards see the same person
 a moment apart, so 'all 3' works when they fire 2 s apart). A rule stays on
 for HOLD_S after its condition ends, so one walk is one alert, not ten.
 
+Where, per board: 'yours' (most of its own wires react), 'over' (a router or
+device it reaches is hot: most wires to that far end react), or unclear (its
+own verdict alone, one wire, or a wire lit along its length): unclear counts
+only for 'any'. 'By your boards' wins across the house: an 'over' rule waits
+SETTLE_S and never fires while any board saw movement right by it (TOL_S),
+because walking up to your own boards lights one wire first, a moment before
+the rest (seen 11-27: both 'your house' and 'the watched house' fired).
+
 Every rule is judged the same way for every board: there is no 'this only
 reaches the hub'. The boards' moving / near-me states come from the dashboard
 (board verdict + wires.py), one source for the page and the alerts alike.
@@ -25,6 +33,7 @@ import re
 import time
 
 TOL_S = 3.0
+SETTLE_S = 2.0             # an 'over' rule's condition must hold this long (time for 'yours' to show)
 HOLD_S = 2.0                # the light (off after) and the phone (quiet time) wait on top of this
 MAX_RULES = 12
 WHERE = ('any', 'over', 'yours')
@@ -78,22 +87,66 @@ class Triggers:
     def __init__(self, rules=None):
         self.rules = list(rules or [])
         self.seen = {}                 # (board, where) -> last time it counted
-        self.state = {}                # rule id -> dict(on, since, until, boards)
+        self.state = {}                # rule id -> dict(on, since, until, boards, pend)
+        self.yours_at = -1e9           # the last time any board saw movement right by it
+        self.hist = {}                 # rule id -> dict(day, n, secs, last_start, last_end): Home's places
+        self.changed = False           # a rule started or ended since the caller last looked (to save hist)
+
+    @staticmethod
+    def _date(t):
+        return time.strftime('%Y-%m-%d', time.localtime(t))
+
+    def _h(self, rid, now):
+        """This rule's history, today's counts reset when the day changed."""
+        h = self.hist.setdefault(rid, dict(day=self._date(now), n=0, secs=0.0, last_start=None, last_end=None))
+        if h['day'] != self._date(now):
+            h.update(day=self._date(now), n=0, secs=0.0)
+        return h
+
+    def _ended(self, rid, st, now):
+        h = self._h(rid, now)
+        if st['since'] is not None:
+            day0 = time.mktime(time.strptime(h['day'], '%Y-%m-%d'))   # only today's part counts
+            h['secs'] += max(0.0, now - max(st['since'], day0))
+        h['last_end'] = now
+        self.changed = True
+
+    def history(self):
+        return {k: dict(v) for k, v in self.hist.items()}
+
+    def load_history(self, d):
+        """What history() gave (a file): kept only where it makes sense."""
+        if not isinstance(d, dict):
+            return
+        for rid, h in d.items():
+            try:
+                self.hist[str(rid)] = dict(day=str(h['day']), n=int(h['n']), secs=float(h['secs']),
+                                           last_start=None if h.get('last_start') is None else float(h['last_start']),
+                                           last_end=None if h.get('last_end') is None else float(h['last_end']))
+            except (KeyError, TypeError, ValueError):
+                continue
 
     def update(self, boards, now):
-        """boards: {key: dict(moving, near_me, conf)} for every board heard now (conf 0..1,
-        how sure its movement is; missing = sure). Returns [(rule, started: bool)] for the rules that are on."""
+        """boards: {key: dict(moving, near_me, where, conf)} for every board heard now (conf 0..1,
+        how sure its movement is; missing = sure; where 'yours' / 'over' / None = unclear; missing:
+        from near_me alone). Returns [(rule, started: bool)] for the rules that are on."""
         for k, b in boards.items():
             if b.get('moving'):
+                where = b['where'] if 'where' in b else ('yours' if b.get('near_me') else 'over')
+                if where == 'yours':
+                    self.yours_at = now
                 c = b.get('conf', 1.0)
                 for g, need in SURE.items():
                     if c >= need:
                         self.seen[(k, 'any', g)] = now
-                        self.seen[(k, 'yours' if b.get('near_me') else 'over', g)] = now
+                        if where in ('yours', 'over'):
+                            self.seen[(k, where, g)] = now
         out = []
         for r in self.rules:
-            st = self.state.setdefault(r['id'], dict(on=False, since=None, until=0.0, boards=[]))
+            st = self.state.setdefault(r['id'], dict(on=False, since=None, until=0.0, boards=[], pend=None))
             if not r['on']:
+                if st['on']:
+                    self._ended(r['id'], st, now)
                 st.update(on=False, boards=[])
                 continue
             watch = r['boards'] or sorted(boards)
@@ -103,16 +156,42 @@ class Triggers:
             ok = bool(live) and len(hit) >= max(1, need)
             if r['need'] == 'all' and r['boards'] and len(live) < len(r['boards']):
                 ok = False                     # 'all' of a board that isn't heard: never
+            if r['where'] == 'over':
+                if now - self.yours_at <= TOL_S:
+                    ok = False                 # someone right by your boards: that is your side
+                if ok and not st['on']:        # held SETTLE_S first (the rest of the wires may join)
+                    st['pend'] = st.get('pend') if st.get('pend') is not None else now
+                    ok = now - st['pend'] >= SETTLE_S
+                elif not ok:
+                    st['pend'] = None
             started = False
             if ok:
+                st['pend'] = None
                 if not st['on']:
                     st['since'], started = now, True
+                    h = self._h(r['id'], now)
+                    h['n'] += 1
+                    h['last_start'] = now
+                    self.changed = True
                 st.update(on=True, until=now + HOLD_S, boards=hit)
             elif st['on'] and now >= st['until']:
+                self._ended(r['id'], st, now)
                 st.update(on=False, boards=[])
             if st['on']:
                 out.append((r, started))
         return out
 
     def view(self, now):
-        return {rid: dict(on=s['on'], since=s['since'], boards=s['boards']) for rid, s in self.state.items()}
+        """Each rule now, and today: how many times it went on, for how long in all
+        (the one going on now included), when it last started and ended."""
+        out = {}
+        for r in self.rules:
+            s = self.state.get(r['id'], dict(on=False, since=None, boards=[]))
+            h = self._h(r['id'], now)
+            secs = h['secs']
+            if s['on'] and s['since'] is not None:
+                day0 = time.mktime(time.strptime(h['day'], '%Y-%m-%d'))
+                secs += max(0.0, now - max(s['since'], day0))
+            out[r['id']] = dict(on=s['on'], since=s['since'], boards=s['boards'], n_today=h['n'],
+                                secs_today=round(secs, 1), last_start=h['last_start'], last_end=h['last_end'])
+        return out

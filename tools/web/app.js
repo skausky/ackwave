@@ -1409,6 +1409,9 @@ function renderHouse() {
   $('#house-state').textContent = `${h.boards} boards`;
   const devOff = !!(slow.devices && slow.devices.mode === 'off'), pl = $('#set-peer-links');
   pl.checked = !!(slow.settings && slow.settings.peer_links !== false) && !devOff;
+  const hd = $('#set-hub-devices');
+  if (document.activeElement !== hd) hd.checked = !!(slow.settings && slow.settings.hub_devices);
+  hd.disabled = devOff;
   pl.disabled = devOff;
   $('#peer-links-note').textContent = devOff ? 'Devices (Links page) is Off: no board pokes anything, each other included.'
     : pl.checked ? '' : 'Off: the boards are told to stop poking each other, and are checked again whenever they report (after a restart too).';
@@ -1417,14 +1420,14 @@ function renderHouse() {
   // rebuilt only when something in it changed: a tap on a button being replaced is lost (phones)
   const sset = (slow && slow.sat_settings) || {};
   const sig = JSON.stringify((h.sources || []).map((x) => [x.key, x.name, x.use, x.cmd && [x.cmd.what, x.cmd.state],
-    (sset[x.key] || {}).SENS]));
+    sset[x.key] || {}]));
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig;
   box.replaceChildren(...(h.sources || []).map((src) => {
     const lab = el('span', { className: 'house-use' }, el('b', { textContent: src.name }));   // which boards alert: Home → Alerts
     if (src.key === 'board') {
       return el('div', { className: 'house-board' }, lab,
-        el('span', { className: 'muted small', textContent: "on this Pi's USB: its settings are the Detection, Buzzer and LED cards" }));
+        el('span', { className: 'muted small', textContent: "the hub, on the Pi's USB" }));
     }
     // the board's own controls, sent from the air through the hub
     const act = (text, body) => {
@@ -1439,13 +1442,21 @@ function renderHouse() {
     const sens = el('select', { className: 'small', title: 'Sensitivity of this board (its slow window threshold); saved on the board',
       onchange: (ev) => cmd({ cmd: 'sens', board: src.key, x100: ev.target.value === 'default' ? 'default' : +ev.target.value }) },
       el('option', { value: '', textContent: 'Sensitivity…', disabled: true }),
-      ...[['140', 'High ×1.4'], ['160', 'Medium ×1.6'], ['180', 'Low ×1.8'], ['default', "firmware's"]].map(([v, t]) =>
+      ...[['default', 'Sensitivity: recommended'], ['140', 'Sensitivity: high (more alerts)'], ['160', 'Sensitivity: medium'], ['180', 'Sensitivity: low (fewer false alarms)']].map(([v, t]) =>
         el('option', { value: v, textContent: t })));
-    sens.value = cur || '';
-    const sst = sv_ ? { verified: '✓ on the board', done: '✓ received', pending: '… sending', failed: '✗ not confirmed' }[sv_.state] || '' : '';
+    sens.value = cur || (sv_ && !sv_.yours ? 'default' : '');
+    // its settings in words: recommended, or which ones are yours
+    const KIND = { SENS: 'sensitivity', LEDSET: 'LED', SOUND: 'buzzer', OUT: 'wired light', DEVHZ: 'poke rate' };
+    const ss = sset[src.key] || {};
+    const yours = Object.keys(KIND).filter((k) => ss[k] && ss[k].yours);
+    const bad = Object.keys(KIND).filter((k) => ss[k] && ss[k].state === 'failed');
+    const sending = Object.keys(KIND).some((k) => ss[k] && ss[k].state === 'pending');
+    const words = (yours.length ? `your settings: ${yours.map((k) => KIND[k]).join(', ')}` : 'recommended settings')
+      + (sending ? ' · sending…' : '') + (bad.length ? ` · not confirmed: ${bad.map((k) => KIND[k]).join(', ')} (needs the new firmware?)` : '');
+    const back = yours.length ? act('Back to recommended', { cmd: 'recommend' }) : null;
     return el('div', { className: 'house-board' }, lab,
-      act('Recalibrate', { cmd: 'cal' }), act('Beep', { cmd: 'sound', test: true }), sens,
-      sst ? el('span', { className: 'muted small' + (sv_.state === 'failed' ? ' err' : ''), textContent: sst }) : null,
+      act('Recalibrate', { cmd: 'cal' }), act('Beep', { cmd: 'sound', test: true }), sens, back,
+      el('span', { className: 'muted small' + (bad.length ? ' err' : ''), textContent: words }),
       el('span', { className: 'muted small' + (c && c.state !== 'done' && c.state !== 'queued' && c.state !== 'sent' ? ' err' : ''), textContent: st }));
   }));
   const none = (h.sources || []).length && !(h.sources || []).some((x) => x.use);
@@ -2208,6 +2219,8 @@ $('#led-default').onclick = () => cmd({ cmd: 'led', mode: 'default' });
 $('#snd-default').onclick = () => cmd({ cmd: 'sound', mode: 'default' });
 $('#set-per-link').onchange = (e) => cmd({ cmd: 'settings', per_link: e.target.checked });
 $('#set-peer-links').onchange = (e) => cmd({ cmd: 'settings', peer_links: e.target.checked });
+$('#set-hub-devices').onchange = (e) => cmd({ cmd: 'settings', hub_devices: e.target.checked });
+$('#rec-all').onclick = () => { if (confirm('Every board back to the recommended settings? Your own sensitivity and wired-light choices are forgotten (the buzzer and LED stay as they are).')) cmd({ cmd: 'recommend', board: 'all' }); };
 $('#net-scan').onclick = () => { netScanned = true; cmd({ cmd: 'scan' }); };
 $('#aps-use').onclick = () => {
   const macs = [...apPick];
