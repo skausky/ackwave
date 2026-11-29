@@ -31,5 +31,8 @@ if [ -f "$FW/FLASH_ME" ] && [ -f "$FW/flash_args" ]; then
         echo "Flashing failed: the board keeps its old firmware."
     fi
 fi
+# numpy's math threads spin while waiting (seen: 3 of them ~50 % CPU each on the Pi);
+# the dashboard's arrays are small, one thread does them faster
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 # shellcheck disable=SC2086
 exec python3 -u /app/tools/web.py $PORTS --ingress --port 8765 --out "$OUT" --give-up 60 $NORAW

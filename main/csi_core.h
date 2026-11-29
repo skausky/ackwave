@@ -1476,6 +1476,23 @@ static inline int classify_csi(const node_table_t *t, poke_state_t *pk,
     return CSI_DROP;
 }
 
+// ---------- Own-traffic cap ----------
+// A node's own frames (a router's beacons and its data to every phone and TV
+// in the house) are CSI_KIND_AP. A busy router right next to a board sends
+// ~1700 of them a second (seen on the hub, 2026-11-29): the 64-deep queue
+// overflowed (~1200 drops/s, ACKs included) and the USB lost ~600 lines/s,
+// so a 100/s poke link got through at ~20 ACK/s and looked weak. ACKs are
+// never capped; a node's own frames keep at most one per AP_CSI_GAP_US.
+#define AP_CSI_GAP_US 40000u     // 25 own frames/s per node, plenty for its own stream
+#define AP_CSI_ALL_GAP_US 12500u // and 80/s over all nodes: the hub's USB tops out near 200 lines/s
+
+// last_us: that node's last kept own frame (0 = none yet). True = keep it.
+static inline bool ap_csi_keep(uint32_t *last_us, uint32_t now_us, uint32_t gap_us) {
+    if (*last_us && (uint32_t)(now_us - *last_us) < gap_us) return false;   // wrap-safe
+    *last_us = now_us ? now_us : 1;
+    return true;
+}
+
 // ---------- Poke gating ----------
 // Pokes are split evenly over the APs in the rotation, so a far AP that
 // rarely answers costs the good ones ACKs (seen: learning a -82 dBm second AP

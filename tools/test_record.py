@@ -275,14 +275,20 @@ def port_reconnects():
             self.script, self.written = script, []
             self.in_waiting = 0
 
-        def readline(self):
+        def readline(self):                      # skip_backlog's cut line only
+            self.live = True
             x = self.script.pop(0) if self.script else b''
             if isinstance(x, Exception):
                 raise x
             return x
 
-        def read(self, n):
-            return b''
+        def read(self, n):                       # lines come in chunks once the backlog is skipped
+            if not getattr(self, 'live', False) or not self.script:
+                return b''
+            x = self.script.pop(0)
+            if isinstance(x, Exception):
+                raise x
+            return x
 
         def reset_input_buffer(self):
             pass
@@ -294,7 +300,7 @@ def port_reconnects():
             pass
 
     opens = []
-    plan = [[b'x\n', b'A\n', Gone('unplugged')], OSError('not yet'), [b'x\n', b'B\n']]
+    plan = [[b'x\n', b'A\n', Gone('unplugged')], OSError('not yet'), [b'x\n', b'B\nC\nD', b'', b'E\n']]
 
     class FakeSerial:
         SerialException = Gone
@@ -318,6 +324,8 @@ def port_reconnects():
     got = [next(it) for _ in range(5)]
     assert got[0] == 'A\n' and got[1].startswith('#ERR') and got[2] == '' and got[3] == '#OK reconnected', got
     assert got[4] == 'B\n', got
+    more = [next(it) for _ in range(3)]          # two lines in one read; a part line waits a quiet second
+    assert more == ['C\n', '', 'DE\n'], more
     sp.send('PING')
     assert sp.ser.written == [b'PING\n']
     sp.ser = None

@@ -292,6 +292,7 @@ class State:
         self.board_motion = None
         self.hops = []
         self.nodes, self.channel, self.stats, self.me = {}, None, None, None
+        self.overload = None                     # the board's own drops per second (STATS deltas)
         self.last_ts = None
         self.now = 0.0
         self.n_lines = 0
@@ -359,7 +360,12 @@ class State:
                 set_thresholds(c, on_short=d['on_short'] / d['floor'], on_long=d['on_long'] / d['floor'])
             self.det.set_external(d['floor'], d['phase'], d['why'])
         elif kind == 'stats':
-            self.stats = d
+            prev, self.stats = self.stats, d
+            dt = (d['ts'] - prev['ts']) / 1e6 if prev and d['ts'] > prev.get('ts', 0) else 0
+            if dt > 0 and d['qfull'] >= prev.get('qfull', 0) and d['lost'] >= prev.get('lost', 0):
+                # frames the board itself threw away each second: its queue, its USB
+                self.overload = dict(qfull_s=round((d['qfull'] - prev['qfull']) / dt),
+                                     lost_s=round((d['lost'] - prev['lost']) / dt), t=self.now)
         elif kind == 'state':
             self.board_states.append((self.now, d['motion']))
             self.board_motion = d['motion']

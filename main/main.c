@@ -397,7 +397,7 @@ static void print_aps(void) {
 }
 
 static volatile uint32_t n_poke, n_tx_err, n_ack, n_ap, n_drop, n_qfull, n_reply;
-static volatile uint32_t n_lost;
+static volatile uint32_t n_lost, n_apcap;
 static uint32_t n_badseal, n_replay;             // reports that didn't open (wrong key, forged) / not newer                 // CSI lines not sent: USB buffer full (print_task only)
 
 static inline uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -939,7 +939,16 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info) {
 #endif
     if (kind == CSI_DROP) { n_drop++; return; }
     if (kind == CSI_REPLY) { n_reply++; return; }
-    if (kind == CSI_KIND_ACK) { n_ack++; gate_ack(&gate, node); } else n_ap++;
+    if (kind == CSI_KIND_ACK) { n_ack++; gate_ack(&gate, node); }
+    else {
+        n_ap++;
+        static uint32_t ap_last_us[MAX_NODES], ap_all_us;   // Wi-Fi task only
+        if (node >= 0 && node < MAX_NODES && (!ap_csi_keep(&ap_last_us[node], t, AP_CSI_GAP_US) ||
+                                              !ap_csi_keep(&ap_all_us, t, AP_CSI_ALL_GAP_US))) {
+            n_apcap++;                                    // a busy router's own traffic: thinned
+            return;
+        }
+    }
     last_seen_ms = now_ms();
 
     s_pkt.ts = esp_timer_get_time();
@@ -1782,8 +1791,8 @@ static void control_task(void *arg) {
             print_out();
             if (sens_x100) print_sens();
             printf("STATS,%" PRId64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
-                   ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n", esp_timer_get_time(), n_poke,
-                   n_tx_err, n_ack, n_ap, n_drop, n_qfull, n_reply, n_lost);
+                   ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n", esp_timer_get_time(), n_poke,
+                   n_tx_err, n_ack, n_ap, n_drop, n_qfull, n_reply, n_lost, n_apcap);
         }
 
         int pending = csa_ch;
