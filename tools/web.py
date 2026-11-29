@@ -65,7 +65,8 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/style.css': ('style.css', 'text/css; charset=utf-8'),
           '/map.js': ('map.js', 'text/javascript; charset=utf-8'),
           '/home.js': ('home.js', 'text/javascript; charset=utf-8'),       # (was missing: Home stayed empty)
-          '/sensors.js': ('sensors.js', 'text/javascript; charset=utf-8')}
+          '/sensors.js': ('sensors.js', 'text/javascript; charset=utf-8'),
+          '/episodes.js': ('episodes.js', 'text/javascript; charset=utf-8')}
 MAP_MAX = 256 * 1024                        # the Map page's saved layout (no pictures): bytes
 MAP_NODES = 64
 PLAN_MAX = 12 * 1024 * 1024                 # one map picture (satellite, floor plan): bytes

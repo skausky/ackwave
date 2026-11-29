@@ -6,6 +6,8 @@ The detector runs **on the board itself**, so it works from a phone charger with
 
 ![The web dashboard's Home page on demo data: the hub's verdict in plain words and its motion level, the live map, every board as a tile with its verdict and activity, and the live stream](docs/dashboard.png)
 
+> **Responsible use:** sense only places you own or have permission to monitor, and tell the people there. Wi-Fi sensing works through walls, and laws on monitoring people vary by place.
+
 ## What makes it different
 
 Most ESP32 CSI motion sensors, such as [ESPectre](https://github.com/francescopace/espectre) and Espressif's [esp-csi](https://github.com/espressif/esp-csi) examples, **join your Wi-Fi** with its password and then create traffic (pings) so that frames carrying CSI keep arriving. ackwave takes another route:

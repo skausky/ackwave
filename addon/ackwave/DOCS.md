@@ -30,8 +30,25 @@ Home Assistant starts it again, which also picks up a re-created USB device.
 
 ## Using it
 
-- **Home** shows one line (who's moving and where) over a live map. The
-  technical charts are folded under *More details*.
+- **Home**: one tile per place you watch (movement now, *just moved*, or
+  quiet; today's count), a card per board, and **Movement · last 12 hours**:
+  every stretch of movement as one row, the whole house, with where it was
+  in words: *by a board* (most of its lines reacted), *near* a router or
+  device, *along* one line, *A → B* (the boards picked it up one after
+  another: someone walking between them) or *seen by several at once*.
+  States are steadied: movement is held 20 s after the last of it, one
+  link's blip opens nothing, a weak link must last a minute.
+- **History**: the same episodes for 6 h to 7 days, by day, with a board
+  filter and **Export CSV**; the routine (minutes of movement per hour);
+  each board's periods and every link folded underneath.
+- **Activity**: pick a board, see its state and its learned model live, and
+  teach it: record empty (a 15 s countdown to leave), someone still and
+  moving (about a minute of each), then **Train and send to all boards**.
+  The table shows each board's recordings, how right the model is on them,
+  and whether the model reached it. Postures and moments (the Pi's own
+  activity model) are folded underneath.
+- **Diagnostics**: the live charts, links, stats, raw data and the classic
+  view, as tabs.
 - **Map**: place the hub and the boards (square, floor, the way each faces:
   drag the small arrow). Routers are optional: leave them on *automatic*, or
   give a rough spot (a circle) or an exact one. *Satellite picture* fetches a
@@ -51,3 +68,11 @@ Home Assistant starts it again, which also picks up a re-created USB device.
   tells the others first, then switches.
 - **Learned (experimental)** in the timeline is a small learned motion
   detector running beside the board's own verdict, for comparison only.
+
+## Responsible use
+
+Sense only places you own or are allowed to monitor, and tell the people who
+live or work there. Wi-Fi sensing works through walls, so check that each
+board's links stay on your own property. The boards poke only the routers
+and devices you choose. Laws on monitoring and recording people differ by
+country and state; following them is up to you.

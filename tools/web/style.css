@@ -963,3 +963,48 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .ov-web-card > summary::before { content: '▸ '; color: var(--muted); }
 .ov-web-card[open] > summary::before { content: '▾ '; }
 .ov-web-card[open] > summary { margin-bottom: 10px; }
+
+/* ---------- episodes: where movement was and when (episodes.js) ---------- */
+.ep-card .card-head a { color: var(--accent); text-decoration: none; }
+.ep-strip { width: 100%; height: auto; display: block; }
+.ep-bg { fill: var(--card2); }
+.ep-blk { fill: var(--motion); }
+.ep-blk.near { fill: var(--motion); }
+.ep-blk.end { fill: var(--brief); }
+.ep-blk.line { fill: var(--blue); }
+.ep-blk.multi { fill: var(--present); }
+.ep-blk.board { fill: #c96a66; }
+.ep-blk.possible { opacity: .45; }
+.ep-legend { display: flex; gap: 14px; flex-wrap: wrap; margin: 4px 0 10px; }
+.ep-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.ep-k { width: 10px; height: 10px; border-radius: 3px; display: inline-block; background: var(--motion); }
+.ep-k.end { background: var(--brief); } .ep-k.line { background: var(--blue); } .ep-k.multi { background: var(--present); }
+.ep-list { display: grid; gap: 2px; }
+.ep-row { display: grid; grid-template-columns: 12px minmax(150px, auto) minmax(140px, 1fr) auto auto; align-items: center; gap: 12px;
+  padding: 7px 8px; border-radius: 8px; }
+.ep-row:hover { background: var(--card2); }
+.ep-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--motion); }
+.ep-row.end .ep-dot { background: var(--brief); } .ep-row.line .ep-dot { background: var(--blue); }
+.ep-row.multi .ep-dot { background: var(--present); } .ep-row.board .ep-dot { background: #c96a66; }
+.ep-row.open .ep-dot { animation: ov-pulse 1.4s infinite; }
+.ep-row.open { background: rgba(255,93,85,.08); }
+.ep-row.possible .ep-where { color: var(--muted); }
+.ep-where { font-weight: 600; }
+.ep-boards { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.ep-chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.ep-more { margin-top: 10px; }
+.ep-more > summary { cursor: pointer; }
+.ep-day { margin: 14px 0 4px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+@media (max-width: 700px) {
+  .ep-row { grid-template-columns: 12px 1fr auto; }
+  .ep-boards { grid-column: 2 / -1; justify-content: flex-start; }
+  .ep-where { grid-column: 2 / 3; }
+}
+
+/* ---------- Diagnostics: one menu entry, the old pages as tabs ---------- */
+.diag-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: var(--gap); padding: 4px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--card); width: fit-content; }
+.diag-tabs a { padding: 6px 14px; border-radius: 7px; color: var(--muted); text-decoration: none; font-size: 13px; }
+.diag-tabs a:hover { color: var(--fg); background: var(--card2); }
+.diag-tabs a.on { color: var(--fg); background: var(--accent-soft, rgba(57,225,217,.14)); box-shadow: inset 0 0 0 1px var(--accent); }
+.ep-blk.path { fill: #46c7a8; } .ep-row.path .ep-dot, .ep-k.path { background: #46c7a8; }

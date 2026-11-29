@@ -160,6 +160,13 @@
     }
     return out.sort((a, b) => b.t0 - a.t0);
   }
+  // closed periods and the open ones (open: true, up to now): what the episodes are built from
+  function allPeriods(sl, hours) {
+    const nowS = Date.now() / 1000;
+    const open = ((sl && sl.sensors && sl.sensors.now) || []).map((s) => ({ key: s.key, name: s.name, state: s.state, t0: s.since,
+      t1: nowS, conf: s.conf, grade: s.grade, by: s.by, where: s.where, open: true }));
+    return [...periods(sl, hours), ...open];
+  }
   function strips(svgSel, sl, hours) {
     const svg = $s(svgSel);
     if (!svg) return;
@@ -204,14 +211,22 @@
       el('span', { className: 'muted small', textContent: [...(e.by && e.by.length ? [`on ${e.by.join(', ')}`] : []), ...(e.why || []).slice(0, 1)].join(' · ') }));
   }
 
+  // Home: the episodes of the last 12 hours (where and when, whole house), each board's strip folded
   function homeLog(sl) {
     load(12);
-    const svg = $s('#sn-home-strips');
+    const box = $s('#ep-home-list');
     const sig = JSON.stringify([hist.at, (sl.sensors || {}).log && sl.sensors.log.length && sl.sensors.log[0].t0,
-      ((sl.sensors || {}).now || []).map((x) => x.state + x.since), Math.floor(Date.now() / 15000)]);
-    if (!svg || svg.dataset.sig === sig) return;
-    svg.dataset.sig = sig;
-    strips('#sn-home-strips', sl, 12);              // the strips only: the list of periods is on the Log page
+      ((sl.sensors || {}).now || []).map((x) => x.state + x.since), Math.floor(Date.now() / 10000)]);
+    if (!box || box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    strips('#sn-home-strips', sl, 12);
+    if (!window.Episodes) return;
+    const eps = window.Episodes.build(allPeriods(sl, 12), Date.now() / 1000);
+    window.Episodes.strip($s('#ep-home-strip'), eps, 12);
+    const today = eps.filter((e) => e.t1 >= Date.now() / 1000 - 12 * 3600);
+    $s('#ep-home-sum').textContent = today.length ? `${today.length} time${today.length > 1 ? 's' : ''}, ${span(today.reduce((a, e) => a + (e.t1 - e.t0), 0))} in all` : '';
+    box.replaceChildren(...(today.length ? today.slice(0, 8).map((e) => window.Episodes.row(e, { ago: true }))
+      : [el('p', { className: 'muted', textContent: 'No movement in the last 12 hours (or the log is still filling).' })]));
   }
 
   const LOG = { hours: 24, key: '', state: 'notquiet' };
@@ -240,6 +255,22 @@
     if (listBox.dataset.sig === sig) return;
     listBox.dataset.sig = sig;
     strips('#sn-log-strips', sl, LOG.hours);
+    if (window.Episodes) {                            // the episodes: where and when, newest first, by day
+      const nowS = Date.now() / 1000;
+      const eps = window.Episodes.build(allPeriods(sl, LOG.hours), nowS)
+        .filter((e) => e.t1 >= nowS - LOG.hours * 3600 && (!LOG.key || e.boards.has(LOG.key)));
+      lastEps = eps;
+      window.Episodes.strip($s('#ep-log-strip'), eps, LOG.hours);
+      $s('#ep-log-sum').textContent = eps.length ? `· ${eps.length} episode${eps.length > 1 ? 's' : ''}, ${span(eps.reduce((a, e) => a + (e.t1 - e.t0), 0))} of movement` : '';
+      const out = [];
+      let day = null;
+      for (const e of eps.slice(0, 500)) {
+        const d = dayLabel(e.t0);
+        if (d !== day) { day = d; out.push(el('div', { className: 'ep-day', textContent: d })); }
+        out.push(window.Episodes.row(e));
+      }
+      $s('#ep-log-list').replaceChildren(...(out.length ? out : [el('p', { className: 'muted', textContent: 'No movement in this range.' })]));
+    }
     const list = all.filter((e) => (!LOG.key || e.key === LOG.key)
       && (LOG.state === 'all' || (LOG.state === 'notquiet' ? e.state !== 'quiet' : e.state === LOG.state)));
     const tot = {};
@@ -359,14 +390,26 @@
     }));
   }
 
+  let lastEps = [];
+  function exportCsv() {                              // the episodes on screen, as a file the operator keeps
+    const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const iso = (t) => new Date(t * 1000).toISOString();
+    const rows = [['start', 'end', 'seconds', 'where', 'kind', 'boards', 'how_sure', 'confidence_pct'],
+      ...lastEps.map((e) => [iso(e.t0), e.open ? '' : iso(e.t1), Math.round(e.t1 - e.t0), e.text, e.kind, e.names.join('; '), e.grade, e.conf])];
+    const blob = new Blob([rows.map((r) => r.map(q).join(',')).join('\n') + '\n'], { type: 'text/csv' });
+    const a = el('a', { href: URL.createObjectURL(blob), download: `ackwave-episodes-${new Date().toISOString().slice(0, 16).replace(':', '')}.csv` });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
   function bindLog() {
     const h = $s('#sn-f-hours'), k = $s('#sn-f-key'), st = $s('#sn-f-state');
     if (!h || h.dataset.bound) return;
     h.dataset.bound = '1';
+    $s('#ep-export').onclick = exportCsv;
     h.onchange = () => { LOG.hours = Number(h.value) || 24; load(LOG.hours).then(() => logPage(slow)); };
     k.onchange = () => { LOG.key = k.value; logPage(slow); };
     st.onchange = () => { LOG.state = st.value; logPage(slow); };
   }
 
-  window.Sensors = { cards, homeLog, logPage, bindLog, quality };
+  window.Sensors = { cards, homeLog, logPage, bindLog, quality, allPeriods, load };
 }());
