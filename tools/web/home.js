@@ -20,7 +20,7 @@
   const $h = (s) => document.querySelector(s);
   const WORD = { moving: 'Moving', still: 'Someone still', empty: 'Empty', quiet: 'Quiet', calibrating: 'Calibrating', gone: 'Not heard' };
   const HELP = {
-    moving: 'movement on this board\'s wires',
+    moving: 'someone moving on one of the lines this board listens along',
     still: 'someone there, not moving (learned model or breathing)',
     empty: 'its learned model says nobody is there',
     quiet: 'no movement; no learned model to say whether someone is there',
@@ -46,21 +46,56 @@
       el('div', { className: 'ov-head-more' }, ...((w && w.words.slice(1, 4)) || []).map((x) => el('div', { textContent: x.text }))));
   }
 
+  // ---------------------------------------------------------------- places
+  // One tile per alert that is on: the places you named ('Target house', 'Your house'),
+  // movement now or quiet, the last movement and today's count (triggers.py's history)
+  function renderPlaces(R, bs) {
+    const box = $h('#ov-places');
+    const list = ((R && R.list) || []).filter((r) => r.on);
+    box.hidden = !list.length;
+    $h('#ov-head').hidden = !!list.length;               // the places say it: no second headline
+    if (!list.length) { box.replaceChildren(); return; }
+    const sig = JSON.stringify([list, R.state, plugName, bs.map((b) => [b.key, b.name]), Math.floor(Date.now() / 5000)]);
+    if (box.dataset.sig === sig) return;                  // rebuilt only on a change (and every 5 s): hover text stays
+    box.dataset.sig = sig;
+    const names = Object.fromEntries(bs.map((b) => [b.key, b.name]));
+    const nowS = Date.now() / 1000;
+    const ago = (t) => (nowS - t < 60 ? 'just now' : `${fmtSpan(nowS - t)} ago`);
+    box.replaceChildren(...list.map((r) => {
+      const st = (R.state || {})[r.id] || {};
+      const by = (st.boards || []).map((k) => names[k] || k);
+      const main = st.on ? 'Movement now' : 'Quiet';
+      const sub = st.on ? `for ${fmtSpan(nowS - (st.since || nowS))}${by.length ? ` · seen by ${by.join(', ')}` : ''}`
+        : st.last_end ? `last movement ${clock(st.last_start || st.last_end, true)} · ${ago(st.last_end)}`
+        : 'no movement since the dashboard started';
+      const n = st.n_today || 0;
+      const today = n ? `today: ${n} time${n > 1 ? 's' : ''}, ${fmtSpan(st.secs_today || 0)} in all` : 'nothing today';
+      const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer'].filter(Boolean);
+      return el('div', { className: `card ov-place ${st.on ? 'on' : 'quiet'}`, title: ruleText(r, names) },
+        el('div', { className: 'ov-place-name', textContent: r.name }),
+        el('div', { className: 'ov-place-main' }, el('span', { className: 'ov-head-dot' }), el('span', { textContent: main })),
+        el('div', { className: 'ov-place-sub', textContent: sub }),
+        el('div', { className: 'ov-place-today muted small', textContent: today + (does.length ? ` · alerts: ${does.join(', ')}` : ' · no alert action') }));
+    }));
+  }
+
   // ---------------------------------------------------------------- boards
   function boardCard(b) {
     const nowS = Date.now() / 1000;
     const lines = [];
     if (b.state === 'moving') {
-      lines.push(b.by.length ? `on: ${b.by.join(', ')}${b.own && !b.by.length ? '' : ''}` : 'its own router link');
-      if (b.near_me) lines.push('right by this board (most of its wires)');
+      lines.push(b.where === 'yours' ? 'right by this board'
+        : b.where === 'over' ? `away from your boards: by ${b.agree && b.agree.length ? b.agree.join(', ') : 'a router or device'}`
+        : b.by.length ? `on its line to ${b.by.join(', ')} (where along it: unclear)` : 'on its line to its router (where along it: unclear)');
     }
-    if (b.model) {
-      const p = b.p || [0, 0, 0];
-      lines.push(`learned model: ${b.learned} (empty ${p[0]}% · still ${p[1]}% · moving ${p[2]}%)`);
-    } else if (!['gone', 'calibrating'].includes(b.state)) lines.push('no learned model on this board: empty vs still unknown');
-    if (b.breathing && b.breathing !== 'none') lines.push(`breathing: ${b.breathing}`);
+    const p = b.p || [0, 0, 0];
+    const tech = b.model ? `learned model: ${b.learned} (empty ${p[0]}% · still ${p[1]}% · moving ${p[2]}%)` : 'no learned model on this board';
+    if (b.breathing && b.breathing !== 'none') lines.push(`breathing seen (${b.breathing})`);
     const wires = (b.wires || []).map((x) => el('span', { className: `ov-wchip ${x.state}`, title: `level ${x.level} (1 = its threshold)`, textContent: x.to }));
-    const health = b.state === 'gone' ? 'not heard' : `${b.acks}/s from its router · ${b.router_rssi || '–'} dBm${b.weak ? ' · weak link' : ''}${b.via === 'usb' ? ' · on USB' : ''}`;
+    const r = b.router_rssi;
+    const sig = b.weak || (r && r < -80) ? 'weak' : r && r < -67 ? 'fair' : 'good';
+    const health = b.state === 'gone' ? 'not heard: check its power' : `signal ${sig}${b.via === 'usb' ? ' · on USB' : ''}`;
+    const healthTip = b.state === 'gone' ? '' : `${b.acks}/s from its router · ${r || '–'} dBm · ${tech}`;
     return el('div', { className: `ov-board ${b.state}`, title: HELP[b.state] || '' },
       el('div', { className: 'ov-board-top' },
         el('b', { textContent: b.name }),
@@ -68,7 +103,7 @@
       el('div', { className: 'ov-since muted small', textContent: b.since ? `for ${fmtSpan(nowS - b.since)}` : '' }),
       ...lines.map((t) => el('div', { className: 'small', textContent: t })),
       wires.length ? el('div', { className: 'ov-wchips' }, ...wires) : null,
-      el('div', { className: 'muted small ov-health', textContent: health }));
+      el('div', { className: 'muted small ov-health', textContent: health, title: healthTip }));
   }
 
   // ---------------------------------------------------------------- the web
@@ -160,8 +195,8 @@
 
   // ---------------------------------------------------------------- alerts
   const needText = (r, n) => (r.need === 'all' ? (n > 1 ? `all ${n} of them` : '') : r.need === 'any' ? (n > 1 ? 'any of them' : '') : `at least ${r.need}`);
-  const sureText = { possible: 'any hint of movement (more false alarms)', likely: 'likely movement or surer', sure: 'only sure movement (may miss small moves)' };
-  const whereText = { any: 'anywhere on their wires', over: 'away from the boards (routers, devices, between)', yours: 'right by the boards' };
+  const sureText = { possible: 'any hint of movement (more false alarms)', likely: 'likely movement (recommended)', sure: 'only sure movement (may miss small moves)' };
+  const whereText = { any: 'anywhere', over: 'away from your boards (by the routers and devices, never while someone is right by a board)', yours: 'right by your boards' };
   function ruleText(r, names) {
     const who = r.boards.length ? r.boards.map((k) => names[k] || k).join(', ') : 'any board';
     const nt = needText(r, r.boards.length);
@@ -240,10 +275,12 @@
   // ---------------------------------------------------------------- recent
   function renderRecent(evs) {
     const box = $h('#ov-recent');
-    const keep = (evs || []).filter((e) => ['automation', 'motion', 'health', 'sensor'].includes(e.type)).slice(-10).reverse();
+    // alerts that fired and problems (a board not heard, a setting refused): the movement itself is in the log above
+    const keep = (evs || []).filter((e) => e.type === 'automation' || (e.type === 'health' && e.important)
+      || (e.type === 'sensor' && /not heard/.test(e.text))).slice(-10).reverse();
     box.replaceChildren(...(keep.length ? keep.map((e) => el('div', { className: `ov-ev ${e.type}${e.important ? ' imp' : ''}` },
       el('span', { className: 'muted', textContent: clock(e.t, true) }), el('span', { textContent: e.text })))
-      : [el('p', { className: 'muted', textContent: 'Nothing yet.' })]));
+      : [el('p', { className: 'muted', textContent: 'No alerts or problems since the dashboard started.' })]));
   }
 
   window.Overview = {
@@ -251,6 +288,8 @@
       if (!slow) return;
       const bs = slow.bstates || [], w = slow.wires || null;
       renderHead(w, bs);
+      if (slow.rules) plugName = slow.rules.light_name || 'the smart plug';
+      renderPlaces(slow.rules, bs);
       // redrawn when something in them changed (and every 5 s for the durations): a rebuild each
       // second drops hover text and taps on phones
       const cs = JSON.stringify([bs, (slow.sensors || {}).now, slow.sat_settings, slow.sat_cmds,
@@ -258,7 +297,7 @@
       const bx = $h('#ov-boards');
       if (bx.dataset.sig !== cs) {
         bx.dataset.sig = cs;
-        bx.replaceChildren(...(window.Sensors ? window.Sensors.cards(slow) : bs.map(boardCard)));
+        bx.replaceChildren(...(window.Sensors ? window.Sensors.cards(slow, { compact: true }) : bs.map(boardCard)));
       }
       if (window.Sensors) window.Sensors.homeLog(slow);
       const svg = $h('#ov-web'), ws = JSON.stringify([w, bs.map((b) => [b.key, b.state, b.near_me])]);

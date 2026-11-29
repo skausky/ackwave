@@ -173,6 +173,8 @@ class Devices:
         self.bad_since = {}
         self.board_seen = False          # any DEV / POKING / STATS seen yet
         self.allow_boards = True         # links to other ackwave boards (the dashboard's 'Links between boards')
+        self.allow_devices = True        # links to devices (phones, speakers...): False = this board pokes only
+                                         # routers' and boards' links (the hub: its 100/s go further on fewer links)
         self.known_boards = set()        # MACs the dashboard knows are boards (paired, reporting): a board even
                                          # while its hello isn't heard (else it passed as a 'stationary device')
 
@@ -292,7 +294,7 @@ class Devices:
         if self.mode == 'off':
             return set()
         if self.mode == 'manual':
-            return set([m for m in sorted(self.manual) if self.allow_boards or not self._is_board(m)][:MAX_DEVS])
+            return set([m for m in sorted(self.manual) if self._may(m)][:MAX_DEVS])
 
         def ok(dv):
             r = self.refused.get(dv.mac)
@@ -300,18 +302,27 @@ class Devices:
 
         if self.mode == 'auto':
             cands = [dv for dv in self.devs.values()
-                     if ok(dv) and self.status(dv, now)[0] in (('board', 'stationary') if self.allow_boards else ('stationary',))]
+                     if ok(dv) and self.status(dv, now)[0] in ('board', 'stationary') and self._may(dv.mac)]
             cands.sort(key=lambda dv: (dv.mac not in self.poking, not self._is_board(dv.mac), -dv.rssi, dv.mac))
         else:                                            # all: most active first
             cands = [dv for dv in self.devs.values()
-                     if ok(dv) and dv.tx > 0 and (self.allow_boards or not self._is_board(dv.mac))
+                     if ok(dv) and dv.tx > 0 and self._may(dv.mac)
                      and self.status(dv, now)[0] not in ('gone', 'dropped', 'board_other')]
             cands.sort(key=lambda dv: (dv.mac not in self.poking, not dv.board, -dv.tx_rate(now), dv.mac))
         return {dv.mac for dv in cands[:MAX_DEVS]}
 
+    def _may(self, mac):
+        """A board while board links are allowed; a device while device links are."""
+        return self.allow_boards if self._is_board(mac) else self.allow_devices
+
     def _is_board(self, mac):
         dv = self.devs.get(mac)
         return (dv is not None and dv.board) or mac in self.known_boards
+
+    def set_devices(self, allow):
+        """Links to devices allowed or not (boards and routers unaffected). Returns commands."""
+        self.allow_devices = bool(allow)
+        return self.reconcile()
 
     def set_boards(self, allow):
         """Links to other boards allowed or not. Returns commands."""

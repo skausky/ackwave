@@ -40,6 +40,7 @@ def main():
     # a setting it takes but never shows: sent again 3 times, then 'failed' and said, not for ever
     d.cfg['board_cfg'][S1] = {'SENS': 'SENS,150'}
     d.sat_applied[S1] = {'SENS': 'done'}
+    d._rec_sent.add(S1)                       # its recommended settings already went (tested in recommended())
     resent = 0
     for i in range(6):
         d._cfg_fix_at[(S1, 'SENS')] = (time.time() - 200, d._cfg_fix_at.get((S1, 'SENS'), (0, 0))[1])
@@ -101,7 +102,73 @@ def main():
     assert set(rows) == {'Front router', 'Hub'} and rows['Front router']['board_name'] == 'Bedroom', rows.keys()
     assert max(c for c in rows['Front router']['cells'] if c is not None) == 1.0
     assert max(c for c in rows['Hub']['cells'] if c is not None) == 0.0
+    recommended()
+    hub_devices()
     print('SETTINGS SYNC TESTS PASSED')
+
+
+def queued(d):
+    """Every command waiting or in flight for S1, as lines (after a policy tick: the recommended
+    settings go behind the poke policy)."""
+    d._peer_at = 0.0
+    d._peer_step()
+    q = [e['line'] for e in d.sat_q.get(S1, ())]
+    c = d.sat_cmds.get(S1)
+    return q + ([c['line']] if c else [])
+
+
+def recommended():
+    """A board gets the recommended settings for everything you never changed, once it reports
+    what it has, and again after each restart; yours stay yours; 'back to recommended' forgets them."""
+    tmp = tempfile.mkdtemp()
+    d, _sent = board(tmp)
+    d.cfg['board_cfg'][S1] = {'SENS': 'SENS,180'}
+    satc(d, sens=180, out='motion,60')
+    q = queued(d)
+    assert 'OUT,off,60' in q and 'DEVHZ,default' in q, q
+    assert not any(x.startswith(('SOUND', 'LEDSET')) for x in q), "the buzzer and the LED are never reset for you"
+    assert not any(x.startswith('SENS') for x in q), "yours is kept: no recommended sensitivity over it"
+    v = d._sat_settings_view(S1)
+    assert v['SENS']['yours'] and v['SENS']['line'] == 'SENS,180' and not v['OUT']['yours'] and v['OUT']['line'] == 'OUT,off,60'
+    # once per start: another report doesn't send them again...
+    d.sat_q.pop(S1, None); d.sat_cmds.pop(S1, None)
+    satc(d, sens=180, out='off,60')
+    assert not any(x.endswith(',default') for x in queued(d)), queued(d)
+    # ...a restart does
+    d._sat_reapply(S1, 'restarted')
+    d.sat_q.pop(S1, None); d.sat_cmds.pop(S1, None)
+    satc(d, sens=180, out='off,60')
+    q = queued(d)
+    assert 'DEVHZ,default' in q and 'OUT,off,60' not in q, q          # it already shows the recommended light
+    # choosing the recommended value from the page: not 'yours' any more
+    d.sat_q.pop(S1, None); d.sat_cmds.pop(S1, None)
+    assert d.command({'cmd': 'out', 'board': S1, 'mode': 'off', 'secs': 60})[0]
+    assert 'OUT' not in d.cfg['board_cfg'][S1]
+    # back to recommended: your sensitivity forgotten, everything sent
+    d.sat_q.pop(S1, None); d.sat_cmds.pop(S1, None)
+    ok, msg = d.command({'cmd': 'recommend', 'board': S1})
+    assert ok and S1 not in d.cfg['board_cfg'] and 'SENS,default' in queued(d), (msg, queued(d))
+    assert json.load(open(os.path.join(tmp, 'dashboard.json')))['board_cfg'] == {}
+    assert not d.command({'cmd': 'recommend', 'board': 'nope'})[0]
+    assert d.command({'cmd': 'recommend', 'board': 'all'})[0]
+
+
+def hub_devices():
+    """The hub pokes routers and boards only unless you switch devices on for it."""
+    from devices import Devices
+    dv = Devices()
+    dv.allow_devices = False
+    dv.known_boards = {S1}
+    assert dv._may(S1) and not dv._may(D1)
+    dv.allow_devices = True
+    assert dv._may(D1)
+    tmp = tempfile.mkdtemp()
+    d, _sent = board(tmp)
+    assert d.cfg['hub_devices'] is False and d.s.devices.allow_devices is False, "recommended: off"
+    assert d.command({'cmd': 'settings', 'hub_devices': True})[0] and d.s.devices.allow_devices is True
+    assert json.load(open(os.path.join(tmp, 'dashboard.json')))['hub_devices'] is True
+    d2 = Dashboard(State(60), send=[].append, settings=os.path.join(tmp, 'dashboard.json'), sessions_dir=tmp)
+    assert d2.s.devices.allow_devices is True, "kept across restarts"
 
 
 if __name__ == '__main__':

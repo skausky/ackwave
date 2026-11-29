@@ -45,18 +45,13 @@
   <!-- The house at a glance, no setup: one sentence, a card per board, the web of
        wires lit where movement is, and the alerts (web/home.js) -->
   <section class="page ov" data-page="home" hidden>
+    <div class="ov-places" id="ov-places"></div>
     <div class="card ov-head quiet" id="ov-head"></div>
     <div class="ov-boards" id="ov-boards"></div>
     <article class="card">
       <div class="card-head"><h2>Last 12 hours <span class="muted small">what each board saw and when; hover a stretch for its times · <a href="#/log">full log</a></span></h2></div>
       <svg id="sn-home-strips" class="sn-strips" viewBox="0 0 1000 100" role="img" aria-label="Each board's states over the last 12 hours"></svg>
       <div class="sn-list short" id="sn-home-list"></div>
-    </article>
-    <article class="card">
-      <div class="card-head"><h2>The web <span class="muted small">every wire between your boards and the routers and devices; the lit stretch is where the movement is along it</span></h2></div>
-      <svg id="ov-web" class="ov-web" viewBox="0 0 1000 420" role="img" aria-label="Wires between the boards and the routers"></svg>
-      <div class="ov-legend muted small"><span><i class="lg moving"></i>moving</span><span><i class="lg recent"></i>just moved</span><span><i class="lg quiet"></i>quiet</span><span><i class="lg off"></i>not answering</span><span><i class="lg hot"></i>movement near that end (most of its wires)</span></div>
-      <p class="muted small">How it tells where: a person near an end stands on most of the wires that start there, so they all react together. Near a router, every board's wire to it reacts; right by a board, all of that board's wires do; a single wire alone means between its ends. No positions are needed. The more wires share an end, the surer it is: an end with one wire can't tell.</p>
     </article>
     <div class="ov-grid2">
       <article class="card">
@@ -65,10 +60,16 @@
         <div id="ov-editor" class="ov-editor" hidden></div>
       </article>
       <article class="card">
-        <div class="card-head"><h2>Recent</h2></div>
+        <div class="card-head"><h2>Alerts and problems <span class="muted small">newest first</span></h2></div>
         <div id="ov-recent" class="ov-recent"></div>
       </article>
     </div>
+    <article class="card">
+      <div class="card-head"><h2>Where the movement is <span class="muted small">each board listens along lines to the routers and devices it hears; a line lights up where someone moves across it</span></h2></div>
+      <svg id="ov-web" class="ov-web" viewBox="0 0 1000 420" role="img" aria-label="Wires between the boards and the routers"></svg>
+      <div class="ov-legend muted small"><span><i class="lg moving"></i>moving</span><span><i class="lg recent"></i>just moved</span><span><i class="lg quiet"></i>quiet</span><span><i class="lg off"></i>not answering</span><span><i class="lg hot"></i>movement near that end (most of its wires)</span></div>
+      <details class="muted small"><summary>How it tells where</summary><p>How it tells where: a person near an end stands on most of the wires that start there, so they all react together. Near a router, every board's wire to it reacts; right by a board, all of that board's wires do; a single wire alone means between its ends. No positions are needed. The more wires share an end, the surer it is: an end with one wire can't tell.</p></details>
+    </article>
   </section>
 
   <!-- ======================= LOG ======================= -->
@@ -503,12 +504,15 @@
 
   <section class="page" data-page="settings" hidden>
     <section class="card" id="house-card" hidden>
-      <div class="card-head"><h2>Several boards</h2><span id="house-state" class="muted small"></span></div>
-      <div class="dlg-tools gap"><button type="button" id="net-sync" title="Every board on the hub's router: they can then link to each other">Bring the boards onto the hub's network</button></div>
+      <div class="card-head"><h2>Your boards</h2><span id="house-state" class="muted small"></span></div>
+      <p class="muted small">Every board uses the <b>recommended settings</b> unless you change one here: they are sent again whenever a board restarts or comes back, so a board never keeps an old test setting. A setting you change stays yours until you press <b>Back to recommended</b>.</p>
+      <div class="dlg-tools gap"><button type="button" id="rec-all">Back to recommended (every board)</button><button type="button" id="net-sync" data-adv title="Every board on the hub's router: they can then link to each other">Bring the boards onto the hub's network</button></div>
       <div hidden><div class="seg" id="house-rule"></div><div class="house-uses" id="house-use"></div><p id="house-none" hidden></p></div>
-      <p class="muted small">Which boards set off the phone, the smart plug and the buzzer, and how many must agree: <a href="#/home">Home → Alerts</a>. Each board's recalibrate and beep are below.</p>
+      <p class="muted small">What each board sets off (phone, smart plug, buzzer) is on <a href="#/home">Home → Alerts</a>.</p>
       <div class="house-uses" id="house-cmds"></div>
-      <div class="field-row"><span><b>Links between boards</b> <span class="muted small">each satellite pokes boards it hears well (a sensing path with both ends where you placed them)</span></span>
+      <div class="field-row" data-adv><span><b>Hub pokes devices too</b> <span class="muted small">off (recommended): the hub's pokes go to the routers and boards, the satellites poke the devices</span></span>
+        <label class="switch inline"><input type="checkbox" id="set-hub-devices"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label></div>
+      <div class="field-row" data-adv><span><b>Links between boards</b> <span class="muted small">each satellite pokes boards it hears well (a sensing path with both ends where you placed them)</span></span>
         <label class="switch inline"><input type="checkbox" id="set-peer-links"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label></div>
       <p class="muted small" id="peer-links-note"></p>
     </section>

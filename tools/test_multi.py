@@ -296,7 +296,7 @@ def follow_network():
     d.feed(f'SATCMD,{S2},done,9\n')                  # one at a time: the next goes once it confirmed
     ok, _ = d.command(dict(cmd='sens', board=S2, x100=150))
     assert ok and sent[-1] == f'SATCMD,{S2},SENS,150'
-    assert d._sat_settings_view(S2)['SENS'] == dict(line='SENS,150', state='pending')
+    assert d._sat_settings_view(S2)['SENS'] == dict(line='SENS,150', state='pending', yours=True, recommended='SENS,default')
     ok, _ = d.command(dict(cmd='out', board=S2, mode='motion', secs=120))
     assert ok and sent[-1] == f'SATCMD,{S2},SENS,150', "waits for the SENS to be confirmed (one order per board at the hub)"
     d.feed(f'SATCMD,{S2},done,10\n')
@@ -441,6 +441,7 @@ def poke_policy():
     # on the board too, and a silent slot is known by its address at once
     done(d, S1)
     d._sat_policy_at.clear()
+    d._rec_sent |= {S1, S2}                     # their recommended settings already went (test_settings_sync)
     satc = lambda S, dv, bd, slots: d.feed(f'SATC,{S},{dv},{bd},0,200,beep,2,2700,status,40,strength,ff3300,motion,60,{"|".join(slots)}\n')
     sat(d, S1, 2)
     satc(S1, 1, 1, [DEV, S2])
