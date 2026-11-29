@@ -5,6 +5,10 @@ one the other boards report to) into this machine's USB; other boards can be
 anywhere on any power. The page is only reachable through Home Assistant
 (its login), never directly on your network.
 
+Activity recognition starts with a starter set built once from the public
+ESPectre dataset (about 45 MB, downloaded to `/share/ackwave` the first time
+the add-on starts with internet access). Switch it off on the Activity page.
+
 Options:
 - `port`: the hub's serial port, e.g. `/dev/ttyACM0`. Empty: every board on USB.
 - `keep_raw`: also keep every board line (several hundred MB a day). Off by default.
