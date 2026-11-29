@@ -7,7 +7,21 @@ like one of its clips again. No training sessions: a few clips per activity,
 recorded on different days, and corrections (each one becomes a clip) are
 enough. When nothing looks close it says "unknown" instead of guessing.
 
-What it looks at: the router link's ACKs (the link the board decides with).
+Every board gets its own model (the dashboard keeps one per board):
+  full    a board whose CSI reaches the PC (the hub, or any board on USB):
+          the router link's ACKs, as below
+  basic   a board heard only over the air: its sealed reports carry its two
+          motion scores twice a second, nothing else. LiteFeatures turns
+          them into a few numbers (how much and how steadily it moves), so
+          states can be learned (empty, still, moving, your own), but not
+          postures or moments. Plug the board in for those.
+
+A starter set (espectre_prior.py) is used before you record anything: windows
+of the public ESPectre dataset (empty room, someone still, someone moving),
+run through these same features. Your own clips replace it activity by
+activity: record "empty" and the starter's empty is no longer used.
+
+What the full model looks at: the router link's ACKs (the link the board decides with).
 Every HOP_S it takes the last WIN_S of normalised amplitudes and describes
 them with a few numbers that say *how* the signal moves, more than *how much*:
   e_short, e_long   movement energy over the last 3 s and 20 s (log)
@@ -86,6 +100,19 @@ LABELS = {
                            'gesturing).', delay=3, secs=10),
     'lying_moving': dict(kind='state', name='Lying, moving', hint='Lie down and shift or turn over now and then.',
                          delay=3, secs=10),
+    'moving':      dict(kind='state', name='Moving', hint='Move about where you are (tidying, getting dressed), '
+                        'without walking across the room.', delay=3, secs=10),
+}
+# the labels a board heard only over the air can learn (no posture, no moments)
+LITE_LABELS = ('empty', 'still', 'moving', 'walking')
+
+# Starter set (espectre_prior.py): its labels, and which of your own labels
+# replace each one (record any of them and the starter's is no longer used)
+PRIOR_CH = -2                     # the starter's channel: never matches a real one (no shape compared)
+PRIOR_COVER = {
+    'empty': lambda lab: lab == 'empty',
+    'still': lambda lab: lab != 'empty' and AXES_MOVE(lab) == 'still',
+    'moving': lambda lab: AXES_MOVE(lab) in ('moving', 'walking'),
 }
 
 # Two answers at once: each activity says what it means for the posture (where a
@@ -98,6 +125,12 @@ AXES = {
     'sitting_moving': ('sitting', 'moving'), 'lying_moving': ('lying', 'moving'),
     'standing_moving': ('standing', 'moving'), 'moving': (None, 'moving'),
 }
+
+
+def AXES_MOVE(lab):
+    return AXES.get(lab, (None, None))[1]
+
+
 # a posture and a movement together, as the label you would record for it
 _KEY = {('sitting', 'still'): 'sitting', ('lying', 'still'): 'lying', ('standing', 'still'): 'standing'}
 POSTURE_NAMES = {'away': 'Away', 'standing': 'Standing', 'sitting': 'Sitting', 'lying': 'Lying'}
@@ -218,6 +251,11 @@ class Features:
         self.last = self._window(t)
         return self.last
 
+    @staticmethod
+    def is_burst(dyn):
+        """One burst in the window (sitting down, getting up), not steady movement."""
+        return dyn[3] > 0.6 and dyn[2] < 0.5
+
     def _window(self, t):
         ts = np.fromiter((p[0] for p in self.buf), float)
         xs = np.stack([p[2] for p in self.buf])
@@ -269,15 +307,77 @@ class Features:
         return out
 
 
+# ---------------------------------------------------------------- basic model (reports only)
+LITE_NAMES = ('k_short_3s', 'k_long_3s', 'k_short_20s', 'k_long_20s', 'k_peak_3s', 'spread_20s', 'k_sd_20s')
+N_LITE = len(LITE_NAMES)
+LITE_MIN_SD = np.array([0.05, 0.05, 0.05, 0.05, 0.05, 0.15, 0.2])
+LITE_MIN_N = 24                   # reports in the long window before a verdict (12 s at 2 a second)
+
+
+def _lg(x):
+    return math.log10(max(float(x), 0.0) + 0.02)
+
+
+class LiteFeatures:
+    """For a board heard only over the air. Its reports (twice a second) say
+    its fast and slow motion scores as multiples of its own thresholds (1 =
+    at the threshold), measured against its own quiet level, so they compare
+    across rooms. Every report makes a window: how much it moves over 3 s and
+    20 s, its peak, whether movement fills the 20 s, and how much it varies."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.buf = deque()                       # (t, k_short, k_long)
+        self.ch = self.src = None
+        self.last = None
+        self.last_t = None
+
+    @staticmethod
+    def is_burst(_dyn):
+        return False                             # no moments from reports
+
+    def feed(self, ks, kl, t):
+        if self.last_t is not None and (t < self.last_t or t - self.last_t > 10):
+            self.buf.clear()                     # a gap or the clock went back: start over
+        self.last_t = t
+        self.buf.append((t, float(ks), float(kl)))
+        while self.buf and self.buf[0][0] < t - LONG_S:
+            self.buf.popleft()
+        a = np.array(self.buf)
+        s3 = a[a[:, 0] >= t - WIN_S]
+        out = dict(t=t, ch=None, src=None, rate=round(len(s3) / WIN_S, 1), ok=False, glitch=False, why='starting')
+        if len(a) >= LITE_MIN_N and len(s3) >= 3:
+            c = a[:, 1]
+            out.update(ok=True, shape=[], dyn=[
+                _lg(s3[:, 1].mean()), _lg(s3[:, 2].mean()), _lg(c.mean()), _lg(a[:, 2].mean()), _lg(s3[:, 1].max()),
+                float((c > 0.5 * c.max()).mean()) if c.max() > 0 else 1.0, _lg(c.std())])
+        self.last = out
+        return out
+
+
+def lite_windows(series):
+    """Basic-model windows of a (t, k_short, k_long) series."""
+    f = LiteFeatures()
+    for t, ks, kl in series:
+        yield f.feed(ks, kl, t)
+
+
 # ---------------------------------------------------------------- clips + matching
 class Activities:
     """The clips you recorded and the matcher. Clips are saved in `path`
     (sessions/activities.json); each holds the feature windows it recorded."""
 
-    def __init__(self, path=None, clock=time.time):
-        self.path, self.clock = path, clock
-        self.clips = []
-        self.feat = Features()
+    def __init__(self, path=None, clock=time.time, mode='csi'):
+        self.path, self.clock, self.mode = path, clock, mode
+        full = mode == 'csi'
+        self.n_dyn, self.n_shape = (N_DYN, len(USED)) if full else (N_LITE, 0)
+        self.min_sd = MIN_SD if full else LITE_MIN_SD
+        self.clips = []                  # your own clips (saved)
+        self.prior = []                  # the starter set's (never saved here; set_prior)
+        self._use = []                   # what is matched: your clips + the starter's not replaced
+        self.feat = Features() if full else LiteFeatures()
         self.rec = None                  # recording in progress: dict(label, start, end, wins)
         self.recent = deque(maxlen=6)    # the last matches (for smoothing)
         self.recent_pm = (deque(maxlen=6), deque(maxlen=6))   # the same for posture, movement
@@ -304,13 +404,36 @@ class Activities:
             self.clips = []
         self._scale = None
 
-    @staticmethod
-    def _clip_ok(c):
+    def _clip_ok(self, c):
         try:
             return (isinstance(c['label'], str) and 0 < len(c['label']) <= 32 and c['wins'] and
-                    all(len(w['dyn']) == N_DYN and len(w['shape']) == len(USED) for w in c['wins']))
+                    all(len(w['dyn']) == self.n_dyn and len(w.get('shape') or []) == self.n_shape
+                        for w in c['wins']))
         except (KeyError, TypeError):
             return False
+
+    def set_prior(self, clips):
+        """The starter set: a list of clips (label, wins) for this model's mode."""
+        out = []
+        for i, c in enumerate(clips or []):
+            # no shape in the starter set (it only means something in your room): zeros, never compared
+            c = dict(c, wins=[dict(w, shape=[0.0] * self.n_shape) for w in c.get('wins', [])])
+            if c.get('label') in PRIOR_COVER and self._clip_ok(c):
+                out.append(dict(id=f'p{i:03d}', label=c['label'], kind='state', t=0.0, place=None, source='espectre',
+                                ch=PRIOR_CH if self.n_shape else None, wins=c['wins']))
+        self.prior = out
+        self._scale = None
+
+    def prior_used(self):
+        """{starter label: True if used, False if your clips replaced it}."""
+        out = {}
+        for p in self.prior:
+            out[p['label']] = not any(PRIOR_COVER[p['label']](c['label']) for c in self.clips)
+        return out
+
+    def _used(self):
+        self._prep()
+        return self._use
 
     def save(self):
         if not self.path:
@@ -406,14 +529,17 @@ class Activities:
         # every clip window as rows of arrays, so distances are computed for
         # all of them at once (a Python loop per pair took seconds with many
         # clips, and the dashboard waits for this)
-        rows = [(i, c, w) for i, c in enumerate(self.clips) for w in c['wins']]
+        used = self.prior_used()
+        self._use = self.clips + [p for p in self.prior if used.get(p['label'])]
+        rows = [(i, c, w) for i, c in enumerate(self._use) for w in c['wins']]
         if not rows:
-            self._scale = dict(sd=np.ones(N_DYN), shape=0.02, typ=1.0)
+            self._scale = dict(sd=np.ones(self.n_dyn), shape=0.02, typ=1.0)
             self._mat = None
             return self._scale
         labs = sorted({c['label'] for _i, c, _w in rows})
         m = dict(dyn=np.array([w['dyn'] for _i, _c, w in rows], float),
-                 shape=np.array([w['shape'] for _i, _c, w in rows], float),
+                 shape=np.array([w['shape'] for _i, _c, w in rows], float).reshape(len(rows), self.n_shape),
+                 prior=np.array([c.get('source') == 'espectre' for _i, c, _w in rows]),
                  lab=np.array([labs.index(c['label']) for _i, c, _w in rows]),
                  clip=np.array([i for i, _c, _w in rows]),
                  ch=np.array([-1 if c['ch'] is None else c['ch'] for _i, c, _w in rows]),
@@ -429,22 +555,25 @@ class Activities:
             d = m['dyn'][m['lab'] == j]
             if len(d) >= 3:
                 spreads.append(np.median(np.abs(d - np.median(d, 0)), 0) * 1.4826)
-        sd = np.mean(spreads, 0) if spreads else np.zeros(N_DYN)
-        sd = np.maximum(sd, MIN_SD)
+        sd = np.mean(spreads, 0) if spreads else np.zeros(self.n_dyn)
+        sd = np.maximum(sd, self.min_sd)
         # shape: half the median difference between any two windows, so a
         # typical difference counts about as much as one feature's
-        sh = m['shape']
-        pick = sh[:: max(1, len(sh) // 60)]
-        diffs = np.abs(pick[:, None, :] - pick[None, :, :]).mean(2)
-        iu = np.triu_indices(len(pick), 1)
-        shape = float(np.median(diffs[iu])) if iu[0].size else 0.02
+        sh = m['shape'][~m['prior']]
+        shape = 0.02
+        if self.n_shape and len(sh) > 1:
+            pick = sh[:: max(1, len(sh) // 60)]
+            diffs = np.abs(pick[:, None, :] - pick[None, :, :]).mean(2)
+            iu = np.triu_indices(len(pick), 1)
+            shape = float(np.median(diffs[iu])) if iu[0].size else 0.02
         self._scale = dict(sd=sd, shape=max(shape, 0.005) * 2.0, typ=1.0)
         self._mat = m
         # nearest neighbour of the same label: in another clip when there is
         # one, else in the same clip but not overlapping (>= WIN_S apart)
         clips_of = {j: set(m['clip'][m['lab'] == j].tolist()) for j in range(len(labs))}
         near = []
-        for r in range(0, len(rows), 2):
+        step = max(2, len(rows) // 600)          # a big starter set: a sample is enough
+        for r in range(0, len(rows), step):
             j, ci = m['lab'][r], m['clip'][r]
             dist = self._dists(m['dyn'][r], m['shape'][r], m['ch'][r])
             if len(clips_of[j]) > 1:
@@ -466,9 +595,9 @@ class Activities:
         time. Stored as self.posture_check = {posture: (right, guessed)}."""
         m, sc = self._mat, self._scale
         self.posture_check, self.posture_ok = {}, set()
-        if m is None:
+        if m is None or not self.n_shape:
             return
-        cand = (m['post'] != '') & (m['move'] != 'walking')
+        cand = (m['post'] != '') & (m['move'] != 'walking') & ~m['prior']
         idx = np.flatnonzero(cand)
         if len(set(m['post'][idx])) < 2:
             return
@@ -501,9 +630,12 @@ class Activities:
         dd = (m['dyn'] - np.asarray(dyn, float)) / s['sd']
         d = np.mean(dd * dd, 1)
         same = m['ch'] == (-1 if ch is None else ch)          # where a still body is: same channel only
-        if same.any():
+        if self.n_shape and same.any():
             sh = np.mean(np.abs(m['shape'][same] - np.asarray(shape, float)), 1) / s['shape']
             d[same] += SHAPE_W * sh * sh
+            # the starter set has no shape: it pays a typical shape difference,
+            # so it doesn't win just by having nothing to compare
+            d[m['prior']] += SHAPE_W * float(np.median(sh * sh))
         return np.sqrt(d)
 
     def match(self, w):
@@ -522,6 +654,7 @@ class Activities:
         return scores
 
     def labels(self):
+        """Your own clips by label."""
         out = {}
         for c in self.clips:
             o = out.setdefault(c['label'], dict(label=c['label'], name=label_info(c['label'])['name'],
@@ -535,10 +668,38 @@ class Activities:
 
     # ---------- live ----------
     def feed(self, d, t):
-        """Every CSI packet. Returns the new verdict when a window was made."""
+        """Every CSI packet (full model). Returns the new verdict when a window was made."""
         w = self.feat.feed(d, t)
-        if w is None:
-            return None
+        return None if w is None else self.feed_window(w)
+
+    def feed_scores(self, ks, kl, t, motion=None):
+        """Every report of a board heard over the air (basic model). motion:
+        the board's own verdict; the activity never contradicts it."""
+        r = self.feed_window(self.feat.feed(ks, kl, t))
+        if r is not None and motion is not None:
+            r = self.result = self._agree(r, motion)
+        return r
+
+    def _agree(self, r, motion):
+        """The basic model sees only two scores: where it says "empty" while
+        the board itself says motion (or "moving" while the board says still),
+        the board is right, and the activity follows it."""
+        st = r.get('state')
+        if st in ('uncalibrated', 'no-data'):
+            return r
+        mv = AXES_MOVE(st) if st in AXES else None
+        labs = {c['label'] for c in self._use}
+        if motion and (mv == 'still' or st == 'unknown'):
+            to = next((x for x in ('moving', 'walking') if x in labs), None)
+        elif not motion and mv in ('moving', 'walking'):
+            to = 'still' if 'still' in labs else None
+        else:
+            return r
+        if to is None or to == st:
+            return r
+        return dict(r, state=to, name=label_info(to)['name'], conf='likely', label_only=st, by_board=True)
+
+    def feed_window(self, w):
         self.history.append(w)
         r = self.rec
         if r is not None and w['t'] < r['start'] - 61:
@@ -554,23 +715,23 @@ class Activities:
 
     def _verdict(self, w):
         r = self._verdict1(w)
-        if w.get('ok') and not w.get('glitch') and self.clips and any(c['label'] in AXES for c in self.clips):
+        if w.get('ok') and not w.get('glitch') and any(c['label'] in AXES for c in self._used()):
             r = self._with_axes(r, w)
         return r
 
     def _verdict1(self, w):
         base = dict(t=w['t'], ch=w['ch'], rate=round(w['rate']))
-        if not self.clips:
+        if not self._used():
             return dict(base, state='uncalibrated')
         if not w['ok']:
             self.recent.clear()
-            return dict(base, state='no-data', why='weak link' if w['rate'] < MIN_RATE else 'starting')
+            return dict(base, state='no-data', why=w.get('why') or ('weak link' if w['rate'] < MIN_RATE else 'starting'))
         if w['glitch']:
             return dict(base, state='unknown', why='router glitch')
         scores = self.match(w)
         typ = self._scale['typ']
-        kinds = {c['label']: c['kind'] for c in self.clips}
-        is_burst = w['dyn'][3] > 0.6 and w['dyn'][2] < 0.5      # one burst in the window
+        kinds = {c['label']: c['kind'] for c in self._use}
+        is_burst = self.feat.is_burst(w['dyn'])
         # events: only in a burst, and only once per burst
         ev = sorted((v, lab) for lab, v in scores.items() if kinds[lab] == 'event')
         if ev and is_burst and w['t'] >= self._event_hold and ev[0][0] <= UNKNOWN_X * typ:
@@ -612,6 +773,15 @@ class Activities:
         m, sc = self._mat, self._scale
         if m is None:
             return None, None
+        if not self.n_shape:                  # the basic model: movement only
+            dd = (m['dyn'] - np.asarray(w['dyn'], float)) / sc['sd']
+            dyn = np.sqrt(np.mean(dd * dd, 1))
+            vals = {v for v in m['move'] if v}
+            sc_ = {v: float(np.sort(dyn[m['move'] == v])[:K].mean()) for v in vals}
+            if not sc_:
+                return None, None
+            best = min(sc_, key=sc_.get)
+            return None, (best, sc_[best] <= UNKNOWN_X * sc['typ'])
         dd = (m['dyn'] - np.asarray(w['dyn'], float)) / sc['sd']
         dyn = np.sqrt(np.mean(dd * dd, 1))
         out = []
@@ -650,7 +820,7 @@ class Activities:
         dq.append(got[0] if got and got[1] else None)
         votes = [x for x in dq if x is not None]
         top = max(set(votes), key=votes.count) if votes else None
-        return top if top is not None and votes.count(top) >= max(2, len(dq) // 2) else None
+        return str(top) if top is not None and votes.count(top) >= max(2, len(dq) // 2) else None
 
     def _with_axes(self, r, w):
         """Add posture and movement to a verdict; their combination names it
@@ -664,7 +834,11 @@ class Activities:
         r['posture'] = p
         r['movement'] = mv
         r['posture_here'] = post is not None          # False: no posture clips at this placement yet
-        if mv and r['state'] not in ('uncalibrated', 'no-data') and self.events_only is False:
+        st = r['state']
+        # "empty" is still too, and says more: the movement mustn't rename it
+        # (it used to: an empty room read "Still" whenever posture was unsure)
+        agrees = st == 'empty' and mv == 'still' and p in (None, 'away')
+        if mv and st not in ('uncalibrated', 'no-data') and not agrees and self.events_only is False:
             key, name = combined(p, mv)
             if r['state'] == 'unknown' or key != r['state']:
                 r['label_only'] = r['state']          # what the single-label match said

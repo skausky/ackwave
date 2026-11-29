@@ -33,7 +33,10 @@ import numpy as np
 
 from collections import deque
 
-from activity import LABELS, Activities, label_info
+import subprocess
+
+import espectre_prior
+from activity import LABELS, LITE_LABELS, Activities, label_info
 from analyze import MAX_APS, MotionDetector, open_port, parse_line
 from breathing import Breathing
 from timeline import Timeline
@@ -60,7 +63,7 @@ MAP_UNITS, MAP_ENVS = ('ft', 'm'), ('outdoor', 'open', 'home', 'cluttered')
 FAST_S, SLOW_S, DEBUG_S = 0.25, 1.0, 2.0     # update periods of the three event types
 TAIL_N = 250                                # board lines kept for the Debug page (not CSI)
 TODAY_S = 10.0                              # today's totals: recomputed this often
-SETTINGS = {'per_link': False}              # dashboard settings (sessions/dashboard.json)
+SETTINGS = {'per_link': False, 'act_prior': True}   # dashboard settings (sessions/dashboard.json)
 
 
 THRESHOLD_KEYS = ('on_short', 'off_short', 'on_long', 'off_long', 'short_gate')
@@ -82,6 +85,20 @@ EVENTS_MAX = 300                               # events kept for the live stream
 EVENT_TYPES = ('motion', 'automation', 'health', 'calib', 'device', 'network')                           # another board's motion keeps the alert on this long after
 ACT_HOLD_S = 3.0                              # an activity counts once it lasts this long (no flicker)
 ACT_NOT_KEPT = ('uncalibrated', 'no-data', 'unknown')   # shown, but not filed in the timeline
+
+
+class ActTrack:
+    """One board's activity model and its history. key: 'hub' (the primary
+    board) or another board's MAC. mode: 'csi' (full: its CSI reaches this PC)
+    or 'lite' (basic: only its reports, heard over the air)."""
+
+    def __init__(self, key, mode, path, now):
+        self.key, self.mode = key, mode
+        self.act = Activities(path, mode=mode)
+        self.now = now                           # () -> the model's clock (s), for recording
+        self.log = deque(maxlen=300)             # [wall0, wall1, state] periods, oldest first
+        self.cur = None                          # [wall0, state]: the activity now (held ACT_HOLD_S)
+        self.cand = None                         # [wall0, state]: a different one, not held long enough yet
 
 
 class LinkDetector:
@@ -208,7 +225,7 @@ class Dashboard:
     """Owns the State; turns it into JSON for the page and runs its commands."""
 
     def __init__(self, state, send=None, log_name=None, prefs=None, settings=None, sessions_dir=None,
-                 light_call=http_call, light_run=None, demo=False):
+                 light_call=http_call, light_run=None, demo=False, prior_path=None):
         self.s, self.send, self.log_name, self.prefs = state, send, log_name, prefs
         self.demo = demo                 # demo mode: a simulated light, nothing sent anywhere
         state.devices.router_name = self._router_name   # nicknames on every page
@@ -321,11 +338,15 @@ class Dashboard:
             state.outbox.append('SENS')
         # Per-link analysis (experimental, off unless switched on): node -> analysers
         self.links = {}                          # src -> dict(br=Breathing, dop=Doppler, hist=deque, md)
-        # Activity recognition by example (activity.py): clips in sessions/activities.json
-        self.act = Activities(os.path.join(os.path.dirname(settings), 'activities.json') if settings else None)
-        self.act_log = deque(maxlen=300)         # [wall0, wall1, state] activity periods, oldest first
-        self.act_cur = None                      # [wall0, state]: the activity now (once it held ACT_HOLD_S)
-        self.act_cand = None                     # [wall0, state]: a different one, not held long enough yet
+        # Activity recognition by example (activity.py): one model per board.
+        # The hub's clips are in sessions/activities.json, another board's in
+        # activities-<mac>.json (or -basic.json for one heard only over the air)
+        self.act_dir = os.path.dirname(settings) if settings else None
+        self.prior_path = prior_path or (os.path.join(self.act_dir, 'espectre_prior.json') if self.act_dir else None)
+        self.prior = espectre_prior.load(self.prior_path) if self.prior_path else None
+        self.prior_proc = None                   # the starter set being built (a subprocess)
+        self.acts = {}
+        self.act = self._track('hub').act
         self.csi_ts = None                       # last CSI time seen with per-link on
         # When each device link saw motion, on the wall clock (survives board
         # restarts): [wall0, wall1 or None, node, name]. Says where a motion was.
@@ -364,28 +385,129 @@ class Dashboard:
             while ln['hist'] and ln['hist'][0][0] < t - WINDOWS[-1]:
                 ln['hist'].popleft()
 
-    def _act_period(self, st, w):
+    # ---------- activity, one model per board ----------
+    act_log = property(lambda self: self.acts['hub'].log)
+    act_cur = property(lambda self: self.acts['hub'].cur)
+
+    def _act_path(self, key, mode):
+        if not self.act_dir:
+            return None
+        if key == 'hub':
+            return os.path.join(self.act_dir, 'activities.json')
+        return os.path.join(self.act_dir, f"activities-{key.replace(':', '')}{'-basic' if mode == 'lite' else ''}.json")
+
+    def _track(self, key, mode='csi', now=None):
+        """The board's activity track, made on first use. A board that shows up
+        on USB later gets a full model in place of its basic one."""
+        tr = self.acts.get(key)
+        if tr is not None and tr.mode == mode:
+            return tr
+        tr = ActTrack(key, mode, self._act_path(key, mode), now or (lambda: self.s.now))
+        if self.prior and self.cfg.get('act_prior', True):
+            tr.act.set_prior(self.prior.get(mode))
+        self.acts[key] = tr
+        return tr
+
+    def _act_key(self, key):
+        """A board key from the page: 'hub', the hub's own MAC, or another board's."""
+        if key in (None, '', 'hub') or key in (self.primary, self.s.me):
+            return 'hub'
+        return key.lower() if isinstance(key, str) and key.lower() in self.acts else None
+
+    def _act_period(self, st, w, key='hub'):
         """The activity verdict (every 0.5 s) as periods: a new one starts only
         after it held ACT_HOLD_S, so a second of 'unknown' between two walks
         doesn't split the walk. Finished periods go in the log and, when they
-        are a real activity, in the timeline."""
-        cur = self.act_cur
+        are a real activity, in the timeline (lane 'activity' for the hub,
+        'act:<mac>' for another board)."""
+        tr = self.acts[key]
+        cur = tr.cur
         if cur is None:
-            self.act_cur = [w, st]
+            tr.cur = [w, st]
             return
         if st == cur[1]:
-            self.act_cand = None
+            tr.cand = None
             return
-        if self.act_cand is None or self.act_cand[1] != st:
-            self.act_cand = [w, st]
+        if tr.cand is None or tr.cand[1] != st:
+            tr.cand = [w, st]
             return
-        if w - self.act_cand[0] < ACT_HOLD_S:
+        if w - tr.cand[0] < ACT_HOLD_S:
             return
-        w0, w1 = cur[0], self.act_cand[0]
-        self.act_log.append([w0, w1, cur[1]])
+        w0, w1 = cur[0], tr.cand[0]
+        tr.log.append([w0, w1, cur[1]])
         if cur[1] not in ACT_NOT_KEPT and self.timeline and w1 > w0:
-            self.timeline.add(w0, w1, 'activity', cur[1])
-        self.act_cur, self.act_cand = self.act_cand, None
+            self.timeline.add(w0, w1, 'activity' if key == 'hub' else 'act:' + key, cur[1])
+        tr.cur, tr.cand = tr.cand, None
+
+    def _other_csi(self, mac, ob, d, t):
+        """A packet of another board on USB: its own full activity model."""
+        tr = self._track(mac, 'csi', lambda: ob.s.now)
+        a = tr.act
+        a.place = f"{ob.s.nodes.get(a.feat.src, a.feat.src)}|{d['ch']}|{self.cfg['act_place']}"
+        r = a.feed(d, t)
+        if r is not None:
+            self._act_period(r['state'], ob.clock.wall(d['ts'], time.time()), mac)
+
+    def _sat_act(self, d, now):
+        """A sealed report of a board heard over the air: its basic model."""
+        tr = self.acts.get(d['mac'])
+        ob = self.others.get(d['mac'])
+        if tr is not None and tr.mode == 'csi' and ob and ob.last and now - ob.last < SAT_GONE_S:
+            return                               # on USB too: its full model says more
+        tr = self._track(d['mac'], 'lite')
+        tr.now = lambda: tr.act.feat.last_t or time.time()   # its clock: when its reports arrived
+        if not d['calibrated']:
+            return
+        r = tr.act.feed_scores(d['k_short'], d['k_long'], now, bool(d['motion']))
+        if r is not None:
+            self._act_period(r['state'], now, d['mac'])
+
+    # ---------- the starter set (espectre_prior.py) ----------
+    def prior_build(self):
+        """Build the starter set in the background (once; a subprocess, so the
+        dashboard stays quick). Returns False when there is nowhere to put it."""
+        if not self.prior_path or (self.prior_proc and self.prior_proc.poll() is None):
+            return bool(self.prior_path)
+        try:
+            self.prior_proc = subprocess.Popen(
+                [sys.executable, os.path.join(HERE, 'espectre_prior.py'), '--out', self.prior_path,
+                 '--status', self.prior_path + '.status'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            return False
+        return True
+
+    def _prior_poll(self):
+        """The build finished: use the new starter set on every board."""
+        p = self.prior_proc
+        if p is None or p.poll() is None:
+            return
+        self.prior_proc = None
+        got = espectre_prior.load(self.prior_path)
+        if got:
+            self.prior = got
+            self._prior_apply()
+            print('Activity starter set ready (ESPectre dataset)', flush=True)
+
+    def _prior_apply(self):
+        on = self.cfg.get('act_prior', True) and self.prior
+        for tr in self.acts.values():
+            tr.act.set_prior(self.prior.get(tr.mode) if on else [])
+
+    def _prior_status(self):
+        st = dict(on=bool(self.cfg.get('act_prior', True)), ready=bool(self.prior), building=False, msg='', pct=None)
+        if self.prior_proc is not None and self.prior_proc.poll() is None:
+            st['building'] = True
+        if self.prior_path and (st['building'] or not self.prior):
+            try:
+                with open(self.prior_path + '.status') as f:
+                    j = json.load(f)
+                st['msg'] = str(j.get('msg', ''))[:120]
+                st['failed'] = j.get('state') == 'failed'
+                if j.get('total'):
+                    st['pct'] = round(100 * j.get('done', 0) / j['total'])
+            except (OSError, ValueError, AttributeError):
+                pass
+        return st
 
     def _event(self, kind, text, key=None, important=False, t=None):
         """One entry of the live stream. key: the map node it is about (or None)."""
@@ -478,6 +600,7 @@ class Dashboard:
         d['since'] = old['since'] if old and old['motion'] == d['motion'] and now - old['at'] < SAT_GONE_S else now
         self.sats[d['mac']] = d
         self._period('sat:' + d['mac'], d['motion'] and d['calibrated'], now, self.board_label(d['mac']))
+        self._sat_act(d, now)
 
     def _hub_boards(self):
         """The other boards the hub should hold keys for: every board paired on
@@ -570,6 +693,7 @@ class Dashboard:
                     return
                 ob = self.others[mac] = OtherBoard(mac, State(WINDOWS[-1]), send, self.board_secret,
                                                    lambda k, on, w: self._period(k, on, w, self.board_label(k[4:])))
+                ob.s.on_csi = lambda d, t, ob=ob: self._other_csi(mac, ob, d, t)
             if send is not None:
                 ob.send = send
             ob.feed(line, now)
@@ -714,6 +838,17 @@ class Dashboard:
                             up_s=d['up_s'], heard_s=round(now - d['at'], 1), rssi=d['rssi'],
                             since=r2(d['since']), via=d.get('via', 'air')))
         return out
+
+    def _hub_tile(self):
+        """The hub (the board on this PC's USB) as a tile beside the others."""
+        s = self.s
+        mac = self.primary or s.me
+        a = self._activity()
+        stale = bool(s.source_status())
+        return dict(mac=mac, name=self._act_board_name('hub'), nick=self.cfg['board_names'].get(mac, '') if mac else '',
+                    state='gone' if stale and s.wall_off is not None else 'waiting' if stale else
+                    'calibrating' if s.det.floor <= 0 else 'motion' if self._motion_now() else 'still',
+                    level=round(a['pct'] / 100, 2) if a else 0, acks=round(s.rate((0, 1))) if s.now else 0)
 
     def _link_key(self, src):
         if src < MAX_APS:
@@ -895,6 +1030,7 @@ class Dashboard:
         comes, and the board keeps hearing that a device link sees motion."""
         with self.lock:
             self._sats_gone()
+            self._prior_poll()
             self._light_rule()
             self._flush()
 
@@ -1262,6 +1398,21 @@ class Dashboard:
                         return False, 'bad LED setting'
                     self.s.outbox.append(f"LEDSET,{c['mode']},{bright},{c['pattern']},{color.lstrip('#').lower()}")
                     msg = {'off': 'LED off', 'motion': 'LED: motion only', 'status': 'LED: status'}[c['mode']]
+            elif what == 'act_prior':
+                on = c.get('on')
+                if c.get('rebuild'):
+                    if not self.prior_build():
+                        return False, 'the starter set needs a sessions folder'
+                    return True, 'Building the starter set from the ESPectre dataset (a few minutes)'
+                if not isinstance(on, bool):
+                    return False, 'bad setting'
+                self.cfg['act_prior'] = on
+                self._save_settings()
+                if on and not self.prior:
+                    self.prior_build()
+                self._prior_apply()
+                msg = ('Starter set on: it fills in until you record your own' if on else
+                       'Starter set off: only your own clips are used')
             elif what.startswith('act_'):
                 return self._act_command(what, c)
             elif what == 'mode':
@@ -1283,13 +1434,20 @@ class Dashboard:
             return True, msg
 
     def _act_command(self, what, c):
-        """Activity calibration commands (lock held). Work with demo data too."""
-        a = self.act
+        """Activity calibration commands (lock held), for the board in c['abo']
+        (default: the hub). Work with demo data too."""
+        key = self._act_key(c.get('abo'))
+        if key is None:
+            return False, 'no activity model for that board yet: wait for its data'
+        tr = self.acts[key]
+        a = tr.act
         label = c.get('label')
         if what in ('act_record', 'act_fix') and (not isinstance(label, str) or not ACT_LABEL_RE.fullmatch(label)):
             return False, 'bad activity name (a-z, 0-9 and _ only)'
+        if what in ('act_record', 'act_fix') and tr.mode == 'lite' and label_info(label)['kind'] == 'event':
+            return False, 'moments need the board on USB (its reports alone are too coarse)'
         if what == 'act_record':
-            if self.s.wall_off is None:
+            if (self.s.wall_off is None if key == 'hub' else a.feat.last is None):
                 return False, 'no data yet: wait for the board'
             if a.rec is not None:
                 return False, 'already recording: wait for it or cancel'
@@ -1301,8 +1459,8 @@ class Dashboard:
                 return False, 'bad timing'
             if not (0 <= delay <= 60 and 6 <= secs <= 60):
                 return False, 'countdown 0-60 s, recording 6-60 s'
-            a.start(label, self.s.now, delay, secs)
-            return True, f"{info['name']}: recording starts in {delay:.0f} s"
+            a.start(label, tr.now(), delay, secs)
+            return True, f"{self._act_board_name(key)} · {info['name']}: recording starts in {delay:.0f} s"
         if what == 'act_moved':
             self.cfg['act_place'] += 1
             self._save_settings()
@@ -1321,37 +1479,75 @@ class Dashboard:
             a.clear(label)
             return True, f"{n} clip{'s' if n != 1 else ''} deleted"
         if what == 'act_fix':
-            clip = a.correct(label, self.s.now)
+            clip = a.correct(label, tr.now())
             if clip is None:
                 return False, 'nothing recent to learn from (no usable data in the last 6 s)'
             return True, f"Learned: that was {label_info(label)['name'].lower()} (clip of {len(clip['wins'])} windows)"
         return False, 'unknown command'
 
-    def _activity_fast(self):
+    def _act_board_name(self, key):
+        if key == 'hub':
+            mac = self.primary or self.s.me
+            return self.cfg['board_names'].get(mac) if mac and mac in self.cfg['board_names'] else 'Hub'
+        return self.board_label(key)
+
+    def _act_wall(self, key, t):
+        """Wall time of a model's time t."""
+        if key == 'hub':
+            return self.s.wall(t) if self.s.wall_off is not None else None
+        if self.acts[key].mode == 'lite':
+            return t
+        ob = self.others.get(key)
+        return ob.clock.wall(int(t * 1e6)) if ob else None
+
+    def _activity_fast(self, key='hub'):
         """The live activity, recording progress and recent events (4 times a second)."""
-        a, s = self.act, self.s
-        r = dict(a.result) if a.result else dict(state='uncalibrated' if not a.clips else 'no-data')
-        r.pop('scores', None) if r.get('state') in ('no-data',) else None
-        out = dict(now=r, recording=a.recording(s.now), saved=a.last_saved)
-        if s.wall_off is not None:
-            out['events'] = [dict(e, wall=r2(s.wall(e['t']))) for e in list(a.events)[-5:]]
-            if 't' in r:
-                r['wall'] = r2(s.wall(r['t']))
+        key = self._act_key(key) or 'hub'
+        tr = self.acts[key]
+        a = tr.act
+        r = dict(a.result) if a.result else dict(state='uncalibrated' if not a._used() else 'no-data')
+        r.pop('scores', None)
+        out = dict(board=key, name=self._act_board_name(key), mode=tr.mode, now=r,
+                   recording=a.recording(tr.now()), saved=a.last_saved)
+        out['events'] = [dict(e, wall=r2(w)) for e in list(a.events)[-5:]
+                         if (w := self._act_wall(key, e['t'])) is not None]
+        if 't' in r and (w := self._act_wall(key, r['t'])) is not None:
+            r['wall'] = r2(w)
         return out
 
-    def _activity_slow(self):
+    def _act_boards(self):
+        """Every board with an activity model: what each one sees now."""
+        out = []
+        for key in sorted(self.acts, key=lambda k: (k != 'hub', self._act_board_name(k).lower())):
+            tr = self.acts[key]
+            r = tr.act.result or {}
+            st = r.get('state') or ('uncalibrated' if not tr.act._used() else 'no-data')
+            out.append(dict(key=key, mac=(self.primary or self.s.me) if key == 'hub' else key,
+                            name=self._act_board_name(key), mode=tr.mode, state=st,
+                            label=r.get('name') or label_info(st)['name'] if st not in ACT_NOT_KEPT else None,
+                            clips=len(tr.act.clips), recording=tr.act.rec is not None))
+        return out
+
+    def _activity_slow(self, key='hub'):
         """Clips by activity, the label list and the recent changes (once a second)."""
-        a = self.act
+        key = self._act_key(key) or 'hub'
+        tr = self.acts[key]
+        a = tr.act
         labels = a.labels()
+        offer = LABELS if tr.mode == 'csi' else {k: LABELS[k] for k in LITE_LABELS}
+        used = a.prior_used()
         known = [dict(key=k, name=v['name'], kind=v['kind'], hint=v['hint'], delay=v['delay'], secs=v['secs'],
+                      starter=used.get(k),
                       **{kk: vv for kk, vv in labels.get(k, {}).items() if kk in ('clips', 'last', 'chs')})
-                 for k, v in LABELS.items()]
+                 for k, v in offer.items()]
         own = [dict(key=k, name=v['name'], kind=v['kind'], hint='', delay=3, secs=10, clips=v['clips'],
                     last=v['last'], chs=v['chs']) for k, v in labels.items() if k not in LABELS]
         clips = [dict(id=c['id'], label=c['label'], name=label_info(c['label'])['name'], t=r2(c['t']), ch=c['ch'],
                       source=c.get('source', 'recorded'), windows=len(c['wins'])) for c in reversed(a.clips)]
-        return dict(labels=known + own, clips=clips[:100], log=[[r2(a), r2(b), st] for a, b, st in list(self.act_log)[-39:]]
-                    + ([[r2(self.act_cur[0]), None, self.act_cur[1]]] if self.act_cur else []),
+        return dict(board=key, name=self._act_board_name(key), mode=tr.mode, boards=self._act_boards(),
+                    starter=self._prior_status(),
+                    labels=known + own, clips=clips[:100], log=[[r2(a), r2(b), st] for a, b, st in list(tr.log)[-39:]]
+                    + ([[r2(tr.cur[0]), None, tr.cur[1]]] if tr.cur else []),
                     channel=a.feat.ch, place=a.place,
                     posture_check={k: list(v) for k, v in a.posture_check.items()},
                     posture_ok=sorted(a.posture_ok))
@@ -1384,13 +1580,13 @@ class Dashboard:
             return ln['br'], ln['hist'], ln['dop']
         return self.s.br, self.s.br_hist, self.s.dop
 
-    def fast(self, win, link=None):
+    def fast(self, win, link=None, abo=None):
         """Header, tiles, score chart and breathing strip (4 times a second)."""
         with self.lock:
             s = self.s
             br, hist, dop = self._pick(link)
             out = dict(header=self._header(br, dop), have_time=s.wall_off is not None,
-                       settings=self.cfg, activity=self._activity_fast())
+                       settings=self.cfg, activity=self._activity_fast(abo))
             if s.wall_off is None:
                 return out
             t1 = max(s.now, win)
@@ -1402,12 +1598,13 @@ class Dashboard:
             out['filling'] = s.now < win           # the window stands still until it has filled
             return out
 
-    def slow(self, win, link=None):
+    def slow(self, win, link=None, abo=None):
         """Doppler, session timeline, links, devices, networks, raw counters (once a second)."""
         with self.lock:
             s = self.s
             out = dict(devices=self._devices(), network=self._network(), details=self._details(),
-                       routers=self._routers(), boards=self._boards(), house=self._house_slow(), tz=PC_TZ,
+                       routers=self._routers(), boards=self._boards(), hub_board=self._hub_tile(),
+                       house=self._house_slow(), tz=PC_TZ,
                        map_boards=self._map_boards(), hearings=self._hearings(),
                        demo_person=self.demo_person if self.demo else None, events=list(self.events)[-80:],
                        board_settings=self._board_settings(), primary=self.primary or self.s.me,
@@ -1415,7 +1612,7 @@ class Dashboard:
                        settings=self.cfg, sound=s.sound, sens=s.sens, led=s.led, gates=self._gates(),
                        thresholds=self._thresholds(), today=self._today_totals(),
                        radio=self._radio(), channel=s.channel[0] if s.channel else None,
-                       act=self._activity_slow())
+                       act=self._activity_slow(abo))
             if s.wall_off is None:
                 return out
             t1 = max(s.now, win)
@@ -1616,30 +1813,33 @@ class Dashboard:
             t0 = now - hours * 3600
             spans = [list(p) for p in self.timeline.read(t0, now)] if self.timeline else []
             spans += [[w0, now, k, nm, True] for k, (w0, nm) in self._open.items() if w0 <= now]
-            if self.act_cur and self.act_cur[1] not in ACT_NOT_KEPT and self.act_cur[0] <= now:
-                spans.append([self.act_cur[0], now, 'activity', self.act_cur[1], True])
+            for key, tr in self.acts.items():
+                if tr.cur and tr.cur[1] not in ACT_NOT_KEPT and tr.cur[0] <= now:
+                    spans.append([tr.cur[0], now, 'activity' if key == 'hub' else 'act:' + key, tr.cur[1], True])
+            is_act = lambda k: k == 'activity' or k.startswith('act:')
             names = {}
             for p in spans:
-                names[p[2]] = p[3]                   # the newest name of each link
-            names.pop('activity', None)              # one lane, its periods carry their own names
-            if any(p[2] == 'activity' for p in spans):
-                names['activity'] = 'Activity'
+                if not is_act(p[2]):
+                    names[p[2]] = p[3]               # the newest name of each link
+            for k in {p[2] for p in spans if is_act(p[2])}:   # one lane per board: its periods carry their own names
+                names[k] = 'Activity' if k == 'activity' and len(self.acts) < 2 else \
+                    f"Activity · {self._act_board_name('hub' if k == 'activity' else k[4:])}"
             for k in names:                          # today's names win (a router renamed since)
                 if k.startswith('ap:'):
                     names[k] = self._router_name(int(k[3:]))
                 elif k.startswith('sat:'):
                     names[k] = self.board_label(k[4:])
-                elif k != 'board' and k in self.s.devices.devs:
+                elif k != 'board' and not is_act(k) and k in self.s.devices.devs:
                     names[k] = self.s.devices.name(k) or names[k]
             order = lambda k: (-1 if k == 'house' else 0 if k == 'board' else 1 if k.startswith('sat:')
-                               else 2 if k == 'activity' else 3 if k.startswith('ap:') else 4, k)
+                               else 2 if is_act(k) else 3 if k.startswith('ap:') else 4, k)
             lanes = [dict(key=k, name='Board' if k == 'board' else names[k])
                      for k in sorted(names, key=order)]
             if not any(l['key'] == 'board' for l in lanes):
                 lanes.insert(1 if lanes and lanes[0]['key'] == 'house' else 0, dict(key='board', name='Board'))
             return dict(t0=r2(t0), t1=r2(now), hours=hours, lanes=lanes,
                         spans=[[r2(p[0]), r2(p[1]), p[2], len(p) > 4,
-                                label_info(p[3])['name'] if p[2] == 'activity' else p[3]] for p in spans],
+                                label_info(p[3])['name'] if is_act(p[2]) else p[3]] for p in spans],
                         per_link=self.cfg['per_link'])
 
     def _router_name(self, idx):
@@ -2038,8 +2238,8 @@ def make_handler(dash, allowed_hosts):
                 return self._reply(404, {'error': 'not found'})
             if u.path == '/snapshot':                # one-off (screenshots, debugging)
                 q = parse_qs(u.query)
-                win, link = self._win(q), self._link(q)
-                return self._reply(200, {'fast': dash.fast(win, link), 'slow': dash.slow(win, link),
+                win, link, abo = self._win(q), self._link(q), q.get('abo', [None])[0]
+                return self._reply(200, {'fast': dash.fast(win, link, abo), 'slow': dash.slow(win, link, abo),
                                          'debug': dash.debug(win)})
             self._reply(404, {'error': 'not found'})
 
@@ -2059,7 +2259,7 @@ def make_handler(dash, allowed_hosts):
                 return None
 
         def _events(self, q):
-            win, link = self._win(q), self._link(q)
+            win, link, abo = self._win(q), self._link(q), q.get('abo', [None])[0]
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-store')
@@ -2070,11 +2270,11 @@ def make_handler(dash, allowed_hosts):
             try:
                 while True:
                     now = time.monotonic()
-                    msgs = [('fast', dash.fast(win, link))]
+                    msgs = [('fast', dash.fast(win, link, abo))]
                     if now >= next_slow:
                         next_slow = now + SLOW_S
                         try:
-                            msgs.append(('slow', dash.slow(win, link)))
+                            msgs.append(('slow', dash.slow(win, link, abo)))
                         except Exception as e:        # one broken part must not stop the page
                             if not getattr(dash, '_slow_err', None):
                                 import traceback
@@ -2308,7 +2508,12 @@ def main():
     lines, send = opened[0]
     state.live = send is not None
     dash = Dashboard(state, send, os.path.basename(log.ev_path) if log else None, prefs,
-                     os.path.join(a.out, 'dashboard.json'), sessions_dir=a.out, demo=a.demo)
+                     os.path.join(a.out, 'dashboard.json'), sessions_dir=a.out, demo=a.demo,
+                     # the demo's folder is wiped every run: keep the starter set beside it
+                     prior_path=os.path.join(os.path.dirname(os.path.abspath(a.out)) if a.demo else a.out,
+                                             'espectre_prior.json'))
+    if dash.cfg.get('act_prior', True) and not dash.prior and dash.prior_build():
+        print('Building the activity starter set from the ESPectre dataset in the background (once, ~45 MB)')
     q = LagQueue()
     if multi:
         dash.set_sources([sd for _l, sd in opened], log)

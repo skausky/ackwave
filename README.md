@@ -4,7 +4,7 @@
 
 The detector runs **on the board itself**, so it works from a phone charger with an LED and optional sounds. A live GUI shows the details when it's plugged into a PC.
 
-![The web dashboard's Home page on demo data: the board's verdict in plain words, activity against the motion threshold, today's totals, the live signal with its thresholds, recent motion and the session strip](docs/dashboard.png)
+![The web dashboard's Home page on demo data: the hub's verdict in plain words and its motion level, the live map, every board as a tile with its verdict and activity, and the live stream](docs/dashboard.png)
 
 ## What makes it different
 
@@ -17,6 +17,7 @@ Most ESP32 CSI motion sensors, such as [ESPectre](https://github.com/francescopa
 - **Switch routers without reflashing.** The board scans for networks and you pick one in the GUI. The choice is saved on the board.
 - **A lab GUI.** Live scores against the thresholds, a Doppler view, a breathing-rate estimate, link health, and logs of every session for later analysis. The C detector and a Python twin are tested to give the same answers.
 - **Several boards, still on no network.** Boards find and poke each other (links across rooms) and send their verdicts, sealed with a key per board, to one hub board on USB, whatever channel each one watches ([below](#several-boards-and-home-assistant)).
+- **Activity recognition per board** (experimental): empty, still, moving out of the box (a starter set from ESPectre's public dataset), then whatever you teach it by example: walking, sitting, lying, getting up, your own.
 - **A Home Assistant add-on.** The dashboard in HA's sidebar, behind HA's login, with the hub on the Pi's USB.
 
 Trade-offs: no Home Assistant sensors (entities) yet, only the dashboard in its sidebar, and on 2.4 GHz it can only use devices that are on 2.4 GHz.
@@ -56,17 +57,16 @@ Sessions from both `gui` and `record` are saved to `sessions/` in the project fo
 
 | Page | What it shows |
 |---|---|
-| **Home** | The board's verdict in plain words ("Strong motion in the sensing zone · for 12 s", "All quiet for 3 min"), how close the room is to the motion threshold right now, today's motion, link health, **Recalibrate**, the live signal, recent motion and the session strip |
-| **Graphs** | The motion score with its thresholds, Doppler, breathing rate and the whole session |
-| **Activity** | (experimental) What you are doing, learned from short clips you record: **empty**, **still**, **sitting**, **lying**, **walking**, and moments like **sitting down** and **getting up**, or your own. See *Activity recognition* below |
-| **Stats** | Activity by day and hour across all recorded sessions, by hour of day, how long motion lasts, and every session's totals |
-| **Links** | Per-link analysis (experimental), packets per link, the board's poke gating, and the devices to poke |
-| **Links** | (alerts) The **Alerts from device links** card: tick device links that should also switch the light, the buzzer and the board's LED (purple), once their slow window confirms the motion. The board's own verdict always counts and is never changed; this works while the dashboard runs |
-| **Map** | Where the board senses motion: each live link (the router, poked devices) as a dot with its motion zone (1st Fresnel zone) drawn to scale in feet and inches, pulsing red while that link sees motion, plus each link's dBm, answers a second, distance and how much weaker it is than open air would give. Dots start at a rough distance guessed from their signal; drag them to where things really are (saved on this PC in `sessions/map.json`) |
-| **Debug** | Router ACK shape jumps and gaps, calibration history, commands sent and refused, board counters and the board's latest lines |
-| **Settings** | The network to watch, sensitivity and the thresholds, the buzzer |
+| **Home** | The hub's verdict in plain words ("Strong motion in the sensing zone · for 12 s", "All quiet for 3 min") with its motion level against the threshold, today's motion, **Recalibrate**, the live map, every **board** as a tile (its verdict, the activity it recognises, a name you click to change), the live stream of what happened, where and when, and the live signal |
+| **Activity** | What you are doing, per board: pick a board at the top, see what it recognises now and teach it by recording short clips. Works out of the box with a starter set from the ESPectre dataset. See *Activity recognition* below |
+| **Stats** | Motion by day and hour across all recorded sessions, by hour of day, how long motion lasts, and every session's totals |
+| **Map** | Where the boards sense motion: every board, router and poked device, each link's motion zone (1st Fresnel zone) to scale, pulsing red while that link sees motion. Drag things to where they really are (saved in `sessions/map.json`); pictures of your floor plan can go underneath |
+| **Settings** | Several boards (which ones count), the network to watch, sensitivity, the buzzer, the board's LED, a light or smart plug on motion |
+| **Graphs** *(Advanced)* | The motion score with its thresholds, Doppler, breathing rate and the whole session |
+| **Links** *(Advanced)* | Per-link analysis (experimental), **Alerts from device links** (tick device links that should also switch the light, the buzzer and the LED once their slow window confirms the motion), packets per link, poke gating, routers (name them) and the devices to poke |
+| **Debug** *(Advanced)* | Router ACK shape jumps and gaps, calibration history, commands sent and refused, board counters and the board's latest lines |
 
-Every chart says what it shows, in which units, and where its thresholds are; move the mouse or a finger over it to read the time and values there. The live charts scroll smoothly between updates. Keys: h g s l d switch pages, space pauses the graphs, 1/2/3 pick 30 s / 2 min / 10 min, c recalibrates, ? shows help. Today's totals and the Stats page read `sessions/events-*.log`, so they cover every recorded session, not just this one. The desktop GUI (`./csi gui`) stays as it is, the classic view.
+Every chart says what it shows, in which units, and where its thresholds are; move the mouse or a finger over it to read the time and values there. The live charts scroll smoothly between updates. **Advanced** (bottom of the menu) shows the three expert pages. Keys: h a s m switch pages (g l d for the Advanced ones), space pauses the graphs, 1/2/3 pick 30 s / 2 min / 10 min, c recalibrates, ? shows help. Today's totals and the Stats page read `sessions/events-*.log`, so they cover every recorded session, not just this one. The desktop GUI (`./csi gui`) stays as it is, the classic view.
 
 The server listens on this PC only (`127.0.0.1`), so nothing else on your network can reach it. To use it from your phone, forward the port over SSH, for example with Termux or any SSH app that supports local forwarding:
 
@@ -76,9 +76,16 @@ ssh -L 8765:localhost:8765 you@your-pc     # then open http://localhost:8765 on 
 
 Commands from the page need a header that other websites can't send, and the server refuses requests addressed to any other host name, so a web page you visit can't control the board through it. `--host 0.0.0.0` opens it to your whole LAN instead; only do that on a network you trust.
 
-**Links page: per-link analysis (experimental, off by default).** Analyses every link on its own (the router, and each device being poked): its activity against its own quiet level, its breathing and its Doppler, side by side. Click a link to point the breathing and Doppler charts at it. It is display only: the board's verdict still comes from the router link. A link needs about 20 ACKs a second for a verdict of its own; below 15 it is shown as a weak link and not judged (a few ACKs a second read as motion that isn't there). With it on, the dashboard also says where a motion was: Recent motion names the device links that saw each one (`router + Espressif`), lists periods of 2 s or more that only a device link saw (`Espressif only`), and the header names the links seeing motion right now. Saved in `sessions/dashboard.json`.
+**Links page: per-link analysis (experimental, off by default).** Analyses every link on its own (the router, and each device being poked): its activity against its own quiet level, its breathing and its Doppler, side by side. Click a link to point the breathing and Doppler charts at it. It is display only: the board's verdict still comes from the router link. A link needs about 20 ACKs a second for a verdict of its own; below 15 it is shown as a weak link and not judged (a few ACKs a second read as motion that isn't there). With it on, the dashboard also says where a motion was: the live stream and Where and when name the device links that saw each one (`router + Espressif`), lists periods of 2 s or more that only a device link saw (`Espressif only`), and the header names the links seeing motion right now. Saved in `sessions/dashboard.json`.
 
-**Activity recognition (experimental).** Teach the dashboard what your activities look like by example: on the Activity page pick one, press **Record** and do it where you usually do it for about 10 s (the first 2 s and the last 1 s are not used, so tapping the button doesn't count; **Empty** gives you 10 s to leave). It then names the activity whose clips look closest, or says **Unknown** when none does, rather than guessing. Moments (sitting down, getting up, lying down, getting out of bed) are recorded doing the movement once and are listed as they happen. **✓ / ✗** under the verdict keep the last 6 s as another example of the right activity, so it gets sturdier as you use it; a few clips per activity on different days help most. It looks at the router link's ACKs: how the signal moves (energy over 3 s and 20 s, whether movement fills the window or comes in one burst, where its power sits from 0.3 to 20 Hz, a breathing rhythm) and, for telling sitting from lying, where a still body is (the channel's static shape, compared only on the channel it was recorded on). It runs on the PC, never changes the board's motion verdict, and keeps its clips in `sessions/activities.json`. `python tools/activity.py sessions/raw-….log.gz` prints the features of a recording.
+**Activity recognition (experimental).** The Activity page names what you are doing, **per board**: pick a board at the top (they are listed by the names you gave them) and everything below is that board's: what it recognises now, recording, its clips and history. Each board keeps its own clips (`sessions/activities.json` for the hub, `activities-<mac>.json` for the others) and gets its own lane in Where and when.
+
+- **It works before you teach it anything.** A *starter set* is built once, in the background, from the public [ESPectre](https://github.com/francescopace/espectre) dataset (its ESP32-S3 recordings of an empty room, someone still and someone moving, about 45 MB): ackwave runs them through its own features and keeps a sample. So a new board already says **Empty**, **Still** or **Moving**. Your own clips replace it activity by activity: record "empty" and the starter's empty is no longer used (any still posture you record replaces its "still"). Switch it off on the Activity page. The dataset is GPLv3, so it is downloaded to `sessions/` on your PC and never copied into this repository; `python tools/espectre_prior.py` builds it by hand (`--from <espectre clone>` works offline).
+- **Teach it by example.** Press **Record** on an activity and do it where you usually do it for about 10 s (the first 2 s and the last 1 s are not used, so tapping the button doesn't count; **Empty** gives you 10 s to leave). The main ones are listed first (empty, still, moving, walking, sitting, lying); *More activities* has postures while moving, moments (sitting down, getting up, lying down, getting out of bed: record the movement once) and your own. It says **Unknown** rather than guess when nothing looks close. **✓ / ✗** under the verdict keep the last 6 s as another example; a few clips per activity on different days help most.
+- **Full model** (the hub, and any board on USB): the board's router link, about 100 ACKs a second: how the signal moves (energy over 3 s and 20 s, whether movement fills the window or comes in one burst, where its power sits from 0.3 to 20 Hz, a breathing rhythm) and, for telling sitting from lying, where a still body is (the channel's static shape, compared only on the channel and placement it was recorded at; **I moved this board or its router** starts postures over).
+- **Basic model** (a board heard only over the air, like a bedroom satellite): its sealed reports carry only its two motion scores twice a second, so it learns states from how much and how steadily it moves (empty, still, moving, walking, your own), not postures or moments. It never contradicts the board's own verdict. Plug the board into the PC running the dashboard and it switches to the full model.
+
+It runs on the PC, never changes any board's motion verdict, and `python tools/activity.py sessions/raw-….log.gz` prints the features of a recording.
 
 **Light on motion.** Settings → *Light on motion* switches a light when the board sees motion: it calls one URL when motion starts and another once the room has been still for a time you pick (2 min by default). Only changes are sent, never a call per packet, and it only switches off a light it switched on. Any URL that switches something works (Home Assistant, IFTTT webhooks). For a smart plug only Alexa can switch, such as an Amazon Smart Plug, use [Voice Monkey](https://voicemonkey.io): enable its Alexa skill, create two Routine Triggers (`ackwave motion`, `ackwave still`), make two Alexa Routines that turn the plug on / off when each one fires, and paste their trigger URLs (`https://api-v3.voicemonkey.io/trigger?token=…&device=…`) into the card. The URLs hold your token, so they are kept only in `sessions/dashboard.json` (readable by you alone) and never shown on the page again. It works only while `./csi web` is running.
 
@@ -91,7 +98,7 @@ Any number of ESP32-S3 boards (8 per hub) can work together without joining any 
 - **Boards find each other.** Each board broadcasts a short hello twice a second on its own channel (who it is, its channel and router: nothing about motion). A board can poke another board like a device: an unjoined ESP32 answers pokes too (78-92 % answered between two boards), so every pair of boards is one more motion link across the rooms between them.
 - **Satellites report to the hub, sealed.** Twice a second, at a fixed rate whatever happens, each satellite sends the hub its own verdict, scores, each link's scores and, every 10 s, who it hears and how strongly. The report is sealed with AES-CCM under the satellite's own key, so nobody nearby can read or forge it, and a recorded one played back is refused. The hub's radio acknowledges each report; a satellite that stops getting acknowledgements searches the channels until it finds the hub again, so the hub can watch a different network from the satellites.
 - **Pairing: plug each board into the PC once** while `./csi web` runs. The dashboard derives every board's key from one secret in `sessions/dashboard.json` (readable by you alone, never in git), gives each board its own key and the hub its address, and gives the hub the keys of the boards it collects. The first board ever connected is the hub. A factory-fresh board's first flash needs BOOT held while you press RST; after that `./csi flash /dev/ttyACM1` resets it by itself.
-- **The dashboard:** every satellite gets a tile on Home (name it after its room) and its own row in Where and when; the **Map** shows every board, router and device and each link's sensitivity (an estimate: strongest in the first Fresnel zone, fading outward, strong next to either end), lit while that link sees motion. **Settings → Several boards** chooses when the house counts as motion for the light and alerts: any board, any board with a second one confirming brief blips (default), or two boards agreeing. With one board everything is as before.
+- **The dashboard:** every board, the hub included, gets a tile on Home (click its name to call it after its room; the name is used on every page) and its own row in Where and when; the **Map** shows every board, router and device and each link's sensitivity (an estimate: strongest in the first Fresnel zone, fading outward, strong next to either end), lit while that link sees motion. **Settings → Several boards** chooses when the house counts as motion for the light and alerts: any board, any board with a second one confirming brief blips (default), or two boards agreeing. With one board everything is as before.
 - **Several boards on USB:** `./csi web` uses every board plugged in (or name them: `./csi web /dev/ttyACM0 /dev/ttyACM1`); the hub, by its saved address, is the dashboard as before, the others are watched. `python tools/compare.py` then counts, per pair of boards, the motion periods both saw, those only one saw, and blips the other confirmed: whether a second board helps.
 
 **Home Assistant add-on** (Home Assistant OS on a Pi; the hub moves to its USB for good):
@@ -178,7 +185,7 @@ All protocol and decision logic lives in [`main/csi_core.h`](main/csi_core.h), w
 | `tools/test_gui.py` | GUI state tracking, reboot handling and rendering (headless) |
 | `tools/test_devices.py` | device lines, OUI lookup (all three database formats), stationary check, poke modes, dropping silent devices, re-sync after a board reboot, device links kept out of the verdict |
 | `tools/test_record.py` | The session recorder's event log and summary, with a fake clock |
-| `tools/test_activity.py` | Activity recognition: clips from one part of the two real captures recognise the rest (still, walking; a second clip helps), "unknown" when nothing is close, no verdict on a weak link, moments found once per burst, clip storage and corrections, and the dashboard's commands |
+| `tools/test_activity.py` | Activity recognition: clips from one part of the two real captures recognise the rest (still, walking; a second clip helps), "unknown" when nothing is close, no verdict on a weak link, moments found once per burst, clip storage and corrections, the starter set (answers alone, replaced activity by activity, never saved), an empty room staying "empty", the basic model of boards heard over the air, one model per board in the dashboard, and the dashboard's commands |
 
 ```bash
 pip install -r requirements.txt
@@ -390,20 +397,21 @@ Commands and keys travel only over USB, never over the air.
 │   ├── keys.py             each board's key, handed out over USB
 │   ├── compare.py          what a second board adds: motion periods per pair of boards
 │   ├── timeline.py         where and when motion happened (sessions/timeline-*.jsonl)
-│   ├── activity.py         activity recognition by example
+│   ├── activity.py         activity recognition by example (full and basic models)
+│   ├── espectre_prior.py   the activity starter set, from the public ESPectre dataset
 │   ├── analyze.py          text analyzer + Python detector
 │   ├── record.py           session recorder: readable motion log + summary
 │   ├── probe_report.py     hardware bring-up report
 │   ├── fake_csi.py         synthetic data generator
 │   └── test_*.py           Python tests
 ├── addon/                  the Home Assistant add-on (build.sh, firmware.sh)
-└── docs/                   dashboard.png; redesign/ holds the plans (multi-board.md)
+└── docs/                   dashboard.png, the several-boards plan (multi-board.md), a data analysis
 ```
 
 ## Limitations
 
-- Detects motion *presence*; where it is comes only from which link or board sees it (the Map), not a position yet. Activity recognition (experimental) uses the hub's router link.
-- Several boards: the satellites send their verdict and per-link scores, not their raw signal, so graphs, breathing and activities need a board on USB.
+- Detects motion *presence*; where it is comes only from which link or board sees it (the Map), not a position yet. Activity recognition (experimental) is per board; boards heard only over the air get the basic model (no postures or moments).
+- Several boards: the satellites send their verdict and per-link scores, not their raw signal, so graphs and breathing need a board on USB, and their activities use the basic model.
 - The quiet level is measured automatically, but the threshold multipliers come from one room and position. If you get false alarms or miss movement, adjust `MD_ON_SHORT`/`MD_ON_LONG`.
 - Right after a (re)calibration during constant movement, sensitivity is reduced for up to about 30 s. Moved somewhere noisier without a change in signal strength, the board may report motion for up to about 1.5 minutes while the quiet level catches up (BOOT skips that).
 - Anything that moves continuously for minutes without pauses (a fan, curtains) slowly becomes part of the background. You are still detected on top of it.
