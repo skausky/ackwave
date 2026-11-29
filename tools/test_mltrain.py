@@ -38,6 +38,19 @@ def main():
     two = mltrain.train([x for x in rows if x['label'] != 'still'][:60] + [x for x in rows if x['label'] == 'moving'])
     assert two['no'] == 1 and 'moving' in two['score'], two
     assert 'error' in mltrain.train(rows[:10])
+    # the ESPectre base: learned from, never scored; alone it is enough to start
+    base = [dict(label=lab, device=f'esp{d}', rows=[feat(lab, r, 0.3 * d) for _ in range(30)])
+            for d in range(2) for lab in mltrain.LABELS]
+    only = mltrain.train([], base=base)
+    assert only.get('base_only') and only['no'] == 3 and only['n'] == 0 and only['n_base'] == 180, only.get('error')
+    assert all(v >= 0.8 for v in only['score'].values()), only['score']
+    few = [x for x in rows if x['board'] == 'hub' and x['label'] != 'moving'][:50]     # yours: no moving at all
+    assert 'error' in mltrain.train(few), "alone, no moving: nothing to learn"
+    m2 = mltrain.train(few, base=base)
+    assert m2['no'] == 3 and set(m2['score']) == {'empty', 'still'}, m2['score']        # scored on yours only
+    assert set(m2['by_board']) == {'hub'} and m2['boards'] == ['hub'], m2['by_board']
+    mv = Model(m2['params'], 0, 3).forward(feat('moving', r, 0.0), quiet=np.array([-3.0, -3.0]))
+    assert int(np.argmax(mv)) == 2, ("the base taught it moving", mv)
     cmds = mltrain.mlw_commands(m)
     assert cmds[0] == 'MLW,begin,0,3' and cmds[-1] == f"MLW,commit,{len(m['params'])}"
     assert all(len(c) <= 120 for c in cmds), "each fits an order from the air"
@@ -90,6 +103,15 @@ def main():
     d.feed(f"FEAT,{HUB},{','.join(f'{x:.3f}' for x in feat('empty', r, 0.0))}\n")
     assert d._teach_view()['counts']['hub']['empty'] == before, "the countdown records nothing"
     d.command(dict(cmd='teach', which='hub', label='stop'))
+    # recordings as made, one deleted (a file kept to undo by hand)
+    ss = d._teach_view()['sessions']
+    hub_mv = next(x for x in ss if x['board'] == 'hub' and x['label'] == 'moving')
+    assert hub_mv['n'] == 25 and len(ss) == 6, ss
+    ok, msg = d.command(dict(cmd='teach_delete', which='hub', label='moving', t0=hub_mv['t0'], t1=hub_mv['t1']))
+    assert ok and 'Deleted 25 s' in msg, msg
+    assert d._teach_view()['counts']['hub']['moving'] == 0 and os.path.exists(os.path.join(tmp, 'ml_labels.jsonl.bak'))
+    assert not d.command(dict(cmd='teach_delete', which='hub', label='moving', t0=hub_mv['t0'], t1=hub_mv['t1']))[0]
+    assert not d.command(dict(cmd='teach_delete', which='hub', label='nope', t0=0, t1=1))[0]
     sent.clear()
     ok, msg = d.command(dict(cmd='teach_send'))       # the saved model again, without recording
     assert ok and sent[0] == 'MLW,begin,0,3' and 'sat:' + SAT in d.mlw_q, (msg, sent)

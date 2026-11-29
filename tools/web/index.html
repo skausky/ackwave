@@ -444,6 +444,7 @@
         <div class="act-sub" id="act-sub"></div>
         <div class="act-line" id="act-line"></div>
         <div class="act-probs" id="act-probs"></div>
+        <p class="act-why small" id="act-why" hidden></p>
         <div class="act-axes" id="act-axes" hidden></div>
         <div class="act-fix" id="act-fix" hidden>
           <span class="muted small">Activity right?</span>
@@ -475,6 +476,10 @@
             <div class="table-wrap short"><table class="teach-table"><thead><tr><th>Board</th><th>Recorded</th><th>Right on its recordings</th><th>Model on the board</th></tr></thead><tbody id="teach-boards"></tbody></table></div>
           </li>
         </ol>
+        <details class="teach-recs" id="teach-recs"><summary class="small">Your recordings <span class="muted" id="teach-recs-n"></span></summary>
+          <div class="table-wrap short"><table><thead><tr><th>When</th><th>Board</th><th>State</th><th>Length</th><th></th></tr></thead><tbody id="teach-sessions"></tbody></table></div>
+          <p class="muted small">A recording made on the wrong board, or while its link was weak, teaches it wrong: delete it and train again.</p>
+        </details>
         <div class="teach-foot muted small"><span id="teach-model"></span>
           <span class="teach-foot-btns"><button type="button" class="ghost small" id="teach-send">Send the saved model again</button><button type="button" class="ghost small" id="teach-clear">Start over</button></span></div>
         <details class="muted small teach-help"><summary>How it works</summary><p>Each board runs a small learned model that tells empty, someone still and moving apart, next to its own motion detector. Recording teaches it this house: pick a board above, press a state and do it where that board sees you ("empty" counts down 15 s so you can leave). Train scores the model honestly, on recordings it didn't learn from, and sends it to every board over the air; they keep it through restarts. A board with all three states recorded gets the best model.</p></details>

@@ -1044,3 +1044,7 @@ button.small { font-size: 12px; padding: 4px 10px; }
   .ov-place { padding: 12px 14px; }
   .ep-legend { gap: 4px 10px; font-size: 11px; }
 }
+.act-why { margin: 0 0 10px; padding: 7px 10px; border-left: 3px solid var(--brief); background: rgba(255,181,71,.07); border-radius: 0 6px 6px 0; color: var(--fg); }
+.teach-recs { margin-top: 12px; }
+.teach-recs > summary { cursor: pointer; }
+.teach-recs tr.on td { background: var(--accent-soft, rgba(57,225,217,.1)); }

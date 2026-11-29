@@ -32,6 +32,7 @@ import urllib.request
 
 import numpy as np
 
+import mlfeat
 from activity import WIN_S, Features, LiteFeatures
 from analyze import MotionDetector
 
@@ -43,7 +44,8 @@ CHIPS = ('S3',)                   # ackwave runs on the ESP32-S3
 SKIP_S = 20.0                     # the first seconds of a recording: the features are still filling
 KEEP_EVERY = 4                    # one window in this many (they overlap: every 0.5 s over 3-20 s)
 MAX_WINS = 60                     # per recording, so no recording outweighs the others
-VERSION = 1
+ML_EVERY = 2                      # the board model's 1 s rows: one in this many
+VERSION = 2                       # 2: also rows for the boards' learned model (mltrain's base)
 
 
 def _status(path, **kw):
@@ -96,6 +98,22 @@ def quiet_level(paths):
     return float(np.median(got)) if got else None
 
 
+def ml_rows(path):
+    """The boards' learned-model features (mlfeat, as the firmware computes
+    them) every second of one recording: the base every training starts from."""
+    ts, amp, rssi = [], [], []
+    for d in packets(path):
+        ts.append(d['ts'])
+        amp.append(d['amp'])
+        rssi.append(d['rssi'])
+    if len(ts) < mlfeat.MIN_PKTS:
+        return []
+    t = (np.array(ts, float) - ts[0]) / 1e6
+    tt, ff = mlfeat.stream_features(t, np.array(amp)[:, mlfeat.USED], np.array(rssi, float))
+    rows = [[round(float(x), 4) for x in f] for ti, f in zip(tt, ff) if ti >= SKIP_S and np.all(np.isfinite(f))]
+    return rows[::ML_EVERY][:MAX_WINS]
+
+
 def windows(path, floor):
     """(full windows, basic windows) of one recording."""
     fe, lite, det = Features(), LiteFeatures(), MotionDetector()
@@ -139,7 +157,7 @@ def build(out, cache, local=None, status=None, chips=CHIPS):
     by_dev = {}
     for lab, r in recs:
         by_dev.setdefault(r.get('device_id'), []).append((lab, r))
-    full, basic, n = [], [], 0
+    full, basic, ml, n = [], [], [], 0
     for dev, rs in by_dev.items():
         base = [paths[r['filename']] for lab, r in rs if lab == 'empty'] or \
                [paths[r['filename']] for lab, r in rs if lab == 'static_presence']
@@ -153,15 +171,18 @@ def build(out, cache, local=None, status=None, chips=CHIPS):
                 full.append(dict(src, wins=fw))
             if bw:
                 basic.append(dict(src, wins=bw))
+            mr = ml_rows(paths[r['filename']])
+            if mr:
+                ml.append(dict(src, device=str(r.get('device_id') or r['filename']), rows=mr))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     got = dict(version=VERSION, source=f'https://github.com/{REPO}', ref=REF, license='GPL-3.0 (ESPectre dataset)',
-               made=time.time(), win_s=WIN_S, csi=full, lite=basic)
+               made=time.time(), win_s=WIN_S, csi=full, lite=basic, ml=ml)
     tmp = out + '.tmp'
     with open(tmp, 'w') as f:
         json.dump(got, f)
     os.replace(tmp, out)
     _status(status, state='ready', done=total * 2, total=total * 2,
-            msg=f'{len(full)} recordings for the full model, {len(basic)} for the basic one')
+            msg=f'{len(full)} recordings for the full model, {len(basic)} for the basic one, {len(ml)} for the boards')
     return got
 
 

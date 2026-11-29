@@ -455,11 +455,12 @@ function renderTeach() {
   const verdict = $('#teach-verdict');
   if (m) {
     const worst = Object.entries(m.score).sort((x, y) => x[1] - y[1])[0];
-    verdict.textContent = `Last trained ${m.at ? clock(m.at, true) : ''} on ${m.n} s: ` +
+    verdict.textContent = `Last trained ${m.at ? clock(m.at, true) : ''} on ${m.n} s of yours${m.n_base ? ' + the ESPectre base' : ''}: ` +
       Object.entries(m.score).map(([k, v]) => `${k} ${pct(v)}`).join(' · ') + (worst && worst[1] < 0.65 ? ` · ${worst[0]} needs more recordings` : '');
     verdict.className = `small q-${qWord(worst ? worst[1] : 1)}`;
   } else {
-    verdict.textContent = 'Not trained yet: record at least 20 s of moving and of empty or still first.';
+    verdict.textContent = t.base ? 'Not trained yet. It can start from the ESPectre base alone; your recordings make it this house.'
+      : 'Not trained yet: record at least 20 s of moving and of empty or still first.';
     verdict.className = 'small muted';
   }
   const all = [...new Set([...t.boards.map((x) => x.key), ...Object.keys(t.counts)])];
@@ -474,8 +475,20 @@ function renderTeach() {
     const nm = el('a', { href: '#/activity', textContent: boardName(k), onclick: (e) => { e.preventDefault(); pickBoard(k === 'hub' ? 'hub' : k.slice(4)); } });
     return { cls: k === key ? 'on' : '', cells: [nm, recd, sc, el('span', { className: ms ? `ms-${ms.state}` : 'muted', textContent: on })] };
   }), 'no board sends its features yet');
+  const ss = t.sessions || [], lname = (l) => (TEACH.find((x) => x[0] === l) || [0, l])[1];
+  $('#teach-recs-n').textContent = ss.length ? `(${ss.length})` : '';
+  const rsig = JSON.stringify(ss.map((x) => [x.board, x.label, x.t0, x.n]));
+  if ($('#teach-sessions').dataset.sig !== rsig) {
+    $('#teach-sessions').dataset.sig = rsig;
+    fillRows($('#teach-sessions'), ss.map((x) => ({ cls: x.board === key ? 'on' : '', cells: [
+      `${dayLabel(x.t0)} ${clock(x.t0, false)}`, boardName(x.board), lname(x.label), `${x.n} s`,
+      el('button', { type: 'button', className: 'ghost small', textContent: 'Delete',
+        onclick: () => { if (confirm(`Delete ${x.n} s of "${lname(x.label)}" on ${boardName(x.board)} (${clock(x.t0, false)})?`)) cmd({ cmd: 'teach_delete', which: x.board, label: x.label, t0: x.t0, t1: x.t1 }); } })] })),
+    'nothing recorded yet');
+  }
   $('#teach-state').textContent = rec ? '' : t.sending.length ? `sending to ${t.sending.length} board${t.sending.length > 1 ? 's' : ''}…` : '';
   $('#teach-train').disabled = busy;
+  $('#teach-goal-txt').title = t.base ? `Every training also learns from ${t.base} s of ESPectre's public recordings (empty, still, moving), about a third of each state, so a little of your own goes a long way.` : '';
   $('#teach-model').textContent = t.sent ? `Model (${(t.sent.labels || []).join(' / ')}) sent ${clock(t.sent.at, true)} to ${t.sent.to.join(', ') || 'no board'}.` : '';
 }
 $('#teach-train').onclick = () => cmd({ cmd: 'teach_train' });
@@ -2168,12 +2181,27 @@ function renderActNow() {
   const pr = $('#act-probs');
   if (b && b.model && b.p) {
     pr.hidden = false;
-    pr.replaceChildren(el('span', { className: 'muted small', textContent: 'Learned model' }),
+    pr.replaceChildren(el('span', { className: 'muted small', textContent: 'Learned model, right now (a second opinion)' }),
       ...[['empty', 0], ['still', 1], ['moving', 2]].map(([l, i]) => el('div', { className: `act-prob ${l}` },
         el('span', { className: 'small', textContent: l }),
         el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill', style: `width:${b.p[i]}%` })),
         el('span', { className: 'small', textContent: `${b.p[i]}%` }))));
   } else { pr.hidden = true; }
+  // the card and the learned model can differ: say why, in words
+  const why = $('#act-why');
+  const guess = b && b.model && b.p ? ['empty', 'still', 'moving'][b.p.indexOf(Math.max(...b.p))] : null;
+  const ms = slow.teach && slow.teach.model && slow.teach.model.score;
+  let wt = '';
+  if (guess && state === 'moving' && guess !== 'moving') {
+    wt = !b.moving ? 'Holding "moving" for 20 s after the last movement, so a pause doesn\'t flip it; the learned model already sees none.'
+      : `Its motion detector sees movement; the learned model doesn't${ms && ms.moving != null && ms.moving < 0.7 ? ` (it is right on moving only ${pct(ms.moving)} of the time: record more Moving and train)` : ''}.`;
+  } else if (guess === 'moving' && state !== 'moving' && ['still', 'empty', 'quiet'].includes(state)) {
+    wt = 'The learned model sees movement its motion detector doesn\'t: the detector decides the card (the model is a second opinion).';
+  } else if (guess && ['still', 'empty'].includes(state) && guess !== state && guess !== 'moving') {
+    wt = `The learned model now leans ${guess}; the card changes once that holds 45 s.`;
+  }
+  why.textContent = wt;
+  why.hidden = !wt;
   // the activity (the Pi's model for this board)
   const a = fast && fast.activity;
   const mine = a && a.board === abo;

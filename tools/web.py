@@ -1652,6 +1652,12 @@ class Dashboard:
         self.model_sent = dict(at=time.time(), to=sent, labels=model.get('labels'))
         return sent
 
+    def _base_n(self):
+        """Rows in the ESPectre base for the boards' model (counted once per starter set)."""
+        if getattr(self, '_base_n_for', ()) is not self.prior:
+            self._base_n_for, self._base_n_v = self.prior, len(mltrain.base_rows((self.prior or {}).get('ml')))
+        return self._base_n_v
+
     def _teach_view(self):
         now = time.time()
         rows = mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl')) if self.sessions_dir else []
@@ -1668,9 +1674,11 @@ class Dashboard:
         m = getattr(self, 'teach_model', None)
         ms = getattr(self, 'model_sent', None)
         return dict(boards=boards, counts=mltrain.counts(rows), rec=rec, sending=sorted(self.mlw_q),
+                    sessions=[dict(s, t0=r2(s['t0']), t1=r2(s['t1'])) for s in mltrain.sessions(rows)[:60]],
                     sent=dict(at=ms['at'], to=ms['to'], labels=ms['labels'], done=not self.mlw_q) if ms else None,
                     model=dict(score=m['score'], labels=m['labels'], n=m['n'], by_board=m.get('by_board') or {},
-                               at=m.get('at')) if m else None,
+                               at=m.get('at'), n_base=m.get('n_base', 0)) if m else None,
+                    base=self._base_n() if self.cfg.get('act_prior', True) else 0,
                     goal=TEACH_GOAL_S)
 
     def _where_words(self):
@@ -2257,7 +2265,7 @@ class Dashboard:
     def _policy_step(self, pol, live, now):
         """The poke policy kept ON each board too (newer firmware: POLICY, saved there), so a
         restart or a Pi that is away never brings back pokes the settings don't allow."""
-        want = (pol['devices'], pol['boards'])
+        want = self._fw_policy(pol)
         line = f'POLICY,{int(want[0])},{int(want[1])}'
         hp = self.hub_pol
         if hp and now - hp['at'] < 30 and (hp['devices'], hp['boards']) != want \
@@ -2271,6 +2279,14 @@ class Dashboard:
                     and now - self._sat_policy_at.get((sat, line), 0.0) >= 30:
                 self._sat_policy_at[(sat, line)] = now
                 self._sat_order(sat, line, 'poke policy on the board', now)
+
+    @staticmethod
+    def _fw_policy(pol):
+        """The policy as the firmware keeps it. Its devices bit is a master switch
+        (off refuses and drops board links too), so with board links on it stays
+        on: the dashboard keeps devices off itself (_sat_unwanted drops any device
+        link a board reports, and none is ever asked for)."""
+        return (pol['devices'] or pol['boards'], pol['boards'])
 
     def _peer_may(self, sat, other, now):
         """A link not asked for too often: PEER_TRIES times, PEER_RETRY_S apart."""
@@ -2627,7 +2643,7 @@ class Dashboard:
                for k, v in sorted(self._board_want(mac).items())}
         pol = self._sat_policy()
         out['POLICY'] = dict(line=f"devices {'on' if pol['devices'] else 'off'}, board links {'on' if pol['boards'] else 'off'}",
-                             state=('verified' if (c['devices'], c['boards']) == (pol['devices'], pol['boards']) else 'pending')
+                             state=('verified' if (c['devices'], c['boards']) == self._fw_policy(pol) else 'pending')
                              if fresh else 'unknown')
         return out
 
@@ -2909,7 +2925,8 @@ class Dashboard:
             elif what == 'teach_train':                  # train on everything recorded, send to the boards
                 if not self.sessions_dir:
                     return False, 'nowhere to keep the recordings'
-                got = mltrain.train(mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl')))
+                got = mltrain.train(mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl')),
+                                    base=(self.prior or {}).get('ml') if self.cfg.get('act_prior', True) else None)
                 if 'error' in got:
                     return False, got['error']
                 self.teach_model = got
@@ -2920,7 +2937,8 @@ class Dashboard:
                     pass
                 sent = self._send_model(got)
                 sc = ', '.join(f"{k} {int(v * 100)}%" for k, v in got['score'].items())
-                msg = (f"Trained on {got['n']} s ({sc} right on held-out recordings); "
+                msg = (f"Trained on {got['n']} s of yours" + (' + the ESPectre base' if got.get('n_base') else '')
+                       + f" ({sc} right on {'held-out recordings' if got['n'] else 'its own recordings: record yours to make it this house'}); "
                        + (f"sending to {', '.join(sent)} ({len(mltrain.mlw_commands(got))} steps each)" if sent else 'no board to send it to right now'))
             elif what == 'teach_send':                   # the saved model (sessions/ml_house.json), to every board again
                 try:
@@ -2935,6 +2953,39 @@ class Dashboard:
                 sent = self._send_model(got)
                 msg = (f"Sending the saved model ({', '.join(got.get('labels', []))}) to {', '.join(sent)}"
                        if sent else 'no board to send it to right now')
+            elif what == 'teach_delete':                 # one recording session (board, label, from-to)
+                board, label = c.get('which'), c.get('label')
+                try:
+                    t0, t1 = float(c.get('t0')), float(c.get('t1'))
+                except (TypeError, ValueError):
+                    return False, 'bad recording'
+                if not self.sessions_dir or label not in mltrain.LABELS or not isinstance(board, str):
+                    return False, 'bad recording'
+                path = os.path.join(self.sessions_dir, 'ml_labels.jsonl')
+                try:
+                    with open(path) as fh:
+                        lines = fh.readlines()
+                except OSError:
+                    return False, 'nothing recorded'
+                keep, gone = [], 0
+                for ln in lines:
+                    try:
+                        r = json.loads(ln)
+                    except ValueError:
+                        keep.append(ln)
+                        continue
+                    if r.get('board') == board and r.get('label') == label and t0 - 0.01 <= r.get('t', -1) <= t1 + 0.01:
+                        gone += 1
+                    else:
+                        keep.append(ln)
+                if not gone:
+                    return False, 'no such recording'
+                with open(path + '.bak', 'w') as fh:            # the file before, once per delete (undo by hand)
+                    fh.writelines(lines)
+                with open(path + '.tmp', 'w') as fh:
+                    fh.writelines(keep)
+                os.replace(path + '.tmp', path)
+                msg = f"Deleted {gone} s of '{label}' ({'the hub' if board == 'hub' else self.board_label(board[4:])}); train again to use the change"
             elif what == 'teach_clear':
                 if self.sessions_dir:
                     try:
