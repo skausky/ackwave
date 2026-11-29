@@ -291,8 +291,10 @@ class Devices:
     def desired(self, now=None):
         """The set of MACs that should be poked in the current mode."""
         now = self.clock() if now is None else now
-        if self.mode == 'off':
-            return set()
+        if self.mode == 'off':                           # no devices; links to other boards still (their own switch)
+            bs = [dv for dv in self.devs.values() if self.status(dv, now)[0] == 'board' and self.allow_boards]
+            bs.sort(key=lambda dv: (dv.mac not in self.poking, -dv.rssi, dv.mac))
+            return {dv.mac for dv in bs[:MAX_DEVS]}
         if self.mode == 'manual':
             return set([m for m in sorted(self.manual) if self._may(m)][:MAX_DEVS])
 

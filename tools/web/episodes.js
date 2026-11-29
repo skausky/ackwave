@@ -107,7 +107,7 @@
     };
     const nowS = Date.now() / 1000, t0 = nowS - hours * 3600;
     const narrow = (svg.clientWidth || 1000) < 600;      // a phone: fewer units across, so the strip stays tall enough
-    const W = narrow ? 500 : 1000, H = 44;
+    const W = narrow ? 360 : 1000, H = 44;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     const x = (t) => 10 + (W - 20) * (Math.max(t0, Math.min(nowS, t)) - t0) / (nowS - t0);
     const g = sv('g');

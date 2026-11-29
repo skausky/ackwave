@@ -1008,3 +1008,39 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .diag-tabs a:hover { color: var(--fg); background: var(--card2); }
 .diag-tabs a.on { color: var(--fg); background: var(--accent-soft, rgba(57,225,217,.14)); box-shadow: inset 0 0 0 1px var(--accent); }
 .ep-blk.path { fill: #46c7a8; } .ep-row.path .ep-dot, .ep-k.path { background: #46c7a8; }
+
+/* ---------- phones (an iPhone inside the Home Assistant app is ~340-390 px wide) ---------- */
+.row2 > *, .card, .teach-steps > li, .ep-list, .ov-places > *, .ov-boards > * { min-width: 0; }   /* a wide table scrolls in its box, never drags the page */
+.teach-table { min-width: 100%; }
+@media (max-width: 560px) {
+  .act-boards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .act-board { min-width: 0; padding: 8px 10px; }
+  .act-word { font-size: 28px; }
+  .teach-row { grid-template-columns: 1fr auto; gap: 8px; padding: 8px; }
+  .teach-row-name .muted { display: none; }                 /* the hint: in "How it works" */
+  .teach-row-bar { grid-column: 1 / -1; order: 3; grid-template-columns: 1fr auto; }
+  .teach-step-h { flex-direction: column; gap: 2px; }
+  .teach-train-row button { width: 100%; }
+  .teach-table { font-size: 12px; }
+  .teach-table th, .teach-table td { padding: 6px 6px; }
+  .teach-table th:nth-child(3), .teach-table td:nth-child(3) { display: none; }   /* per-board score: in the verdict line */
+  .teach-foot { flex-direction: column; align-items: stretch; }
+  .teach-foot-btns { justify-content: space-between; }
+  .act-prob { grid-template-columns: 56px 1fr 36px; }
+  .act-grid { grid-template-columns: 1fr 1fr !important; }
+  .act-adv-body .row2 { grid-template-columns: 1fr; }
+  .act-adv-body .card-head { flex-wrap: wrap; gap: 6px; }
+  .ep-row { padding: 8px 4px; gap: 6px 8px; }
+  .ep-when b { font-size: 13px; }
+  .sn-filters { flex-wrap: wrap; gap: 6px; }
+  .card-head { flex-wrap: wrap; gap: 6px; }
+}
+.adv-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 2px; }
+@media (max-width: 899.98px) { .nav .nav-adv { display: none; } }
+@media (max-width: 560px) {
+  .ov-boards { grid-template-columns: 1fr 1fr !important; gap: 8px; }
+  .ov-boards .sn-card { padding: 10px 11px; }
+  .ov-boards .sn-card .sn-top { flex-wrap: wrap; gap: 2px 6px; }
+  .ov-place { padding: 12px 14px; }
+  .ep-legend { gap: 4px 10px; font-size: 11px; }
+}

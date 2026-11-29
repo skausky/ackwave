@@ -387,12 +387,22 @@ def poke_policy():
         sat(d, S, 2)
     d.feed(f'SATL,{S1},{S2}:4:22:21,{DEV}:4:5:5\n')            # S1 links to S2 and to a device
     d.feed(f'SURV,{S1},{S2}:1:-60,{FIRST}:1:-55,{DEV}:2:-60\n')
-    # Off: every board stops, the board links included, and nothing is asked for
+    # Devices Off: the device goes, the link between the boards stays (its own switch)
     assert d.command(dict(cmd='mode', mode='off'))[0]
+    got = tick(d, sent)
+    assert f'SATCMD,{S1},UNPOKE,{DEV}' in got and not any(',UNPOKE,all' in c for c in got), got
+    assert not any(f'UNPOKE,{S2}' in c for c in got), "the board link is kept"
+    assert d._sat_policy()['boards'] is True
+    for S in (S1, S2):
+        done(d, S)
+    d._sat_policy_at.clear()
+    # and with links between boards off too: every board stops, and nothing is asked for
+    assert d.command(dict(cmd='settings', peer_links=False))[0]
+    d.feed(f'SATL,{S1},{S2}:4:22:21,{DEV}:4:5:5\n')
     got = tick(d, sent)
     assert f'SATCMD,{S1},UNPOKE,all' in got and f'SATCMD,{S2},UNPOKE,all' in got, got
     assert not any(',POKE,' in c for c in got), got
-    assert d._boards()[-2]['policy'] == 'Devices: Off', d._boards()
+    assert d._boards()[-2]['policy'] == 'Devices: Off, links between boards off', d._boards()
     for S in (S1, S2):
         done(d, S)
     assert not tick(d, sent), "not re-sent at once"
@@ -408,6 +418,9 @@ def poke_policy():
     sat(d, S1, 0)
     assert not tick(d, sent)
     assert d._boards()[-2]['pokes'] == [] and d._boards()[-2]['policy'] is None
+    assert d.command(dict(cmd='settings', peer_links=True))[0]
+    for S in (S1, S2):
+        done(d, S)
     # Auto, but links between boards off: only the board link goes, no board link asked for
     assert d.command(dict(cmd='mode', mode='auto'))[0]
     ok, msg = d.command(dict(cmd='settings', peer_links=False))
@@ -499,8 +512,8 @@ def poke_policy():
     d.feed_other(S2, 'STATS,1000000,1,0,0,0,0,0,0,0\n', send=usb.append)
     d.others[S2].s.devices.poking = {DEV: 8}
     tick(d, sent)
-    assert usb == ['UNPOKE,all'], usb
-    assert any(row[3] == 'Devices: Off' for row in d.policy_log), list(d.policy_log)
+    assert usb == [f'UNPOKE,{DEV}'], usb               # Devices Off: the device goes (board links have their own switch)
+    assert any('Devices: Off' in row[3] for row in d.policy_log), list(d.policy_log)
 
 
 def wires_and_rules():
