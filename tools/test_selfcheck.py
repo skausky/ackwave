@@ -25,6 +25,10 @@ def main():
     assert c.view()['moments'] == n, "every line reacting is not 'right by a board'"
     c.step(by_a, [(4.0, 0.0)], pos, t + 3.5)
     assert c.view()['moments'] == n, "once a second"
+    # between two boards: their link both ways reacts, plus one router line: not 'right by' either
+    pair = [L('sat:a', 'sat:b', 1.2), L('sat:b', 'sat:a', 1.2), L('sat:a', 'r', 0.9), L('hub', 'sat:a', 0.1), L('hub', 'sat:b', 0.1), L('sat:b', 'r', 0.1)]
+    c.step(pair, [(2.5, 2.5)], pos, t + 10)
+    assert c.view()['moments'] == n, "both ways of one line count once"
     print('SELFCHECK TESTS PASSED')
 
 

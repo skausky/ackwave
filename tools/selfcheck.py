@@ -20,7 +20,7 @@ from collections import deque
 
 REACT = 0.5          # a line's level (1 = its threshold) that counts as reacting
 SHARE = 0.75         # this share of a board's lines reacting: someone right by it
-MIN_LINES = 3        # a board needs this many lines to say so
+MIN_LINES = 3        # a board needs lines to this many different far ends to say so
 OTHERS_MAX = 1       # at most this many other lines reacting (else: several places at once)
 KEEP_S = 24 * 3600
 
@@ -47,12 +47,18 @@ class SelfCheck:
         if react:
             self.moving.append((now, bool(people)))
         for b, (bx, by) in pos.items():
-            mine = [l for l in links if b in l['end_keys'] and l.get('level') is not None]
-            if len(mine) < MIN_LINES:
+            # its lines by far end: a board's link both ways to the same board is one line
+            # (someone between the two boards makes both react: that is not 'right by' either)
+            far = {}
+            for l in links:
+                if b in l['end_keys'] and l.get('level') is not None:
+                    o = l['end_keys'][1] if l['end_keys'][0] == b else l['end_keys'][0]
+                    far[o] = max(far.get(o, 0.0), l['level'])
+            if len(far) < MIN_LINES:
                 continue
-            hot = sum(1 for l in mine if l['level'] >= REACT)
-            others = sum(1 for l in react if b not in l['end_keys'])
-            if hot >= SHARE * len(mine) and others <= OTHERS_MAX:
+            hot = sum(1 for v in far.values() if v >= REACT)
+            others = len({tuple(sorted(l['end_keys'])) for l in react if b not in l['end_keys']})
+            if hot >= SHARE * len(far) and others <= OTHERS_MAX:
                 d = min((math.hypot(x - bx, y - by) for x, y in people), default=None)
                 self.anchors.append((now, b, d))
         for q in (self.anchors, self.moving):
