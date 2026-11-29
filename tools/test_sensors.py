@@ -34,6 +34,19 @@ def main():
     assert judge(b('quiet', weak=True))[0] == 'weak'
     assert judge(b('quiet', breathing='clear'))[0] == 'still'
     assert judge(b('gone'))[0] == 'gone'
+    # breathing: steady 'possible' (30 s) says someone still; a moment of it doesn't; it never says empty
+    assert judge(b('quiet', breathing='possible', breathing_rate=13.6), 0, 10)[0] == 'quiet'
+    st, c, why = judge(b('quiet', breathing='possible', breathing_rate=13.6), 0, 35)
+    assert st == 'still' and sensors.grade(c) == 'likely' and '~14/min' in why[0], (st, c, why)
+    assert judge(b('quiet', breathing='possible', model=True, p=[90, 8, 2]), 0, 60)[0] == 'empty', "a sure model wins"
+    assert judge(b('quiet', breathing='none', model=True, p=[30, 60, 10]))[0] == 'still'
+    bl = SensorLog(None)
+    for i in range(40):                                   # 20 s of 'possible' breathing: not yet
+        bl.update({'k': b('quiet', breathing='possible')}, 5000 + i * 0.5)
+    assert bl.cur['k']['state'] == 'quiet'
+    for i in range(40, 200):                              # 100 s: someone still (after settling)
+        bl.update({'k': b('quiet', breathing='possible')}, 5000 + i * 0.5)
+    assert bl.cur['k']['state'] == 'still', bl.cur['k']
 
     tmp = tempfile.mkdtemp()
     log = SensorLog(tmp)
