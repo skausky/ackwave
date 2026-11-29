@@ -39,7 +39,7 @@ def main():
     assert len(blob) < 400_000, len(blob)
     assert f['header']['badge']['word'] in ('STILL', 'MOTION', 'CALIBRATING')
     assert f['score']['series'] and f['window'][1] > f['window'][0]
-    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}}
+    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': ''}
     r0 = sl['settings']['rules'][0]                 # the old settings became the first alert rule
     assert r0['boards'] == [] and r0['need'] == 'any' and r0['where'] == 'any' and r0['buzz'], r0
     assert sent[:2] == ['SOUND', 'SENS'], "asks the board for its buzzer and threshold settings"
@@ -158,7 +158,7 @@ def main():
     saved = json.load(open(os.path.join(tmp, 'dashboard.json')))
     assert len(saved.pop('board_secret') or '0' * 64) == 64, "the boards' secret, if a board was seen"
     assert dict(saved, hub=None, rules=None) == {
-        'per_link': True, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {},
+        'per_link': True, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '',
         'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'},
         'notify': {'enabled': False, 'token': '', 'user': '', 'quiet_min': 10, 'max_day': 50, 'hours': None,
                    'urgent': False, 'offline': True, 'zones_only': False}}
@@ -463,9 +463,30 @@ def main():
         srv.shutdown()
     pages_and_debug(tmp)
     ingress_mode()
+    time_zone(tempfile.mkdtemp())
     device_alerts(tmp)
     failed_send(tmp)
     print("WEB TESTS PASSED")
+
+
+def time_zone(tmp):
+    """Settings: the house's time zone, for the pages and for what the add-on writes."""
+    import time as _t
+    from web import Dashboard, PC_TZ
+    from gui import State
+    was = os.environ.get('TZ')
+    d = Dashboard(State(60), settings=os.path.join(tmp, 'tz.json'))
+    assert d.slow(30)['tz'] == PC_TZ and d.slow(30)['tz_set'] == ''
+    ok, msg = d.command({'cmd': 'timezone', 'name': 'America/Los_Angeles'})
+    assert ok and 'Los Angeles' in msg, msg
+    assert d.slow(30)['tz'] == 'America/Los_Angeles' and _t.strftime('%Z') in ('PST', 'PDT'), _t.strftime('%Z')
+    assert not d.command({'cmd': 'timezone', 'name': 'Mars/Olympus'})[0]
+    assert not d.command({'cmd': 'timezone', 'name': '../etc/passwd'})[0]
+    d2 = Dashboard(State(60), settings=os.path.join(tmp, 'tz.json'))
+    assert d2.cfg['tz'] == 'America/Los_Angeles', "kept across a restart"
+    ok, msg = d.command({'cmd': 'timezone', 'name': ''})
+    assert ok and 'automatic' in msg and d.slow(30)['tz'] == PC_TZ
+    assert os.environ.get('TZ') == was, "back to the system's"
 
 
 def ingress_mode():

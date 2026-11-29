@@ -1050,6 +1050,33 @@ function timeTicks(t0, t1, px) {
 // Times are shown in the PC's time zone (the server says which), whatever
 // device views the page; the browser's own zone until it is known.
 let tzFmt = null, tzName = null, tzMemo = [NaN, null];
+// Settings: the house's time zone (the add-on writes alerts and logs in it too)
+const TZ_COMMON = [['America/New_York', 'Eastern (New York)'], ['America/Chicago', 'Central (Chicago)'],
+  ['America/Denver', 'Mountain (Denver)'], ['America/Phoenix', 'Arizona (Phoenix, no daylight saving)'],
+  ['America/Los_Angeles', 'Pacific (Los Angeles, California)'], ['America/Anchorage', 'Alaska (Anchorage)'],
+  ['Pacific/Honolulu', 'Hawaii (Honolulu)'], ['America/Toronto', 'Eastern, Canada (Toronto)'], ['America/Vancouver', 'Pacific, Canada (Vancouver)'],
+  ['Europe/London', 'UK (London)'], ['Europe/Berlin', 'Central Europe (Berlin)'], ['Asia/Kolkata', 'India (Kolkata)'],
+  ['Asia/Tokyo', 'Japan (Tokyo)'], ['Australia/Sydney', 'Australia, east (Sydney)']];
+function renderTz() {
+  const sel = $('#tz-sel');
+  if (!slow || document.activeElement === sel) return;
+  const auto = slow.tz_auto || '', cur = slow.tz_set || '';
+  const sig = `${auto}|${cur}`;
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    const common = new Set(TZ_COMMON.map(([z]) => z));
+    let all = [];
+    try { all = Intl.supportedValuesOf('timeZone').filter((z) => !common.has(z)); } catch (e) { /* older browser: the common ones */ }
+    if (cur && !common.has(cur) && !all.includes(cur)) all.unshift(cur);
+    sel.replaceChildren(el('option', { value: '', textContent: `Automatic: Home Assistant's${auto ? ` (${auto.replace(/_/g, ' ')})` : ''}` }),
+      el('optgroup', { label: 'Common' }, ...TZ_COMMON.map(([z, n]) => el('option', { value: z, textContent: n }))),
+      ...(all.length ? [el('optgroup', { label: 'Every zone' }, ...all.map((z) => el('option', { value: z, textContent: z.replace(/_/g, ' ') })))] : []));
+    sel.value = cur;
+  }
+  $('#tz-now').textContent = `Now ${clock(Date.now() / 1000, false)}, ${dayLabel(Date.now() / 1000)} · ${(slow.tz || 'this device\'s zone').replace(/_/g, ' ')}`;
+}
+$('#tz-sel').onchange = (e) => cmd({ cmd: 'timezone', name: e.target.value });
+
 function setTimeZone(name) {
   if (name === tzName) return;
   tzName = name; tzMemo = [NaN, null];
@@ -1440,7 +1467,7 @@ function renderSlow() {
   else if (page === 'map') window.AckMap.update(slow, fast && fast.header);
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
-  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
+  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
   if (page !== 'links') syncLinkFocus();
 }
 
