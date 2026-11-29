@@ -1073,9 +1073,15 @@ function renderTz() {
       ...(all.length ? [el('optgroup', { label: 'Every zone' }, ...all.map((z) => el('option', { value: z, textContent: z.replace(/_/g, ' ') })))] : []));
     sel.value = cur;
   }
+  const cs = $('#clock-sel');
+  if (document.activeElement !== cs) {
+    cs.value = slow.clock || 'auto';
+    cs.options[0].textContent = `Automatic (${slow.clock12 === false ? '24-hour' : '12-hour'} for this zone)`;
+  }
   $('#tz-now').textContent = `Now ${clock(Date.now() / 1000, false)}, ${dayLabel(Date.now() / 1000)} · ${(slow.tz || 'this device\'s zone').replace(/_/g, ' ')}`;
 }
 $('#tz-sel').onchange = (e) => cmd({ cmd: 'timezone', name: e.target.value });
+$('#clock-sel').onchange = (e) => cmd({ cmd: 'clock', mode: e.target.value });
 
 function setTimeZone(name) {
   if (name === tzName) return;
@@ -1100,7 +1106,15 @@ function zp(t) {                                   // {y, mo, d, h, mi, s, wd} o
 }
 function clock(t, withSec) {
   const z = zp(t), p = (n) => String(n).padStart(2, '0');
+  if (clock12) {                                  // 3:05 PM (Settings: 12-hour clock)
+    const h = z.h % 12 || 12;
+    return `${h}:${p(z.mi)}${withSec ? `:${p(z.s)}` : ''} ${z.h < 12 ? 'AM' : 'PM'}`;
+  }
   return withSec ? `${p(z.h)}:${p(z.mi)}:${p(z.s)}` : `${p(z.h)}:${p(z.mi)}`;
+}
+let clock12 = true;                               // from Settings (slow.clock12); 12-hour until it says
+function hourLabel(h) {                           // an hour mark on a chart: 3 PM or 15:00
+  return clock12 ? `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}` : `${String(h).padStart(2, '0')}:00`;
 }
 
 // A plot frame: margins for y labels (left), threshold labels (right), time labels (bottom).
@@ -1456,6 +1470,10 @@ function frameLoop() {
 function renderSlow() {
   if (!slow) return;
   setTimeZone(slow.tz || null);
+  if (typeof slow.clock12 === 'boolean' && slow.clock12 !== clock12) {   // the clock setting changed: every strip redrawn
+    clock12 = slow.clock12;
+    for (const e of document.querySelectorAll('[data-sig]')) e.dataset.sig = '';
+  }
   const n = slow.network;
   $('#net').textContent = n && n.ap_list && n.ap_list.length ? `${n.ap_list.length} chosen access point${n.ap_list.length > 1 ? 's' : ''}`
     : n && n.name ? `${n.name}${n.how === 'default' ? '' : n.how === 'chosen' ? ' · chosen' : ''}` : '';
@@ -1884,7 +1902,7 @@ function heatHover(cells, cw, CH, G, T, n) {
     const c = cells.find((k) => x >= k.x && x < k.x + cw && y >= k.y && y < k.y + CH);
     tip.hidden = !c;
     if (!c) return;
-    tip.replaceChildren(el('b', { textContent: `${dayLabel(c.d)} · ${String(c.hr).padStart(2, '0')}:00–${String((c.hr + 1) % 24).padStart(2, '0')}:00` }),
+    tip.replaceChildren(el('b', { textContent: `${dayLabel(c.d)} · ${hourLabel(c.hr)}–${hourLabel((c.hr + 1) % 24)}` }),
       el('div', { textContent: c.rec < 60 ? 'not recorded' : `${fmtMin(c.mot)} of motion` }),
       c.rec >= 60 ? el('div', { textContent: `${fmtMin(c.rec)} recorded` }) : null);
     const left = x < b.width / 2;
@@ -1936,7 +1954,7 @@ function drawHours() {
     hrs.map((r) => (r.per_hour_s === null ? null : r.per_hour_s / 60)),
     (i) => {
       const r = hrs[i];
-      return [`${String(r.hour).padStart(2, '0')}:00–${String((r.hour + 1) % 24).padStart(2, '0')}:00`,
+      return [`${hourLabel(r.hour)}–${hourLabel((r.hour + 1) % 24)}`,
         r.per_hour_s === null ? 'not recorded' : `${(r.per_hour_s / 60).toFixed(1)} min of motion per hour`,
         r.per_hour_s === null ? null : `${r.recorded_h.toFixed(1)} h recorded · ${fmtMin(r.motion_s)} in all`];
     }, { min: 0.5, fmt: (v) => (v > 0 && v < 2 ? v.toFixed(1) : v.toFixed(0)) });

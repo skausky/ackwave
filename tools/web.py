@@ -276,6 +276,7 @@ def pc_timezone():
 
 PC_TZ = pc_timezone()
 _ENV_TZ = os.environ.get('TZ')
+CLOCKS = ('auto', '12', '24')
 
 
 def tz_ok(name):
@@ -403,7 +404,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.version = 0                         # bumps on every line fed
         self.settings_path = settings
-        self.cfg = dict(SETTINGS, tz='', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, hub=None, paired=[],
+        self.cfg = dict(SETTINGS, tz='', clock='auto', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, hub=None, paired=[],
                         house_rule='confirm', house_off=[], rules=None, board_cfg={})   # house_off: boards that don't count   # sound, sens: kept on the board; None = its own
         # Device links that drive the alerts (light, buzzer, LED) besides the board:
         # src -> True once that link's slow window confirmed its current motion
@@ -479,8 +480,10 @@ class Dashboard:
         self.cfg['hub_devices'] = bool(self.cfg.get('hub_devices', False))
         state.devices.allow_devices = self.cfg['hub_devices']
         self.cfg['tz'] = got.get('tz') if tz_ok(got.get('tz')) else ''   # your time zone ('' = the system's)
+        self.cfg['clock'] = got.get('clock') if got.get('clock') in CLOCKS else 'auto'
         if self.cfg['tz']:
             set_process_tz(self.cfg['tz'])
+        self._clock_apply()
         state.devices.known_boards = set(self.cfg['paired'])  # boards even when their hello isn't heard
         # Smart plug on motion: web hooks called when motion starts / the room goes still
         if demo:                         # a light that only pretends: the demo shows the automation
@@ -1314,7 +1317,7 @@ class Dashboard:
             word = strength(r['peak'], on_s)
             what = ('brief blip (often noise)' if brief else
                     f"{word} motion".strip().capitalize() if not r['only'] else 'Motion on a device link only')
-            out.append(dict(at=time.strftime('%H:%M:%S', time.localtime(r['a'])), t=r2(r['a']),
+            out.append(dict(at=sensors.fmt_clock(r['a'], True), t=r2(r['a']),
                             dur=('now ' + fmt_age(dur)) if r['going']
                             else ('brief' if dur < BRIEF_S else fmt_age(dur)),
                             secs=r2(dur), strength=word, what=what,
@@ -1339,7 +1342,7 @@ class Dashboard:
         if last is None:
             return dict(word='STILL', head='All quiet', color=STILL_C, sub='no movement yet', hub=hub_moving)
         return dict(word='STILL', head=f"All quiet for {fmt_age(now - last['t1'])}", color=STILL_C,
-                    sub=f"last: {last['name']}, {time.strftime('%H:%M', time.localtime(last['t0']))}", hub=hub_moving)
+                    sub=f"last: {last['name']}, {sensors.fmt_clock(last['t0'])}", hub=hub_moving)
 
     def _meaning(self):
         """The verdict in plain words: (headline, detail) for the header and Home."""
@@ -1365,7 +1368,7 @@ class Dashboard:
         a, b, pk = last[-1]
         word = strength(pk, on_s)
         detail = f"last: {word + ' ' if word else ''}motion for {fmt_age(b - a)}, " \
-                 f"{time.strftime('%H:%M', time.localtime(a))}"
+                 f"{sensors.fmt_clock(a)}"
         return f"All quiet for {fmt_age(now - b)}", detail + only
 
     def _activity(self):
@@ -1680,6 +1683,14 @@ class Dashboard:
                 self.model_state[key] = dict(state='sending', left=len(cmds), total=len(cmds), at=time.time())
         self.model_sent = dict(at=time.time(), to=sent, labels=model.get('labels'))
         return sent
+
+    def _clock_apply(self):
+        """12-hour or 24-hour: yours, or automatically 12 for a zone in the
+        Americas (and the system's zone when automatic), 24 elsewhere."""
+        mode = self.cfg.get('clock', 'auto')
+        zone = self.cfg.get('tz') or PC_TZ or ''
+        sensors.CLOCK12 = mode == '12' or (mode == 'auto' and (not zone or zone.startswith(('America/', 'US/', 'Pacific/Honolulu'))))
+        return sensors.CLOCK12
 
     def _base_n(self):
         """Rows in the ESPectre base for the boards' model (counted once per starter set)."""
@@ -2821,12 +2832,20 @@ class Dashboard:
                 self.cfg['house_rule'] = c['rule']
                 self._save_settings()
                 msg = f"Motion when {HOUSE_TEXT[c['rule']]}"
+            elif what == 'clock':                        # 12-hour or 24-hour times ('auto': 12 in the Americas)
+                if c.get('mode') not in CLOCKS:
+                    return False, 'auto, 12 or 24'
+                self.cfg['clock'] = c['mode']
+                self._clock_apply()
+                self._save_settings()
+                msg = f"Clock: {'12-hour' if sensors.CLOCK12 else '24-hour'}{' (automatic)' if c['mode'] == 'auto' else ''}"
             elif what == 'timezone':                     # the house's time zone, every page and message ('' = automatic)
                 name = c.get('name') or ''
                 if name and not tz_ok(name):
                     return False, 'unknown time zone'
                 self.cfg['tz'] = name
                 set_process_tz(name or None)
+                self._clock_apply()                      # automatic follows the zone
                 self._save_settings()
                 msg = f"Time zone: {name.replace('_', ' ')}" if name else f"Time zone: automatic ({(PC_TZ or 'this system').replace('_', ' ')})"
             elif what == 'settings':
@@ -3318,6 +3337,7 @@ class Dashboard:
             out = dict(devices=self._devices(), network=self._network(), details=self._details(),
                        routers=self._routers(), boards=self._boards(), hub_board=self._hub_tile(),
                        house=self._house_slow(), tz=self.cfg.get('tz') or PC_TZ, tz_auto=PC_TZ, tz_set=self.cfg.get('tz') or '',
+                       clock12=sensors.CLOCK12, clock=self.cfg.get('clock', 'auto'),
                        wires=self.wv or self._wires_view(),
                        bstates=list(self.bstates.values()),
                        sensors=self.sensorlog.view(time.time()),

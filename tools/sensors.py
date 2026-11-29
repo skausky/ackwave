@@ -119,8 +119,19 @@ def _dur(s):
     return f'{s} s' if s < 60 else f'{s // 60} min {s % 60:02d} s' if s < 3600 else f'{s // 3600} h {s % 3600 // 60:02d} min'
 
 
+CLOCK12 = True       # Settings: a 12-hour clock (3:05 PM) or 24-hour (15:05); the dashboard sets it
+
+
+def fmt_clock(t, sec=False):
+    """A wall time as the house reads clocks (Settings), in this process's zone."""
+    lt = time.localtime(t)
+    if CLOCK12:
+        return f"{lt.tm_hour % 12 or 12}:{lt.tm_min:02d}{f':{lt.tm_sec:02d}' if sec else ''} {'AM' if lt.tm_hour < 12 else 'PM'}"
+    return time.strftime('%H:%M:%S' if sec else '%H:%M', lt)
+
+
 def _clock(t):
-    return time.strftime('%H:%M:%S', time.localtime(t))
+    return fmt_clock(t, True)
 
 
 class SensorLog:

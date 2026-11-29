@@ -123,7 +123,7 @@
     for (let t = d.getTime() / 1000 + 3600; t < nowS; t += 3600) {
       const z = typeof zp === 'function' ? zp(t) : { h: new Date(t * 1000).getHours() };
       if (z.h % step) continue;
-      g.append(sv('text', { x: x(t), y: H - 4, 'text-anchor': 'middle', class: 'sn-tlbl' }, document.createTextNode(`${String(z.h).padStart(2, '0')}:00`)));
+      g.append(sv('text', { x: x(t), y: H - 4, 'text-anchor': 'middle', class: 'sn-tlbl' }, document.createTextNode(typeof hourLabel === 'function' ? hourLabel(z.h) : `${String(z.h).padStart(2, '0')}:00`)));
     }
     svg.replaceChildren(g);
   }

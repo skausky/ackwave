@@ -50,6 +50,7 @@
     return out;
   }
   const hhmm = (t) => (typeof clock === 'function' ? clock(t, true) : new Date(t * 1000).toLocaleTimeString());
+  const hl = (h) => (typeof hourLabel === 'function' ? hourLabel(h) : `${String(h).padStart(2, '0')}:00`);
   const span = (s) => (typeof fmtSpan === 'function' ? fmtSpan(s) : `${Math.round(s)} s`);
 
   function quality(b) {
@@ -203,7 +204,7 @@
     for (const [t, hr] of hourMarks(t0, nowS)) {
       if (hr % step) continue;
       g.append(sv('line', { x1: x(t), x2: x(t), y1: 0, y2: H - 18, class: 'sn-tick' }));
-      g.append(sv('text', { x: x(t), y: H - 4, 'text-anchor': 'middle', class: 'sn-tlbl' }, document.createTextNode(`${String(hr).padStart(2, '0')}:00`)));
+      g.append(sv('text', { x: x(t), y: H - 4, 'text-anchor': 'middle', class: 'sn-tlbl' }, document.createTextNode(hl(hr))));
     }
     svg.replaceChildren(g);
   }
@@ -338,7 +339,7 @@
       const x = LW + (t - d.t0) / d.bin * cw;
       g.append(sv('line', { x1: x, x2: x, y1: top, y2: H - 18, class: 'sn-tick' }));
       g.append(sv('text', { x, y: H - 5, 'text-anchor': 'middle', class: 'sn-tlbl' },
-        document.createTextNode(hr === 0 ? dayLabel(t) : `${String(hr).padStart(2, '0')}:00`)));
+        document.createTextNode(hr === 0 ? dayLabel(t) : hl(hr))));
     }
     svg.replaceChildren(g);
   }
@@ -389,9 +390,9 @@
         svg.append(sv('text', { x: 0, y: i * rh + 11, class: 'sn-tlbl' }, document.createTextNode(dayLabel(days[i].t))));
         row.forEach((mins, h) => svg.append(sv('rect', { x: LW + h * cw, y: i * rh, width: cw - 1, height: rh - 2, class: mins > 0.05 ? 'sn-cell' : 'sn-cell none',
           style: mins > 0.05 ? `opacity:${0.15 + 0.85 * Math.min(1, mins / 20)}` : null },
-          sv('title', {}, document.createTextNode(`${label(l)}, ${dayLabel(days[i].t)} ${String(h).padStart(2, '0')}:00: ${Math.round(mins)} min of movement`)))));
+          sv('title', {}, document.createTextNode(`${label(l)}, ${dayLabel(days[i].t)} ${hl(h)}: ${Math.round(mins)} min of movement`)))));
       });
-      for (const h of [0, 6, 12, 18]) svg.append(sv('text', { x: LW + h * cw, y: H - 2, class: 'sn-tlbl' }, document.createTextNode(`${h}h`)));
+      for (const h of [0, 6, 12, 18]) svg.append(sv('text', { x: LW + h * cw, y: H - 2, class: 'sn-tlbl' }, document.createTextNode(hl(h))));
       return el('div', {}, el('h3', { textContent: label(l) }), svg);
     }));
   }
