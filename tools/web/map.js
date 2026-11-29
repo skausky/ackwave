@@ -961,7 +961,7 @@ window.AckMap = (() => {
     ripples(t, keys);
     for (const pl of personLabels) label(...pl);    // people's names last: they find room around everything else
     personLabels = [];
-    $('#map-msg').textContent = !watchZone() ? 'Draw the house you want to watch: Map page, Draw a zone, then drag a rectangle over it.'
+    $('#map-msg').textContent = !piPeople && !watchZone() ? 'Draw the house you want to watch: Map page, Draw a zone, then drag a rectangle over it.'
       : !L.length ? 'Waiting for live links: the router appears once the board hears it.'
       : yourSide ? 'Movement on your side (near the boards), not in the watched house'
       : unclear ? 'One board alone sees it: somewhere along its wire (which end, unknown)' : '';
@@ -1132,10 +1132,34 @@ window.AckMap = (() => {
   // (your own house) then never makes a person.
   const watchZone = () => (M.zones || []).find((z) => z.watch && !z.near) || null;
   const inZone = (z, m) => !!m && m.x >= z.x && m.x <= z.x + z.w && m.y >= z.y && m.y <= z.y + z.h;
+  // The dot is the Pi's (track.py, all the time, every line, checked by itself: tools/selfcheck.py),
+  // so the page shows what the house measures; the browser no longer tracks on its own.
+  let piPeople = null;                              // slow.tracked.people, once a second
+  function syncPi(t) {
+    if (!track.grid) track.grid = { x0: 0, y0: 0, gw: 1, gh: 1, cs: 1 };
+    const before = track.people.slice();
+    for (const q of piPeople || []) {
+      let p = track.people.find((x) => x.id === q.id);
+      if (!p) { p = newPerson(t); p.id = q.id; p.fromPi = true; track.people.push(p); }
+      const moved = !p.est || Math.hypot(p.est.x - q.x, p.est.y - q.y) > 0.05;
+      p.est = { x: q.x, y: q.y, r: q.r };
+      p.seen = t;
+      if (q.speed > 0.15 || moved) p.walked = t;
+      p.speed = q.speed || 0; p.heading = q.heading;
+      if (moved) { p.trail.push({ x: q.x, y: q.y, t }); dirty = true; }
+      while (p.trail.length && t - p.trail[0].t > TRAIL_MS) p.trail.shift();
+    }
+    const ids = new Set((piPeople || []).map((q) => q.id));
+    track.people = track.people.filter((p) => ids.has(p.id) || t - p.seen < KEEP_MS);
+    keepGhosts(before, track.people, t);
+    track.people.forEach((p, i) => { p.color = PERSON_C[i % PERSON_C.length]; });
+    track.est = track.people[0] ? track.people[0].est : null;
+  }
   function stepTrack(t) {
     if (t - track.at < 500) return;
     const dt = Math.min(5, (t - track.at) / 1000);
     track.at = t;
+    if (piPeople) { syncPi(t); return; }
     const wz = watchZone();
     if (!wz) { track.people = []; track.near = null; return; }   // nothing to watch yet: draw the house first
     if (yourSide || unclear) { track.people = track.people.filter((p) => t - p.seen < KEEP_MS / 2); track.cands = []; return; }   // movement on your side: nobody over there
@@ -1640,7 +1664,7 @@ window.AckMap = (() => {
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.globalAlpha = (vague ? 0.35 : 0.8) * fade;   // a vague person's cloud stays faint: it isn't a place
-      ctx.drawImage(p.img, X(g.x0), Y(g.y0), g.gw * g.cs * M.view.s, g.gh * g.cs * M.view.s);
+      if (!p.fromPi) ctx.drawImage(p.img, X(g.x0), Y(g.y0), g.gw * g.cs * M.view.s, g.gh * g.cs * M.view.s);
       ctx.globalAlpha = fade;
       const tr = p.trail;
       ctx.lineCap = 'round'; ctx.lineJoin = 'round';
@@ -2858,6 +2882,7 @@ window.AckMap = (() => {
     // slow payload (once a second) and the header (the board's verdict)
     update(slow, header, quick) {                // quick: a fast event (10/s) only moves the picture, the list waits for slow
       if (slow && slow.tracked && slow.tracked.model_err) modelErr = slow.tracked.model_err;
+      if (slow && slow.tracked && Array.isArray(slow.tracked.people)) piPeople = slow.tracked.people;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; todayMap = slow.tracked.today || null; learned = slow.tracked.learned || {}; }
       if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {

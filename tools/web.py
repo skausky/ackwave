@@ -1570,12 +1570,6 @@ class Dashboard:
                     continue
                 out.append(dict(key=f"{b['key']}>{l['key']}", ends=[(x, y) for x in a for y in n],
                                 end_keys=(b['key'], l['key']), level=q(l['level'] * trust(b['key']))))
-        wz = next((z for z in m.get('zones', []) if z.get('watch')), None)
-        if wz:                                   # only links with an end in the watched area
-            pos = {k: (n['x'], n['y']) for k, n in nodes.items()}
-            pos['hub'] = (0.0, 0.0)
-            inside = lambda k: k in pos and in_zone(wz, *pos[k])
-            out = [l for l in out if any(inside(k) for k in l['end_keys'])]
         return out, m
 
     def _tripwire(self, m, area, now):
@@ -1604,9 +1598,11 @@ class Dashboard:
             self._walk_err()
         links, m = self._track_links()
         now = time.time()
-        area = next((z for z in m.get('zones', []) if z.get('watch')), None)
-        # no watched area: the whole map (plug and play: a dot as soon as the boards are placed)
-        if not self.tracker.step(links, now, area, tripwire=self._tripwire(m, area, now) if area else False):
+        # the whole map, every line: a 'watched' zone used to keep people inside it and drop a
+        # movement only one board saw; on this house's own log (2026-11-29) that showed a dot
+        # 11 % of the time something moved, against 47 % without, at the same ~4 ft by a board
+        # (tools/selfcheck.py). Zones now only count who is in them (alerts).
+        if not self.tracker.step(links, now, None):
             return
         pos = {n['key']: (n['x'], n['y']) for n in m.get('nodes', []) if n['key'].startswith('sat:')}
         pos['hub'] = (0.0, 0.0)
