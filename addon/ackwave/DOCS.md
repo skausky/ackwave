@@ -37,7 +37,10 @@ Home Assistant starts it again, which also picks up a re-created USB device.
   device, *along* one line, *A → B* (the boards picked it up one after
   another: someone walking between them) or *seen by several at once*.
   States are steadied: movement is held 20 s after the last of it, one
-  link's blip opens nothing, a weak link must last a minute.
+  link's blip opens nothing, a weak link must last a minute. *Someone still*
+  comes from breathing on a board's router link (shown with its rate; a faint
+  reading counts once it holds 30 s) or the learned model; no breathing never
+  means empty, since a person may be off the line the board listens along.
 - **History**: the same episodes for 6 h to 7 days, by day, with a board
   filter and **Export CSV**; the routine (minutes of movement per hour);
   each board's periods and every link folded underneath.

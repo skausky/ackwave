@@ -81,7 +81,13 @@
         el('span', { className: `sn-state ${state}`, textContent: WORD[state] || state })),
       el('div', { className: 'muted small', textContent: s && s.since ? `for ${span(nowS - s.since)}${state === 'moving' && s.grade ? ` · ${s.grade}` : ''}` : '' }),
       where ? el('div', { className: 'small sn-where', textContent: where }) : null,
+      breath(b) ? el('div', { className: 'small sn-breath', textContent: breath(b) }) : null,
       problem ? el('div', { className: 'small err', textContent: problem }) : null);
+  }
+  // breathing on its router link: the strongest sign of a still person (shown while it is read)
+  function breath(b) {
+    if (!b || !['possible', 'clear'].includes(b.breathing) || b.state === 'moving' || b.state === 'gone') return '';
+    return `breathing${b.breathing_rate ? ` ~${Math.round(b.breathing_rate)}/min` : ''}${b.breathing === 'possible' ? ' (faint)' : ''}`;
   }
 
   function card(b, s, st, cmdv) {
@@ -411,5 +417,5 @@
     st.onchange = () => { LOG.state = st.value; logPage(slow); };
   }
 
-  window.Sensors = { cards, homeLog, logPage, bindLog, quality, allPeriods, load };
+  window.Sensors = { cards, homeLog, logPage, bindLog, quality, allPeriods, load, breath };
 }());

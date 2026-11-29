@@ -78,18 +78,21 @@ function fillRows(tbody, rows, empty) {
 }
 
 // ---------------------------------------------------------------- data link
+let lastEvt = 0;                          // when the stream last spoke (the watchdog below)
 function connect() {
   if (es) es.close();
   es = new EventSource(`events?win=${win}${link !== null ? `&link=${link}` : ''}&abo=${encodeURIComponent(abo)}`);
+  lastEvt = Date.now();
   setLive('connecting');
   es.addEventListener('fast', (e) => {
+    lastEvt = Date.now();
     fast = JSON.parse(e.data);
     if (fast.window) syncClock();                  // no window yet: the PC has no clock from the board (waiting, unplugged)
     document.body.classList.remove('offline');
     setLive(paused ? 'paused' : 'live');
     renderFast();
   });
-  es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); renderSlow(); });
+  es.addEventListener('slow', (e) => { lastEvt = Date.now(); slow = JSON.parse(e.data); renderSlow(); });
   es.addEventListener('debug', (e) => { dbg = JSON.parse(e.data); if (page === 'debug' && !paused) renderDebug(); });
   es.onerror = () => {
     document.body.classList.add('offline');        // every page dims: what it shows is no longer live
@@ -135,9 +138,24 @@ async function loadStats() {
   if (page === 'stats') renderStats();
 }
 
+// The stream can die without a word: a phone app (Home Assistant on an iPhone) sent to the
+// background keeps the page but drops the connection, and nothing says so. Updates come 4 times
+// a second, so 6 s of silence means it is gone: say "stale", then connect again; coming back to
+// the front connects at once.
+setInterval(() => {
+  if (document.hidden || paused || !es) return;
+  const quiet = Date.now() - lastEvt;
+  if (quiet > 3000) { setLive('stale'); document.body.classList.add('offline'); }   // dimmed: not live (the next update undims)
+  if (quiet > 6000) connect();
+}, 1000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && es && Date.now() - lastEvt > 1500) connect();
+});
+window.addEventListener('pageshow', (e) => { if (e.persisted) connect(); });   // back from the browser's page cache
+window.addEventListener('online', () => connect());
 function setLive(state) {
   const e = $('#live');
-  e.className = 'live ' + ({ live: 'on', paused: 'paused', offline: 'off' }[state] || '');
+  e.className = 'live ' + ({ live: 'on', paused: 'paused', offline: 'off', stale: 'stale' }[state] || '');
   e.querySelector('span').textContent = state;
 }
 
@@ -2187,6 +2205,9 @@ function renderActNow() {
         el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill', style: `width:${b.p[i]}%` })),
         el('span', { className: 'small', textContent: `${b.p[i]}%` }))));
   } else { pr.hidden = true; }
+  const bt = window.Sensors && b ? window.Sensors.breath(b) : '';
+  $('#act-breath').hidden = !bt;
+  $('#act-breath').textContent = bt ? `${bt[0].toUpperCase()}${bt.slice(1)} · a still person breathes, an empty room doesn't` : '';
   // the card and the learned model can differ: say why, in words
   const why = $('#act-why');
   const guess = b && b.model && b.p ? ['empty', 'still', 'moving'][b.p.indexOf(Math.max(...b.p))] : null;

@@ -1048,3 +1048,6 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .teach-recs { margin-top: 12px; }
 .teach-recs > summary { cursor: pointer; }
 .teach-recs tr.on td { background: var(--accent-soft, rgba(57,225,217,.1)); }
+.sn-breath, .act-breath { color: var(--present); }
+.act-breath { margin: -4px 0 10px; }
+.live.stale i { background: var(--brief); animation: none; }

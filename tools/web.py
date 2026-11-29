@@ -2482,6 +2482,7 @@ class Dashboard:
             model = bool(ml and now - ml['at'] <= 10)
             br = self.breath.get(k)
             breathing = br['level'] if br and now - br['at'] <= 10 else None
+            br_rate = br['rate'] if breathing in ('possible', 'clear') and br.get('rate') else None
             moving = online and cal and (own or bool(moving_w))
             pres = end.get('presence')
             state = ('gone' if not online else 'calibrating' if not cal else 'moving' if moving else
@@ -2501,7 +2502,7 @@ class Dashboard:
                           wires=[dict(to=names.get(far(w), far(w)), state=w['state'], level=w['level']) for w in mine],
                           model=model, learned=(('empty', 'still', 'moving')[max(range(3), key=lambda i: ml['p'][i])]
                                                 if model else None), p=ml['p'] if model else None,
-                          breathing=breathing, **extra)
+                          breathing=breathing, breathing_rate=br_rate, **extra)
         return out
 
     def _src_key(self, src):

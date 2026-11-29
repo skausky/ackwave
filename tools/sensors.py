@@ -35,6 +35,7 @@ from collections import deque
 STATES = ('moving', 'still', 'empty', 'quiet', 'weak', 'calibrating', 'gone')
 WORD = dict(moving='moving', still='someone still', empty='empty', quiet='quiet', weak='weak link',
             calibrating='calibrating', gone='not heard')
+BREATH_S = 30.0      # a 'possible' breathing reading that holds this long: someone there
 END_S = 20.0         # movement: gaps shorter than this are the same period (held 20 s after the last)
 START_S = 3.0        # movement that is only 'possible' (one link alone, a graze): must last this long
 SETTLE_S = 45.0      # still / empty / quiet: must last this long before the log takes it
@@ -50,8 +51,9 @@ def grade(c):
     return 'sure' if c >= 0.8 else 'likely' if c >= 0.55 else 'possible'
 
 
-def judge(b, moving_for=0.0):
-    """(state, confidence 0..1, evidence in words) for one board's one state (web.py _board_states)."""
+def judge(b, moving_for=0.0, breath_for=0.0):
+    """(state, confidence 0..1, evidence in words) for one board's one state (web.py _board_states).
+    breath_for: how long its breathing reading has said possible or clear without a break."""
     st = b.get('state')
     why = []
     p = b.get('p') if b.get('model') else None            # learned [empty, still, moving] %
@@ -94,10 +96,16 @@ def judge(b, moving_for=0.0):
     if weak:
         return 'weak', 0.8, [f"router link weak ({b.get('acks', 0)} answers/s, {b.get('router_rssi', 0)} dBm)"]
     br = b.get('breathing')
+    rate = b.get('breathing_rate')
+    bw = f"breathing{f' ~{rate:.0f}/min' if rate else ''} on its router link"
+    # breathing is the strongest sign of a still person (an empty room doesn't breathe); its absence
+    # proves nothing (someone off the line it listens along), so it only ever says 'still'
+    if br == 'possible' and breath_for >= BREATH_S and not (p and p[0] >= 85):
+        return 'still', 0.65, [f'{bw}, steady for {breath_for:.0f} s'] + ([f'learned model {p[1]}% still'] if p else [])
     if st in ('still', 'empty') or p or br == 'clear':
         pe, ps = (p[0], p[1]) if p else (0, 0)
         if br == 'clear':
-            return 'still', 0.8, ['breathing seen on its router link'] + ([f'learned model {ps}% still'] if p else [])
+            return 'still', 0.8, [bw.replace('breathing', 'breathing seen', 1)] + ([f'learned model {ps}% still'] if p else [])
         if p and ps >= pe and ps >= 50:
             return 'still', _clip(ps / 100 * 0.9), [f'learned model {ps}% still (a learned guess)']
         if p and pe > ps and pe >= 50:
@@ -121,6 +129,7 @@ class SensorLog:
         self.cur = {}                     # key -> the open period
         self.pend = {}                    # key -> (state, since): a change not yet steady
         self.log = deque(maxlen=KEEP)     # closed periods, oldest first
+        self.br_since = {}                # key -> since when its breathing reading says possible / clear
 
     def update(self, bstates, now):
         """Feed every board's state; returns [(kind, period)] for periods that opened ('open') or closed ('close')."""
@@ -128,7 +137,11 @@ class SensorLog:
         for k, b in bstates.items():
             cur = self.cur.get(k)
             mv_for = now - cur['t0'] if cur and cur['state'] == 'moving' else 0.0
-            st, c, why = judge(b, mv_for)
+            if b.get('breathing') in ('possible', 'clear'):
+                self.br_since.setdefault(k, now)
+            else:
+                self.br_since.pop(k, None)
+            st, c, why = judge(b, mv_for, now - self.br_since.get(k, now))
             if cur is None:
                 self.cur[k] = cur = self._open(k, b, st, c, why, now)
                 out.append(('open', dict(cur)))
