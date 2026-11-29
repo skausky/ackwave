@@ -13,7 +13,21 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: make test
+      - name: make test
+        shell: bash
+        run: make test 2>&1 | tee test-output.txt; exit ${PIPESTATUS[0]}
+      - name: show the failure
+        if: failure()
+        shell: bash
+        run: |
+          # the failing test's traceback as an annotation: shown on the commit, readable without the log
+          python3 - <<'PY'
+          t = open('test-output.txt', errors='replace').read().splitlines()
+          tb = [k for k, l in enumerate(t) if l.startswith('Traceback')]
+          i = tb[-1] if tb else max(0, len(t) - 30)
+          msg = '\n'.join(t[max(0, i - 3):i + 30])
+          print('::error title=make test failed::' + msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A'))
+          PY
 
   firmware-build:
     runs-on: ubuntu-latest
