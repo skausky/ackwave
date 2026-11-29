@@ -129,7 +129,9 @@ FOLLOW_WAIT_S = 25                             # a network switch waits this lon
 OTHERS_HOLD_S = 15.0
 EVENTS_MAX = 300                               # events kept for the live stream
 EVENT_TYPES = ('motion', 'automation', 'health', 'calib', 'device', 'network')                           # another board's motion keeps the alert on this long after
-ACT_HOLD_S = 3.0                              # an activity counts once it lasts this long (no flicker)
+TEACH_DELAY_S = dict(empty=15, still=5, moving=5)   # the countdown before a teach recording (empty: time to leave)
+TEACH_GOAL_S = 60                                  # seconds of each state per board that make a good model
+ACT_HOLD_S = 8.0                              # an activity counts once it lasts this long (no flicker)
 ACT_NOT_KEPT = ('uncalibrated', 'no-data', 'unknown')   # shown, but not filed in the timeline
 
 
@@ -308,6 +310,7 @@ class Dashboard:
         self.feat = {}                   # 'hub' / 'sat:<mac>' -> deque of (wall, 8 features) (FEAT lines)
         self.teach = None                # recording labelled features: dict(board, label, until)
         self.mlw_q = {}                  # board key -> commands still to send (weights, one at a time)
+        self.model_state = {}            # board key -> the trained model on it: sending (n left) / on / failed
         self.out_pin = None
         # Where people are, all the time (track.py: the Map's tracker on the Pi); zones on the map
         self.tracker = Tracker()
@@ -503,6 +506,8 @@ class Dashboard:
                 self._ml_period(ch, self.s.wall(t) if self.s.wall_off is not None else time.time())
         r = self.act.feed(d, t)
         if r is not None:
+            if (mv := self._steady_moving('hub')) is not None:
+                r = self.act.result = self.act.agree(r, mv)
             self._act_period(r['state'], self.s.wall(t) if self.s.wall_off is not None else time.time())
         if not self.cfg['per_link']:
             return
@@ -555,6 +560,15 @@ class Dashboard:
             return 'hub'
         return key.lower() if isinstance(key, str) and key.lower() in self.acts else None
 
+    def _steady_moving(self, key):
+        """The board's steadied state (sensors.py: movement held through short
+        gaps, blips ignored) as moving or not; None while it can't say (not
+        heard, weak link, calibrating, no state yet). The activity follows it."""
+        cur = self.sensorlog.cur.get('hub' if key == 'hub' else 'sat:' + key)
+        if cur is None or cur['state'] in ('gone', 'weak', 'calibrating'):
+            return None
+        return cur['state'] == 'moving'
+
     def _act_period(self, st, w, key='hub'):
         """The activity verdict (every 0.5 s) as periods: a new one starts only
         after it held ACT_HOLD_S, so a second of 'unknown' between two walks
@@ -587,6 +601,8 @@ class Dashboard:
         a.place = f"{ob.s.nodes.get(a.feat.src, a.feat.src)}|{d['ch']}|{self.cfg['act_place']}"
         r = a.feed(d, t)
         if r is not None:
+            if (mv := self._steady_moving(mac)) is not None:
+                r = a.result = a.agree(r, mv)
             self._act_period(r['state'], ob.clock.wall(d['ts'], time.time()), mac)
 
     def _sat_act(self, d, now):
@@ -599,7 +615,8 @@ class Dashboard:
         tr.now = lambda: tr.act.feat.last_t or time.time()   # its clock: when its reports arrived
         if not d['calibrated']:
             return
-        r = tr.act.feed_scores(d['k_short'], d['k_long'], now, bool(d['motion']))
+        mv = self._steady_moving(d['mac'])
+        r = tr.act.feed_scores(d['k_short'], d['k_long'], now, bool(d['motion']) if mv is None else mv)
         if r is not None:
             self._act_period(r['state'], now, d['mac'])
 
@@ -708,7 +725,7 @@ class Dashboard:
                 if all(math.isfinite(x) for x in f):
                     self.feat.setdefault(key, deque(maxlen=120)).append((now, f))
                     tc = self.teach
-                    if tc and tc['board'] == key and now <= tc['until']:
+                    if tc and tc['board'] == key and tc['start'] <= now <= tc['until']:
                         self._teach_save(key, tc['label'], f, now)
         except ValueError:
             pass
@@ -728,26 +745,46 @@ class Dashboard:
         q = self.mlw_q.get('hub')
         if q and (line.startswith('MLW,got,') or line.startswith(('MLW,loaded', 'MLW,built-in'))):
             self.s.outbox.append(q.pop(0))
+            self._model_mark('hub', None, len(q))
             if not q:
                 del self.mlw_q['hub']
         elif q and line.startswith('MLW,error'):
             del self.mlw_q['hub']
+            self._model_mark('hub', False)
             self._event('health', f"Hub refused the new model ({line[10:40]})", 'hub', important=True)
+        elif not q and line.startswith('MLW,loaded'):
+            self._model_mark('hub', True)
+        elif not q and line.startswith('MLW,error'):
+            self._model_mark('hub', False)
 
     def _mlw_step_sat(self, mac, done):
         """A board confirmed an order: its next weights command, through the hub."""
         key = 'sat:' + mac
         q = self.mlw_q.get(key)
         if not q:
+            self._model_mark(key, done)                  # its last step answered
             return
         if not done:
             del self.mlw_q[key]
+            self._model_mark(key, False)
             self._event('health', f"{self.board_label(mac)}: the new model didn't arrive (older firmware?)", key, important=True)
             return
         cmd = q.pop(0)
+        self._model_mark(key, None, len(q) + 1)
         self._sat_send(mac, cmd, 'the new model', front=True)
         if not q:
             del self.mlw_q[key]
+
+    def _model_mark(self, key, ok, left=None):
+        """The trained model's way to one board: ok True = on it, False = failed,
+        None = still sending (left: steps to go). Only while it was being sent."""
+        m = self.model_state.get(key)
+        if not m or m['state'] != 'sending':
+            return
+        if ok is None:
+            m['left'] = left if left is not None else m['left']
+        else:
+            m.update(state='on' if ok else 'failed', left=0, at=time.time())
 
     def _ml_period(self, on, wall):
         """The learned detector's periods: the timeline only (a lane to compare
@@ -1255,6 +1292,25 @@ class Dashboard:
                             brief=brief))
         return out
 
+    def _house_badge(self, hub_moving):
+        """With several boards, the top of every page says what the board cards
+        say (sensors.py's steadied states: movement held through short gaps,
+        one link's blip ignored), not the hub's raw verdict flicking 4 times a
+        second. hub: the hub's own verdict (the Map pulses its router link)."""
+        cur = self.sensorlog.cur
+        if not cur:
+            return None
+        now = time.time()
+        mv = sorted((c for c in cur.values() if c['state'] == 'moving'), key=lambda c: c['t0'])
+        if mv:
+            return dict(word='MOTION', head=f"Movement: {', '.join(c['name'] for c in mv)}", color=MOTION_C,
+                        sub=f"for {fmt_age(now - mv[0]['t0'])}", hub=hub_moving)
+        last = next((e for e in reversed(self.sensorlog.log) if e['state'] == 'moving'), None)
+        if last is None:
+            return dict(word='STILL', head='All quiet', color=STILL_C, sub='no movement yet', hub=hub_moving)
+        return dict(word='STILL', head=f"All quiet for {fmt_age(now - last['t1'])}", color=STILL_C,
+                    sub=f"last: {last['name']}, {time.strftime('%H:%M', time.localtime(last['t0']))}", hub=hub_moving)
+
     def _meaning(self):
         """The verdict in plain words: (headline, detail) for the header and Home."""
         s, det = self.s, self.s.det
@@ -1586,10 +1642,12 @@ class Dashboard:
                     self.mlw_q['hub'] = cmds[1:]
                     self.s.outbox.append(cmds[0])
                     sent.append('the hub')
+                    self.model_state[key] = dict(state='sending', left=len(cmds), total=len(cmds), at=time.time())
             elif key[4:] in self.sats and self.send:
                 self.mlw_q[key] = cmds[1:]
                 self._sat_send(key[4:], cmds[0], 'the new model')
                 sent.append(self.board_label(key[4:]))
+                self.model_state[key] = dict(state='sending', left=len(cmds), total=len(cmds), at=time.time())
         self.model_sent = dict(at=time.time(), to=sent, labels=model.get('labels'))
         return sent
 
@@ -1600,13 +1658,19 @@ class Dashboard:
                        live=now - self.feat[k][-1][0] < 30 if self.feat.get(k) else False,
                        ml=self.mlb.get(k)) for k in sorted(self.feat, key=lambda k: (k != 'hub', k))]
         tc = self.teach
-        rec = dict(board=tc['board'], label=tc['label'], left=round(tc['until'] - now, 1), n=tc.get('n', 0)) \
+        rec = dict(board=tc['board'], label=tc['label'], n=tc.get('n', 0), secs=tc['secs'],
+                   phase='countdown' if now < tc['start'] else 'recording',
+                   left=round((tc['start'] if now < tc['start'] else tc['until']) - now, 1)) \
             if tc and now <= tc['until'] else None
+        for b in boards:
+            b['model'] = self.model_state.get(b['key'])
         m = getattr(self, 'teach_model', None)
         ms = getattr(self, 'model_sent', None)
         return dict(boards=boards, counts=mltrain.counts(rows), rec=rec, sending=sorted(self.mlw_q),
                     sent=dict(at=ms['at'], to=ms['to'], labels=ms['labels'], done=not self.mlw_q) if ms else None,
-                    model=dict(score=m['score'], labels=m['labels'], n=m['n']) if m else None)
+                    model=dict(score=m['score'], labels=m['labels'], n=m['n'], by_board=m.get('by_board') or {},
+                               at=m.get('at')) if m else None,
+                    goal=TEACH_GOAL_S)
 
     def _where_words(self):
         """'someone near board 3 (within 6 ft)' for the Pi's best-tracked person, or ''."""
@@ -2098,7 +2162,8 @@ class Dashboard:
             if now - c.get('at', now) < SAT_CMD_WAIT_S:
                 return
             c['state'] = 'failed'                        # no answer at all: as if the hub gave up
-            if c.get('line', '').startswith('MLW') and ('sat:' + mac) in self.mlw_q:
+            if c.get('line', '').startswith('MLW') and (('sat:' + mac) in self.mlw_q
+                                                        or (self.model_state.get('sat:' + mac) or {}).get('state') == 'sending'):
                 self._mlw_step_sat(mac, False)           # the model's upload ends (else the board stays skipped)
             self._sat_failed(mac, c)
         q = self.sat_q.get(mac)
@@ -2259,7 +2324,8 @@ class Dashboard:
         if st == 'failed':
             self._sat_failed(mac, c)
         if st in ('done', 'failed', 'error'):
-            if ('sat:' + mac) in self.mlw_q and c.get('line', '').startswith('MLW'):
+            if c.get('line', '').startswith('MLW') and (('sat:' + mac) in self.mlw_q
+                                                        or (self.model_state.get('sat:' + mac) or {}).get('state') == 'sending'):
                 self._mlw_step_sat(mac, st == 'done')
             self._sat_pump(mac, time.time())
             if c.get('line', '').startswith('MLW'):
@@ -2826,9 +2892,14 @@ class Dashboard:
                 if board not in self.feat or label not in mltrain.LABELS or isinstance(secs, bool) \
                         or not isinstance(secs, int) or not 5 <= secs <= 600:
                     return False, 'pick a board that sends its features (new firmware) and a label'
-                self.teach = dict(board=board, label=label, until=time.time() + secs, secs=secs, n=0)
+                delay = c.get('delay', TEACH_DELAY_S.get(label, 5))
+                if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 <= delay <= 60:
+                    return False, 'countdown 0-60 s'
+                start = time.time() + delay
+                self.teach = dict(board=board, label=label, start=start, until=start + secs, secs=secs, n=0)
                 name = 'the hub' if board == 'hub' else self.board_label(board[4:])
-                msg = f"Recording '{label}' on {name} for {secs} s"
+                msg = (f"'{label}' on {name}: starts in {delay:.0f} s, records {secs} s" if delay
+                       else f"Recording '{label}' on {name} for {secs} s")
             elif what == 'teach_train':                  # train on everything recorded, send to the boards
                 if not self.sessions_dir:
                     return False, 'nowhere to keep the recordings'
@@ -3040,6 +3111,7 @@ class Dashboard:
         a = tr.act
         r = dict(a.result) if a.result else dict(state='uncalibrated' if not a._used() else 'no-data')
         r.pop('scores', None)
+        r = self._act_held(tr, r)
         out = dict(board=key, name=self._act_board_name(key), mode=tr.mode, now=r,
                    recording=a.recording(tr.now()), saved=a.last_saved)
         out['events'] = [dict(e, wall=r2(w)) for e in list(a.events)[-5:]
@@ -3048,12 +3120,24 @@ class Dashboard:
             r['wall'] = r2(w)
         return out
 
+    @staticmethod
+    def _act_held(tr, r):
+        """What the page shows: the activity that held ACT_HOLD_S (tr.cur), not
+        the half-second guess, so it doesn't flick between walking and moving;
+        'next' says what it may be changing to. Live states the log doesn't
+        keep (no data, not taught) are shown as they are."""
+        st = r.get('state')
+        if not tr.cur or st in ACT_NOT_KEPT[:2] or st is None or tr.cur[1] == st or tr.cur[1] in ACT_NOT_KEPT:
+            return r
+        held = tr.cur[1]
+        return dict(r, state=held, name=label_info(held)['name'], next=st, since=tr.cur[0])
+
     def _act_boards(self):
         """Every board with an activity model: what each one sees now."""
         out = []
         for key in sorted(self.acts, key=lambda k: (k != 'hub', self._act_board_name(k).lower())):
             tr = self.acts[key]
-            r = tr.act.result or {}
+            r = self._act_held(tr, tr.act.result or {})
             st = r.get('state') or ('uncalibrated' if not tr.act._used() else 'no-data')
             out.append(dict(key=key, mac=(self.primary or self.s.me) if key == 'hub' else key,
                             name=self._act_board_name(key), mode=tr.mode, state=st,
@@ -3658,6 +3742,8 @@ class Dashboard:
             if hm and others and not moving:     # another board sees what the hub doesn't
                 badge = dict(word='MOTION', head=f"Motion at {', '.join(others)}", color=MOTION_C,
                              sub="seen by another board; the hub's own links are still", hub=False)
+            if self.sats:                        # several boards: the same steadied states as the board cards
+                badge = self._house_badge(moving) or badge
         hw, hc, hd = s.link_health()
         tiles = {}
         r = (br or s.br).last

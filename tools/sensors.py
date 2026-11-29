@@ -19,9 +19,12 @@ movement from the board's own verdict plus the links and the model that agree;
 still / empty only ever from the learned model or breathing (a board can't
 tell a sleeper from an empty room on movement alone).
 
-Changes are steadied so the log doesn't flap: movement starts at once and
-ends after END_S without it (one walk is one period); every other state must
-hold SETTLE_S before the log switches to it. Closed periods are kept in memory
+Changes are steadied so the log and the page don't flap: movement starts at
+once when it is likely (or after START_S if only possible: one link's blip
+never opens a period) and ends after END_S without it, so one stretch of
+someone pottering about is one period, not ten; still / empty / quiet must
+hold SETTLE_S before the log switches between them; a weak link must last
+WEAK_S (a dip of a few seconds says nothing). Closed periods are kept in memory
 and appended to sensors-YYYY-MM-DD.jsonl (private, next to the other logs).
 """
 import json
@@ -32,8 +35,10 @@ from collections import deque
 STATES = ('moving', 'still', 'empty', 'quiet', 'weak', 'calibrating', 'gone')
 WORD = dict(moving='moving', still='someone still', empty='empty', quiet='quiet', weak='weak link',
             calibrating='calibrating', gone='not heard')
-END_S = 3.0          # movement: gaps shorter than this are the same period
-SETTLE_S = 20.0      # any other state: must last this long before the log takes it
+END_S = 20.0         # movement: gaps shorter than this are the same period (held 20 s after the last)
+START_S = 3.0        # movement that is only 'possible' (one link alone, a graze): must last this long
+SETTLE_S = 45.0      # still / empty / quiet: must last this long before the log takes it
+WEAK_S = 60.0        # a weak router link: must last this long (a short dip is not a state)
 KEEP = 600           # closed periods kept in memory
 
 
@@ -138,9 +143,13 @@ class SensorLog:
             if ps != st:
                 self.pend[k], since = (st, now), now
             if cur['state'] == 'moving':
-                hold = END_S                               # one walk is one period
-            elif st in ('moving', 'gone'):
+                hold = END_S                               # one stretch of movement is one period
+            elif st == 'moving':
+                hold = 0.0 if c >= 0.55 else START_S       # likely: at once; a lone 'possible' blip must last
+            elif st in ('gone', 'calibrating'):
                 hold = 0.0                                 # said at once
+            elif st == 'weak':
+                hold = WEAK_S
             else:
                 hold = SETTLE_S                            # still / empty / quiet: must hold
             if now - since < hold:

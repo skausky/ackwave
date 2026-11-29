@@ -396,42 +396,91 @@ for (const b of $('#out-mode').children) b.onclick = () => outCmd(b.dataset.m);
 $('#out-secs').onchange = () => { const on = [...$('#out-mode').children].find((b) => b.classList.contains('on')); if (on) outCmd(on.dataset.m); };
 
 // ---------------------------------------------------------------- teach the boards (learned detector)
-let teachBoard = null;
+// ---------------------------------------------------------------- teach the boards
+// One flow for the board picked at the top of the Activity page: record each
+// state (a progress bar to the goal, a countdown first), train one model on
+// every board's recordings, see how right it is per board, and watch it reach
+// each board (sending / on it / failed).
+const TEACH = [
+  ['empty', 'Empty', 'leave the room: it counts down 15 s first'],
+  ['still', 'Someone still', 'sit or lie where you usually do, and keep still'],
+  ['moving', 'Moving', 'move about, walk around the room'],
+];
+const teachKey = () => (abo === 'hub' ? 'hub' : `sat:${abo}`);
+const pct = (v) => `${Math.round(v * 100)}%`;
+const qWord = (v) => (v >= 0.85 ? 'good' : v >= 0.65 ? 'fair' : 'poor');
+function boardName(key) {
+  const b = ((slow && slow.bstates) || []).find((x) => x.key === key);
+  return b ? b.name : key === 'hub' ? 'Hub' : key.replace('sat:', '…');
+}
 function renderTeach() {
   const t = slow && slow.teach;
   if (!t) return;
-  const seg = $('#teach-board'), sig = JSON.stringify(t.boards.map((b) => [b.key, b.name, b.live]));
-  if (!teachBoard || !t.boards.some((b) => b.key === teachBoard)) teachBoard = (t.boards[0] || {}).key || null;
-  if (seg.dataset.sig !== sig) {
-    seg.dataset.sig = sig;
-    if (!t.boards.length) seg.replaceChildren(el('span', { className: 'muted small', textContent: 'no board sends its learned-model features yet (needs the learned model firmware)' }));   // say why, not an empty row
-    else seg.replaceChildren(...t.boards.map((b) => {
-      const e = el('button', { type: 'button', textContent: (/^\d+$/.test(b.name) ? `Board ${b.name}` : b.name) + (b.live ? '' : ' (silent)') });
-      e.dataset.k = b.key;
-      e.onclick = () => { teachBoard = b.key; renderTeach(); };
-      return e;
+  const key = teachKey(), name = boardName(key), goal = t.goal || 60;
+  const b = t.boards.find((x) => x.key === key);
+  const c = t.counts[key] || { empty: 0, still: 0, moving: 0 };
+  const rec = t.rec, busy = !!rec;
+  $('#teach-name').textContent = name;
+  $('#teach-goal-txt').textContent = b ? `about ${goal} s of each, where ${name} sees you`
+    : `${name} doesn't send its learned-model features yet (needs firmware from 2026-11-21 or later)`;
+  // step 1: a row per state, its seconds against the goal
+  const rows = $('#teach-rows'), sig = JSON.stringify([key, c, busy, !!b, goal]);
+  if (rows.dataset.sig !== sig) {
+    rows.dataset.sig = sig;
+    rows.replaceChildren(...TEACH.map(([l, nm, hint]) => {
+      const n = c[l] || 0, done = n >= goal;
+      return el('div', { className: `teach-row${done ? ' done' : n ? ' some' : ''}` },
+        el('div', { className: 'teach-row-name' }, el('b', { textContent: nm }), el('span', { className: 'muted small', textContent: hint })),
+        el('div', { className: 'teach-row-bar' }, el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill', style: `width:${Math.min(100, Math.round(100 * n / goal))}%` })),
+          el('span', { className: 'small', textContent: done ? `✓ ${n} s` : `${n} of ${goal} s` })),
+        el('button', { type: 'button', className: n ? '' : 'primary', textContent: n ? 'Record more' : 'Record', disabled: busy || !b,
+          onclick: () => cmd({ cmd: 'teach', which: key, label: l, secs: 30 }) }));
     }));
   }
-  for (const e of seg.children) e.classList.toggle('on', e.dataset.k === teachBoard);
-  const b = t.boards.find((x) => x.key === teachBoard);
-  const ml = b && b.ml;
-  $('#teach-now').textContent = !t.boards.length ? 'No board sends its features yet: they need the new firmware.'
-    : !ml ? 'waiting for this board…'
-    : `Its learned model now: ${ml.motion ? 'MOVING' : 'not moving'} · empty ${ml.p[0]}% · still ${ml.p[1]}% · moving ${ml.p[2]}%`;
-  $('#teach-state').textContent = t.rec ? `recording "${t.rec.label}" · ${Math.ceil(t.rec.left)} s left · ${t.rec.n} s saved`
-    : t.sending.length ? `sending the model to ${t.sending.length} board${t.sending.length > 1 ? 's' : ''}…` : '';
-  const rows = Object.entries(t.counts);
-  const nm = (k) => { const x = t.boards.find((y) => y.key === k); return x ? x.name : k.replace('sat:', '…'); };
-  $('#teach-counts').replaceChildren(...(rows.length ? rows : [['', null]]).map(([k, c]) => el('tr', {},
-    ...(c ? [el('td', { textContent: nm(k) }), el('td', { textContent: `${c.empty} s` }), el('td', { textContent: `${c.still} s` }), el('td', { textContent: `${c.moving} s` })]
-      : [el('td', { colSpan: 4, className: 'muted', textContent: 'nothing recorded yet' })]))));
-  const sentTxt = t.sent ? ` Model (${(t.sent.labels || []).join(' / ')}) ${t.sent.done ? 'on' : 'being sent to'} ${t.sent.to.join(', ') || 'no board'} since ${clock(t.sent.at, true)}.` : '';
-  $('#teach-model').textContent = (t.model ? `Last trained on ${t.model.n} s: ` + Object.entries(t.model.score).map(([k, v]) => `${k} ${Math.round(v * 100)}% right`).join(', ') + ' (on recordings it did not learn from).' : '') + sentTxt;
+  // the recording on now (on any board)
+  const rb = $('#teach-rec');
+  rb.hidden = !rec;
+  if (rec) {
+    const lab = (TEACH.find((x) => x[0] === rec.label) || [0, rec.label])[1];
+    const there = rec.board === key ? '' : ` on ${boardName(rec.board)}`;
+    const cd = rec.phase === 'countdown';
+    $('#teach-rec-big').textContent = cd ? `${Math.ceil(rec.left)}` : `${Math.ceil(rec.left)} s`;
+    $('#teach-rec-txt').textContent = cd ? `${lab}${there} starts in…${rec.label === 'empty' ? ' leave the room now' : ' get ready'}`
+      : `Recording ${lab.toLowerCase()}${there} · ${rec.n} s kept`;
+    $('#teach-rec-bar').style.width = cd ? '0%' : `${Math.round(100 * Math.min(1, 1 - rec.left / (rec.secs || 30)))}%`;
+    rb.dataset.phase = rec.phase;
+  }
+  // step 2: the model, per board
+  const m = t.model, bb = (m && m.by_board) || {};
+  const verdict = $('#teach-verdict');
+  if (m) {
+    const worst = Object.entries(m.score).sort((x, y) => x[1] - y[1])[0];
+    verdict.textContent = `Last trained ${m.at ? clock(m.at, true) : ''} on ${m.n} s: ` +
+      Object.entries(m.score).map(([k, v]) => `${k} ${pct(v)}`).join(' · ') + (worst && worst[1] < 0.65 ? ` · ${worst[0]} needs more recordings` : '');
+    verdict.className = `small q-${qWord(worst ? worst[1] : 1)}`;
+  } else {
+    verdict.textContent = 'Not trained yet: record at least 20 s of moving and of empty or still first.';
+    verdict.className = 'small muted';
+  }
+  const all = [...new Set([...t.boards.map((x) => x.key), ...Object.keys(t.counts)])];
+  fillRows($('#teach-boards'), all.map((k) => {
+    const cc = t.counts[k] || { empty: 0, still: 0, moving: 0 };
+    const recd = el('span', {}, ...TEACH.map(([l, nm], i) => el('span', { className: cc[l] >= goal ? 'ok' : cc[l] ? '' : 'miss',
+      title: `${nm}: ${cc[l]} s`, textContent: `${i ? ' · ' : ''}${nm.split(' ').pop()} ${cc[l]}` })));
+    const sc = bb[k] ? Object.entries(bb[k]).map(([l, v]) => `${l} ${pct(v)}`).join(' · ') : '–';
+    const bd = t.boards.find((x) => x.key === k), ms = bd && bd.model;
+    const on = !ms ? (bd ? '–' : 'not heard') : ms.state === 'on' ? `✓ since ${clock(ms.at, true)}`
+      : ms.state === 'failed' ? '✗ failed: send again' : `sending… ${ms.total ? Math.round(100 * (1 - ms.left / ms.total)) : 0}%`;
+    const nm = el('a', { href: '#/activity', textContent: boardName(k), onclick: (e) => { e.preventDefault(); pickBoard(k === 'hub' ? 'hub' : k.slice(4)); } });
+    return { cls: k === key ? 'on' : '', cells: [nm, recd, sc, el('span', { className: ms ? `ms-${ms.state}` : 'muted', textContent: on })] };
+  }), 'no board sends its features yet');
+  $('#teach-state').textContent = rec ? '' : t.sending.length ? `sending to ${t.sending.length} board${t.sending.length > 1 ? 's' : ''}…` : '';
+  $('#teach-train').disabled = busy;
+  $('#teach-model').textContent = t.sent ? `Model (${(t.sent.labels || []).join(' / ')}) sent ${clock(t.sent.at, true)} to ${t.sent.to.join(', ') || 'no board'}.` : '';
 }
-for (const e of $('#teach-card').querySelectorAll('[data-l]'))
-  e.onclick = () => teachBoard && cmd({ cmd: 'teach', which: teachBoard, label: e.dataset.l, secs: 30 });
 $('#teach-train').onclick = () => cmd({ cmd: 'teach_train' });
 $('#teach-send').onclick = () => cmd({ cmd: 'teach_send' });
+$('#teach-stop').onclick = () => cmd({ cmd: 'teach', which: teachKey(), label: 'stop' });
 $('#teach-clear').onclick = () => { if (confirm('Put every recording aside and start over? (They are kept as an .old file.)')) cmd({ cmd: 'teach_clear' }); };
 
 // ---------------------------------------------------------------- phone notifications
@@ -1323,7 +1372,7 @@ function renderFast() {
   if (!fast) return;
   renderHeader(fast.header);
   renderActHome();
-  if (page === 'activity') { renderActNow(); renderTeach(); }
+  if (page === 'activity') renderActNow();
   if (page === 'map' || page === 'classic') window.AckMap.update(null, fast.header, true);   // the verdict pulses the router link (no list rebuild)
   if (!paused) drawLive(true);
 }
@@ -1359,7 +1408,7 @@ function renderSlow() {
   else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
   else if (page === 'map') window.AckMap.update(slow, fast && fast.header);
   else if (page === 'debug') renderRaw();
-  else if (page === 'activity') renderActCal();
+  else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
   else if (page === 'settings') { renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
   if (page !== 'links') syncLinkFocus();
 }
@@ -2060,6 +2109,7 @@ function pickBoard(key) {
   actPicking = false;
   try { localStorage.setItem('ackwave.abo', key); } catch (e) { /* private mode */ }
   connect();
+  if (page === 'activity' && slow) { renderActBoards(); renderActNow(); renderTeach(); }   // at once, not at the next update
 }
 function actName(key) {
   const l = slow && slow.act && slow.act.labels.find((x) => x.key === key);
@@ -2073,72 +2123,104 @@ function renderActHome() {
   e.replaceChildren('Activity: ', el('b', { textContent: n.name || ACT_STATES[n.state]?.[0] || n.state }),
     n.conf ? ` · ${n.conf} match` : '');
 }
+// The board picker: every board, its steadied state (the same as Home's cards) and what it learned
+const SWORD = { moving: 'Moving', still: 'Someone still', empty: 'Empty', quiet: 'Quiet', weak: 'Weak link', calibrating: 'Calibrating', gone: 'Not heard' };
+function steadyOf(key) {
+  const s = ((slow && slow.sensors && slow.sensors.now) || []).find((x) => x.key === key);
+  const b = ((slow && slow.bstates) || []).find((x) => x.key === key);
+  return { s, b, state: s ? s.state : b ? b.state : 'gone' };
+}
 function renderActBoards() {
-  const a = slow && slow.act;
-  if (!a || editingIn('#act-boards')) return;
-  const bs = a.boards || [];
-  if (a.board !== abo && !bs.some((b) => b.key === abo)) abo = a.board;   // a board that went away
-  $('#act-boards').hidden = bs.length < 2 && !naming;
-  $('#act-boards').replaceChildren(...bs.map((b) => {
-    const on = b.key === a.board;
-    const st = ACT_STATES[b.state] ? ACT_STATES[b.state][0] : b.label || b.state;
-    const nick = b.key === 'hub' ? (slow.hub_board && slow.hub_board.nick) : ((slow.boards || []).find((x) => x.mac === b.mac) || {}).nick;
-    return el('div', { className: `act-board${on ? ' on' : ''}`, role: 'button', tabIndex: 0, dataset: { state: ACT_STATES[b.state] ? b.state : 'known' },
-      onclick: () => pickBoard(b.key), onkeydown: (e) => { if (e.key === 'Enter') pickBoard(b.key); } },
-      el('div', { className: 'ab-top' }, nameEdit(b.mac, b.name, nick, renderActBoards),
-        b.recording ? el('span', { className: 'tag rec', textContent: 'recording' }) : null),
-      el('div', { className: 'ab-state', textContent: st }),
-      el('div', { className: 'muted small', textContent: `${b.mode === 'csi' ? 'full' : 'basic'} · ${b.clips} clip${b.clips === 1 ? '' : 's'}` }));
+  if (!slow || editingIn('#act-boards')) return;
+  const bs = slow.bstates || [];
+  if (bs.length && !bs.some((b) => b.key === teachKey())) abo = 'hub';      // a board that went away
+  const acts = (slow.act && slow.act.boards) || [];
+  const box = $('#act-boards');
+  const sig = JSON.stringify([abo, naming, bs.map((b) => [b.key, b.name, steadyOf(b.key).state]), acts.map((x) => [x.key, x.label, x.recording])]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.replaceChildren(...bs.map((b) => {
+    const k = b.key === 'hub' ? 'hub' : b.key.slice(4);
+    const on = k === abo, st = steadyOf(b.key).state;
+    const ab = acts.find((x) => x.key === k) || {};
+    const mac = b.key === 'hub' ? ab.mac || (slow.primary || null) : k;
+    const nick = b.key === 'hub' ? (slow.hub_board && slow.hub_board.nick) : ((slow.boards || []).find((x) => x.mac === k) || {}).nick;
+    return el('div', { className: `act-board${on ? ' on' : ''}`, role: 'button', tabIndex: 0, dataset: { state: st },
+      onclick: () => pickBoard(k), onkeydown: (e) => { if (e.key === 'Enter') pickBoard(k); } },
+      el('div', { className: 'ab-top' }, nameEdit(mac, b.name, nick, () => { box.dataset.sig = ''; renderActBoards(); }),
+        ab.recording ? el('span', { className: 'tag rec', textContent: 'recording' }) : null),
+      el('div', { className: 'ab-state', textContent: SWORD[st] || st }),
+      el('div', { className: 'muted small', textContent: ab.label && !['uncalibrated', 'no-data', 'unknown'].includes(ab.state) ? ab.label : ' ' }));
   }));
 }
+// Now: the board's steadied state as the big word (what Home says), the activity
+// it recognises under it (held 8 s, never against the board's verdict), and its
+// learned model's three chances, live
 function renderActNow() {
-  const a = fast.activity;
-  if (!a) return;
-  const n = a.now || { state: 'uncalibrated' };
-  const known = !ACT_STATES[n.state];
-  const lite = a.mode === 'lite';
-  $('#act-board-name').textContent = a.name;
-  $('#act-now').dataset.state = known ? 'known' : n.state;
-  $('#act-word').textContent = known ? (n.name || n.state) : ACT_STATES[n.state][0];
-  $('#act-sub').textContent = known
-    ? `${n.conf === 'close' ? 'close match' : 'likely'} · ${n.dist}× the usual difference`
-    : (ACT_WHY[n.why] || ACT_STATES[n.state][1]);
-  $('#act-meta').textContent = lite ? 'basic model' : n.rate ? `${n.rate} ACK/s · ch ${n.ch}` : '';
-  $('#act-source').textContent = lite
-    ? `From ${a.name}'s motion reports, heard over the air (twice a second). That tells empty, still and moving apart; plug ${a.name} into this PC for postures and moments.`
-    : `From ${a.name}'s link to its router (CSI, about 100 times a second). It never changes the board's motion verdict.`;
-  // the two answers: movement (from how the signal moves) and posture (where a still body is)
-  const ax = $('#act-axes'), hasAxes = 'movement' in n && !lite;
-  ax.hidden = !hasAxes;
-  if (hasAxes) {
-    const PN = { away: 'away', standing: 'standing', sitting: 'sitting', lying: 'lying' };
-    ax.replaceChildren('Movement: ', el('b', { textContent: n.movement || '?' }), ' · Posture: ',
-      el('b', { textContent: n.posture ? PN[n.posture] : '?' }),
-      el('span', { className: 'muted small', textContent: n.posture ? '' : !n.posture_here
-        ? '  (no posture clips here yet)' : '  (not sure)' }));
+  if (!slow) return;
+  const key = teachKey(), { s, b, state } = steadyOf(key);
+  const nowS = Date.now() / 1000;
+  $('#act-board-name').textContent = boardName(key);
+  $('#act-now').dataset.state = state;
+  $('#act-word').textContent = SWORD[state] || state;
+  $('#act-sub').textContent = s && s.since ? `since ${clock(s.since, true)} (${fmtSpan(nowS - s.since)})${state === 'moving' && s.grade ? ` · ${s.grade}` : ''}` : '';
+  $('#act-meta').textContent = b && b.acks != null && state !== 'gone' ? `${b.acks} answers/s${b.router_rssi ? ` · ${b.router_rssi} dBm` : ''}` : '';
+  const pr = $('#act-probs');
+  if (b && b.model && b.p) {
+    pr.hidden = false;
+    pr.replaceChildren(el('span', { className: 'muted small', textContent: 'Learned model' }),
+      ...[['empty', 0], ['still', 1], ['moving', 2]].map(([l, i]) => el('div', { className: `act-prob ${l}` },
+        el('span', { className: 'small', textContent: l }),
+        el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill', style: `width:${b.p[i]}%` })),
+        el('span', { className: 'small', textContent: `${b.p[i]}%` }))));
+  } else { pr.hidden = true; }
+  // the activity (the Pi's model for this board)
+  const a = fast && fast.activity;
+  const mine = a && a.board === abo;
+  const n = mine ? a.now || { state: 'uncalibrated' } : { state: 'no-data' };
+  const known = mine && !ACT_STATES[n.state];
+  const line = $('#act-line');
+  const same = known && (n.name || n.state).toLowerCase() === (SWORD[state] || '').toLowerCase();   // "Moving" under "Moving": say it once
+  if (known && same) {
+    line.replaceChildren(el('span', { className: 'muted small', textContent: `Activity agrees${n.since ? ` · since ${clock(n.since, true)}` : ''}` }));
+  } else if (known) {
+    line.replaceChildren('Activity: ', el('b', { textContent: n.name || n.state }),
+      el('span', { className: 'muted small', textContent: (n.since ? ` · since ${clock(n.since, true)}` : '') + (n.next ? ` · maybe ${actName(n.next).toLowerCase()}…` : '') }));
+  } else {
+    line.replaceChildren(el('span', { className: 'muted small', textContent: n.state === 'uncalibrated' ? 'Activity: not taught yet (Postures and moments, below)'
+      : n.state === 'unknown' ? 'Activity: nothing it was taught' : '' }));
   }
+  const lite = mine && a.mode === 'lite';
+  const ax = $('#act-axes'), hasAxes = known && 'movement' in n && !lite && n.posture;
+  ax.hidden = !hasAxes;
+  if (hasAxes) ax.replaceChildren('Posture: ', el('b', { textContent: n.posture }));
   $('#act-fix').hidden = actPicking || !(known || n.state === 'unknown');
   $('#act-yes').hidden = !known;
   $('#act-pick').hidden = !actPicking;
-  $('#act-events-box').hidden = lite;
-  fillList($('#act-events'), (a.events || []).slice().reverse().map((ev) =>
+  const evs = (mine && a.events) || [];
+  $('#act-events-box').hidden = lite || !evs.length;
+  fillList($('#act-events'), evs.slice().reverse().map((ev) =>
     el('li', {}, el('span', { textContent: clock(ev.wall, true) }), ev.name)), 'none yet');
-  // recording card
-  const r = a.recording, card = $('#act-rec-card');
+  renderActRec(mine ? a : null);
+}
+// The Pi model's recording (in the Postures section): it opens itself while one runs
+function renderActRec(a) {
+  const r = a && a.recording, card = $('#act-rec-card');
   card.dataset.phase = r ? r.phase : '';
   $('#act-rec-idle').hidden = !!r;
   $('#act-rec-live').hidden = !r;
   $('#act-cancel').hidden = !r;
   if (r) {
+    $('#act-adv').open = true;
     const info = slow && slow.act && slow.act.labels.find((x) => x.key === r.label);
     $('#act-rec-label').textContent = `${actName(r.label)} · ${a.name}`;
     $('#act-rec-hint').textContent = info ? info.hint : '';
     $('#act-rec-phase').textContent = r.phase === 'countdown' ? 'Get ready…' : 'Recording';
-    $('#act-rec-left').textContent = `${Math.ceil(r.left)} s`;
+    $('#act-rec-left').textContent = ` ${Math.ceil(r.left)} s `;
     const frac = r.phase === 'countdown' ? 0 : 1 - r.left / r.total;
     $('#act-rec-bar').style.width = `${Math.round(100 * Math.min(1, Math.max(0, frac)))}%`;
   }
-  const sv = a.saved;
+  const sv = a && a.saved;
   $('#act-saved').textContent = sv && Date.now() / 1000 - sv.t < 60
     ? (sv.ok ? `Saved a clip of ${actName(sv.label).toLowerCase()} for ${a.name} (${sv.windows} windows).`
       : `Nothing usable was recorded for ${actName(sv.label).toLowerCase()}: was the link weak? Try again.`)
@@ -2164,7 +2246,6 @@ function starterText(st, a) {
 function renderActCal() {
   const a = slow.act;
   if (!a) return;
-  renderActBoards();
   const lite = a.mode === 'lite';
   $('#act-teach-name').textContent = a.board === 'hub' && a.name === 'Hub' ? 'the hub' : a.name;
   const st = a.starter || {};
