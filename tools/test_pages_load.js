@@ -14,7 +14,7 @@ const ctx = { console, setTimeout: () => 0, clearTimeout: () => {}, setInterval:
   addEventListener: () => {}, alert: () => {}, confirm: () => false, prompt: () => null };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['map.js', 'app.js', 'home.js', 'sensors.js']) {
+for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js']) {
   try { vm.runInContext(fs.readFileSync(path.join(__dirname, 'web', f), 'utf8'), ctx, { filename: f }); }
   catch (e) {
     if (e instanceof ReferenceError || e instanceof SyntaxError || /before initialization/.test(e.message)) {
@@ -24,6 +24,7 @@ for (const f of ['map.js', 'app.js', 'home.js', 'sensors.js']) {
 }
 if (typeof ctx.AckMap !== 'object') { console.error('map.js loaded but set no AckMap'); process.exit(1); }
 if (typeof ctx.Overview !== 'object') { console.error('home.js loaded but set no Overview'); process.exit(1); }
+if (typeof ctx.Episodes !== 'object') { console.error('episodes.js loaded but set no Episodes'); process.exit(1); }
 if (typeof ctx.Sensors !== 'object') { console.error('sensors.js loaded but set no Sensors'); process.exit(1); }
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {

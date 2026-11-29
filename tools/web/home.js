@@ -314,8 +314,12 @@
       }
       const svg = $h('#ov-web'), ws = JSON.stringify([w, bs.map((b) => [b.key, b.state, b.near_me])]);
       if (card.open && svg.dataset.sig !== ws) { svg.dataset.sig = ws; renderWeb(w, bs); }
-      renderRules(slow.rules, bs);
       renderRecent(slow.events);
+    },
+    rules() {                                          // the alert rules live in Settings
+      if (!slow) return;
+      if (slow.rules) plugName = slow.rules.light_name || 'the smart plug';
+      renderRules(slow.rules, slow.bstates || []);
     },
   };
 }());

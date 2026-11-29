@@ -162,8 +162,35 @@ class SensorLog:
         return out
 
     def _open(self, k, b, st, c, why, t0):
-        return dict(key=k, name=b.get('name', k), state=st, t0=round(t0, 2), t_last=t0, conf=c, n=1,
-                    sum=c, peak=c, why=list(why), by=sorted(set(b.get('by') or [])) if st == 'moving' else [])
+        cur = dict(key=k, name=b.get('name', k), state=st, t0=round(t0, 2), t_last=t0, conf=c, n=1,
+                   sum=c, peak=c, why=list(why), by=sorted(set(b.get('by') or [])) if st == 'moving' else [])
+        if st == 'moving':
+            cur['wh'] = dict(n=0, near=0, ends={}, links={})
+            self._where(cur, b)
+        return cur
+
+    @staticmethod
+    def _where(cur, b):
+        """Where a movement was, tallied each half second: right by this board
+        (most of its wires react), near a far end (a router or device every
+        board's wire to it reacts) or along one of its links."""
+        w = cur['wh']
+        w['n'] += 1
+        w['near'] += 1 if b.get('near_me') else 0
+        for e in b.get('agree') or []:
+            w['ends'][e] = w['ends'].get(e, 0) + 1
+        for e in b.get('by') or []:
+            w['links'][e] = w['links'].get(e, 0) + 1
+
+    @staticmethod
+    def where_of(cur):
+        """The tally as the page reads it: near (share of the time right by the
+        board), ends and links (the most reacting first, with their share)."""
+        w = cur.get('wh')
+        if not w or not w['n']:
+            return None
+        top = lambda d: [[k, round(v / w['n'], 2)] for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:3]]
+        return dict(near=round(w['near'] / w['n'], 2), ends=top(w['ends']), links=top(w['links']))
 
     @staticmethod
     def _feed(cur, c, why, b):
@@ -174,12 +201,15 @@ class SensorLog:
             cur['peak'], cur['why'] = c, list(why)
         if cur['state'] == 'moving':
             cur['by'] = sorted(set(cur['by']) | set(b.get('by') or []))
+            SensorLog._where(cur, b)
 
     def _close(self, k, t1):
         cur = self.cur.pop(k)
         e = dict(key=k, name=cur['name'], state=cur['state'], t0=cur['t0'], t1=round(t1, 2),
                  conf=round(100 * cur['peak'] if cur['state'] == 'moving' else 100 * cur['sum'] / cur['n']),
                  why=cur['why'], by=cur['by'])
+        if cur['state'] == 'moving' and (wh := self.where_of(cur)):
+            e['where'] = wh
         e['grade'] = grade(e['conf'] / 100)
         self.log.append(e)
         self._write(e)
@@ -202,7 +232,7 @@ class SensorLog:
             c = cur['peak'] if cur['state'] == 'moving' else cur['conf']   # a movement: its best evidence so far
             live.append(dict(key=k, name=cur['name'], state=cur['state'], word=WORD[cur['state']], since=cur['t0'],
                              conf=round(100 * c), grade=grade(c), why=cur['why'], by=cur['by'],
-                             pending=self.pend.get(k, (None,))[0]))
+                             where=self.where_of(cur), pending=self.pend.get(k, (None,))[0]))
         return dict(now=live, log=[dict(e, word=WORD[e['state']]) for e in list(self.log)[-n:]][::-1])
 
     def history(self, hours=24.0, now=None):

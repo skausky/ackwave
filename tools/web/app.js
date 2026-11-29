@@ -1409,7 +1409,7 @@ function renderSlow() {
   else if (page === 'map') window.AckMap.update(slow, fast && fast.header);
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
-  else if (page === 'settings') { renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
+  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
   if (page !== 'links') syncLinkFocus();
 }
 
@@ -1740,7 +1740,8 @@ function drawSpark(box, r) {
 
 // ---------------------------------------------------------------- stats
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-function dayLabel(iso) {
+function dayLabel(iso) {               // 'YYYY-MM-DD', or a wall time in seconds (the house's own clock)
+  if (typeof iso === 'number') iso = localDay(iso);
   const d = new Date(`${iso}T12:00:00`);
   return `${DAY[d.getDay()]} ${d.getDate()}`;
 }
@@ -2312,12 +2313,22 @@ $('#act-own').onsubmit = (e) => {
 };
 
 // ---------------------------------------------------------------- pages
+const DIAG = ['graphs', 'links', 'stats', 'debug', 'classic'];   // one Diagnostics entry, these as its tabs
 function route() {
-  const name = (location.hash.match(/^#\/(\w+)/) || [])[1];
+  let name = (location.hash.match(/^#\/(\w+)/) || [])[1];
+  if (name === 'diag') {                                   // the Diagnostics entry: the tab used last
+    let last = 'graphs';
+    try { last = localStorage.getItem('ackwave.diag') || 'graphs'; } catch (e) { /* private mode */ }
+    location.replace(`#/${DIAG.includes(last) ? last : 'graphs'}`);
+    return;
+  }
   page = ROUTES.includes(name) ? name : 'home';
+  if (DIAG.includes(page)) try { localStorage.setItem('ackwave.diag', page); } catch (e) { /* private mode */ }
   for (const s of document.querySelectorAll('.page')) s.hidden = s.dataset.page !== page;
+  $('#diag-tabs').hidden = !DIAG.includes(page);
+  for (const a of document.querySelectorAll('#diag-tabs a')) a.classList.toggle('on', a.dataset.route === page);
   for (const a of document.querySelectorAll('#nav a')) {
-    const on = a.dataset.route === page;
+    const on = a.dataset.route === page || (a.dataset.route === 'diag' && DIAG.includes(page));
     a.classList.toggle('on', on);
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   }
@@ -2342,7 +2353,7 @@ function setAdvanced(on, save = true) {
   document.body.classList.toggle('simple', !on);
   $('#btn-adv').setAttribute('aria-pressed', String(on));
   if (save) try { localStorage.setItem('ackwave.advanced', on ? '1' : '0'); } catch (e) { /* private mode */ }
-  if (!on && document.querySelector(`#nav a[data-route="${page}"][data-adv]`)) go('home');
+  // Advanced now only shows the advanced settings: every page stays in the menu
 }
 $('#btn-adv').onclick = () => setAdvanced(document.body.classList.contains('simple'));
 let advSaved = null;
@@ -2416,7 +2427,7 @@ document.addEventListener('keydown', (e) => {
   if (k === ' ' && page === 'graphs') { e.preventDefault(); togglePause(); }
   else if (k === '1' || k === '2' || k === '3') setWin([30, 120, 600][+k - 1]);
   else if (k === 'c') $('#btn-cal').click();
-  else if (pages[k] && !(document.body.classList.contains('simple') && document.querySelector(`#nav a[data-route="${pages[k]}"][data-adv]`))) go(pages[k]);   // Advanced pages: only with Advanced on
+  else if (pages[k]) go(pages[k]);
   else if (k === '?') $('#dlg-help').showModal();
 });
 let resizeTimer = null;
