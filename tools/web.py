@@ -275,6 +275,32 @@ def pc_timezone():
 
 
 PC_TZ = pc_timezone()
+_ENV_TZ = os.environ.get('TZ')
+
+
+def tz_ok(name):
+    """A real IANA zone name ('America/Chicago'), known to this system."""
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z]+(/[A-Za-z0-9_+\-]+){1,2}', name):
+        return False
+    try:
+        import zoneinfo
+        zoneinfo.ZoneInfo(name)
+        return True
+    except Exception:                            # unknown zone, no zone data
+        return False
+
+
+def set_process_tz(name):
+    """Every time this process writes (alerts, notifications, the logs' days)
+    in this zone; None: back to the system's."""
+    if name:
+        os.environ['TZ'] = name
+    elif _ENV_TZ is None:
+        os.environ.pop('TZ', None)
+    else:
+        os.environ['TZ'] = _ENV_TZ
+    if hasattr(time, 'tzset'):
+        time.tzset()
 
 
 def r2(x):
@@ -377,7 +403,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.version = 0                         # bumps on every line fed
         self.settings_path = settings
-        self.cfg = dict(SETTINGS, sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, hub=None, paired=[],
+        self.cfg = dict(SETTINGS, tz='', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, hub=None, paired=[],
                         house_rule='confirm', house_off=[], rules=None, board_cfg={})   # house_off: boards that don't count   # sound, sens: kept on the board; None = its own
         # Device links that drive the alerts (light, buzzer, LED) besides the board:
         # src -> True once that link's slow window confirmed its current motion
@@ -452,6 +478,9 @@ class Dashboard:
         state.devices.allow_boards = self.cfg['peer_links']   # the hub's own board links follow it too
         self.cfg['hub_devices'] = bool(self.cfg.get('hub_devices', False))
         state.devices.allow_devices = self.cfg['hub_devices']
+        self.cfg['tz'] = got.get('tz') if tz_ok(got.get('tz')) else ''   # your time zone ('' = the system's)
+        if self.cfg['tz']:
+            set_process_tz(self.cfg['tz'])
         state.devices.known_boards = set(self.cfg['paired'])  # boards even when their hello isn't heard
         # Smart plug on motion: web hooks called when motion starts / the room goes still
         if demo:                         # a light that only pretends: the demo shows the automation
@@ -2792,6 +2821,14 @@ class Dashboard:
                 self.cfg['house_rule'] = c['rule']
                 self._save_settings()
                 msg = f"Motion when {HOUSE_TEXT[c['rule']]}"
+            elif what == 'timezone':                     # the house's time zone, every page and message ('' = automatic)
+                name = c.get('name') or ''
+                if name and not tz_ok(name):
+                    return False, 'unknown time zone'
+                self.cfg['tz'] = name
+                set_process_tz(name or None)
+                self._save_settings()
+                msg = f"Time zone: {name.replace('_', ' ')}" if name else f"Time zone: automatic ({(PC_TZ or 'this system').replace('_', ' ')})"
             elif what == 'settings':
                 changed = {k: bool(v) for k, v in c.items() if k in SETTINGS}
                 if not changed:
@@ -3280,7 +3317,7 @@ class Dashboard:
             s = self.s
             out = dict(devices=self._devices(), network=self._network(), details=self._details(),
                        routers=self._routers(), boards=self._boards(), hub_board=self._hub_tile(),
-                       house=self._house_slow(), tz=PC_TZ,
+                       house=self._house_slow(), tz=self.cfg.get('tz') or PC_TZ, tz_auto=PC_TZ, tz_set=self.cfg.get('tz') or '',
                        wires=self.wv or self._wires_view(),
                        bstates=list(self.bstates.values()),
                        sensors=self.sensorlog.view(time.time()),
