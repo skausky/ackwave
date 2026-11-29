@@ -55,7 +55,7 @@ def main():
         for who, shift in ((HUB, 0.0), (SAT, 0.6)):
             key = 'hub' if who == HUB else 'sat:' + SAT
             d.feed(f"FEAT,{who},{','.join(f'{x:.3f}' for x in feat('empty', r, shift))}\n")
-            ok, msg = d.command(dict(cmd='teach', which=key, label=lab, secs=30))
+            ok, msg = d.command(dict(cmd='teach', which=key, label=lab, secs=30, delay=0))
             assert ok, msg
             for _ in range(25):
                 d.feed(f"FEAT,{who},{','.join(f'{x:.3f}' for x in feat(lab, r, shift))}\n")
@@ -71,9 +71,25 @@ def main():
     for i in range(n_hub - 1):                      # the hub answers each step; the next goes
         d.feed('MLW,got,8\n' if i < n_hub - 2 else 'MLW,got,45\n')
     assert sent[-1].startswith('MLW,commit,') and 'hub' not in d.mlw_q, sent[-3:]
+    assert d.model_state['hub']['state'] == 'sending', "sent, not yet taken"
+    d.feed('MLW,loaded,45\n')
+    assert d.model_state['hub']['state'] == 'on', d.model_state
     for i in range(n_hub - 1):                      # the board confirms each order through the hub
         d.feed(f'SATCMD,{SAT},done,{i + 1}\n')
     assert any(c.startswith(f'SATCMD,{SAT},MLW,commit,') for c in sent) and not d.mlw_q, d.mlw_q
+    assert d.model_state['sat:' + SAT]['state'] == 'sending', "the commit is not answered yet"
+    d.feed(f'SATCMD,{SAT},done,{n_hub}\n')
+    v = d._teach_view()
+    assert {b['key']: b['model']['state'] for b in v['boards']} == {'hub': 'on', 'sat:' + SAT: 'on'}, v['boards']
+    assert set(v['model']['by_board']) == {'hub', 'sat:' + SAT} and v['goal'] == 60, v['model']
+    # a countdown: nothing is kept until it starts
+    ok, msg = d.command(dict(cmd='teach', which='hub', label='empty', secs=10))
+    assert ok and 'starts in 15 s' in msg, msg
+    assert d._teach_view()['rec']['phase'] == 'countdown'
+    before = d._teach_view()['counts']['hub']['empty']
+    d.feed(f"FEAT,{HUB},{','.join(f'{x:.3f}' for x in feat('empty', r, 0.0))}\n")
+    assert d._teach_view()['counts']['hub']['empty'] == before, "the countdown records nothing"
+    d.command(dict(cmd='teach', which='hub', label='stop'))
     sent.clear()
     ok, msg = d.command(dict(cmd='teach_send'))       # the saved model again, without recording
     assert ok and sent[0] == 'MLW,begin,0,3' and 'sat:' + SAT in d.mlw_q, (msg, sent)

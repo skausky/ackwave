@@ -206,16 +206,12 @@
 
   function homeLog(sl) {
     load(12);
-    const box0 = $s('#sn-home-list');
+    const svg = $s('#sn-home-strips');
     const sig = JSON.stringify([hist.at, (sl.sensors || {}).log && sl.sensors.log.length && sl.sensors.log[0].t0,
       ((sl.sensors || {}).now || []).map((x) => x.state + x.since), Math.floor(Date.now() / 15000)]);
-    if (!box0 || box0.dataset.sig === sig) return;
-    box0.dataset.sig = sig;
-    strips('#sn-home-strips', sl, 12);
-    const box = $s('#sn-home-list');
-    if (!box) return;
-    const list = periods(sl, 12).filter((e) => e.state !== 'quiet').slice(0, 8);
-    box.replaceChildren(...(list.length ? list.map(row) : [el('p', { className: 'muted', textContent: 'No periods yet: the log fills as the boards report.' })]));
+    if (!svg || svg.dataset.sig === sig) return;
+    svg.dataset.sig = sig;
+    strips('#sn-home-strips', sl, 12);              // the strips only: the list of periods is on the Log page
   }
 
   const LOG = { hours: 24, key: '', state: 'notquiet' };

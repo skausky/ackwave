@@ -64,14 +64,16 @@
     box.replaceChildren(...list.map((r) => {
       const st = (R.state || {})[r.id] || {};
       const by = (st.boards || []).map((k) => names[k] || k);
-      const main = st.on ? 'Movement now' : 'Quiet';
+      // a place that moved under 30 s ago says so, in amber, instead of flicking to Quiet between steps
+      const recent = !st.on && st.last_end && nowS - st.last_end < 30;
+      const main = st.on ? 'Movement now' : recent ? 'Just moved' : 'Quiet';
       const sub = st.on ? `for ${fmtSpan(nowS - (st.since || nowS))}${by.length ? ` · seen by ${by.join(', ')}` : ''}`
         : st.last_end ? `last movement ${clock(st.last_start || st.last_end, true)} · ${ago(st.last_end)}`
         : 'no movement since the dashboard started';
       const n = st.n_today || 0;
       const today = n ? `today: ${n} time${n > 1 ? 's' : ''}, ${fmtSpan(st.secs_today || 0)} in all` : 'nothing today';
       const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer'].filter(Boolean);
-      return el('div', { className: `card ov-place ${st.on ? 'on' : 'quiet'}`, title: ruleText(r, names) },
+      return el('div', { className: `card ov-place ${st.on ? 'on' : recent ? 'recent' : 'quiet'}`, title: ruleText(r, names) },
         el('div', { className: 'ov-place-name', textContent: r.name }),
         el('div', { className: 'ov-place-main' }, el('span', { className: 'ov-head-dot' }), el('span', { textContent: main })),
         el('div', { className: 'ov-place-sub', textContent: sub }),
@@ -300,8 +302,18 @@
         bx.replaceChildren(...(window.Sensors ? window.Sensors.cards(slow, { compact: true }) : bs.map(boardCard)));
       }
       if (window.Sensors) window.Sensors.homeLog(slow);
+      const card = $h('#ov-web-card');                   // folded by default: drawn only while open
+      if (!card.dataset.bound) {
+        card.dataset.bound = '1';
+        try { card.open = localStorage.getItem('ackwave.webOpen') === '1'; } catch (e) { /* private mode */ }
+        card.addEventListener('toggle', () => {
+          try { localStorage.setItem('ackwave.webOpen', card.open ? '1' : '0'); } catch (e) { /* private mode */ }
+          $h('#ov-web').dataset.sig = '';
+          if (card.open) window.Overview.render();
+        });
+      }
       const svg = $h('#ov-web'), ws = JSON.stringify([w, bs.map((b) => [b.key, b.state, b.near_me])]);
-      if (svg.dataset.sig !== ws) { svg.dataset.sig = ws; renderWeb(w, bs); }
+      if (card.open && svg.dataset.sig !== ws) { svg.dataset.sig = ws; renderWeb(w, bs); }
       renderRules(slow.rules, bs);
       renderRecent(slow.events);
     },

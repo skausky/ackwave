@@ -45,7 +45,7 @@ def main():
         feed(b('moving' if not 4 <= i <= 7 else 'quiet', own=True, level=1.6), t)
     assert log.cur['sat:x']['state'] == 'moving'
     closed = []
-    for i in range(10):                                   # then quiet: it ends after END_S
+    for i in range(50):                                   # then quiet: it ends after END_S
         t += 0.5
         closed += [e for k, e in feed(b('quiet'), t) if k == 'close']
     assert len(closed) == 1 and closed[0]['state'] == 'moving', closed
@@ -58,7 +58,42 @@ def main():
         t += 1
         feed(b('quiet', model=True, p=[0, 90, 10]) if i < 3 else b('quiet'), t)
     assert log.cur['sat:x']['state'] == 'quiet', "3 s of 'still' is not a period"
-    for i in range(25):
+    for i in range(50):
+        t += 1
+        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+    assert log.cur['sat:x']['state'] == 'still'
+    # a lone 'possible' blip on one link (1.5 s) opens no period; when it lasts START_S it does
+    for i in range(3):
+        t += 0.5
+        feed(b('moving', by=['Router 1']), t)
+    assert log.cur['sat:x']['state'] == 'still', "one link's blip is not movement"
+    for i in range(30):
+        t += 1
+        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+    for i in range(8):
+        t += 0.5
+        feed(b('moving', by=['Router 1']), t)
+    assert log.cur['sat:x']['state'] == 'moving', "lasting, it is"
+    for i in range(30):
+        t += 1
+        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+    for i in range(50):
+        t += 1
+        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+    assert log.cur['sat:x']['state'] == 'still'
+    # a weak link: a 30 s dip is not a state; a minute is
+    for i in range(30):
+        t += 1
+        feed(b('quiet', weak=True), t)
+    assert log.cur['sat:x']['state'] == 'still', "a short weak dip changes nothing"
+    for i in range(10):
+        t += 1
+        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+    for i in range(65):
+        t += 1
+        feed(b('quiet', weak=True), t)
+    assert log.cur['sat:x']['state'] == 'weak'
+    for i in range(50):
         t += 1
         feed(b('quiet', model=True, p=[0, 90, 10]), t)
     assert log.cur['sat:x']['state'] == 'still'
@@ -69,7 +104,8 @@ def main():
     files = [f for f in os.listdir(tmp) if f.startswith('sensors-')]
     assert files, files
     h = SensorLog(tmp).history(48, now=t + 2)
-    assert [x['state'] for x in h][:3] == ['still', 'quiet', 'moving'], [x['state'] for x in h]
+    assert [x['state'] for x in h][:3] == ['still', 'weak', 'still'], [x['state'] for x in h]
+    assert [x['state'] for x in h][-4:] == ['still', 'quiet', 'moving', 'quiet'], [x['state'] for x in h]
     v = log.view(t + 2)
     assert v['now'][0]['state'] == 'gone' and v['log'][0]['state'] == 'still'
     print('SENSORS TESTS PASSED')

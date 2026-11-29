@@ -677,13 +677,15 @@ class Activities:
         the board's own verdict; the activity never contradicts it."""
         r = self.feed_window(self.feat.feed(ks, kl, t))
         if r is not None and motion is not None:
-            r = self.result = self._agree(r, motion)
+            r = self.result = self.agree(r, motion)
         return r
 
-    def _agree(self, r, motion):
-        """The basic model sees only two scores: where it says "empty" while
-        the board itself says motion (or "moving" while the board says still),
-        the board is right, and the activity follows it."""
+    def agree(self, r, motion):
+        """The board's motion verdict wins: where the model says "empty" or
+        "sitting" while the board says motion (or "walking" while the board
+        says nothing moves), the board is right, and the activity follows it.
+        Used for every model (the dashboard passes the board's steadied state),
+        so the Activity page never says walking under "All quiet"."""
         st = r.get('state')
         if st in ('uncalibrated', 'no-data'):
             return r

@@ -73,11 +73,11 @@ def activity_periods():
     d = Dashboard(State(60), sessions_dir=tmp, settings=os.path.join(tmp, 'dashboard.json'))
     w = time.time() - 600
     seq = (['walking'] * 20 + ['unknown'] * 3 + ['walking'] * 20 + ['sitting'] * 30
-           + ['unknown'] * 12 + ['still'] * 10)                     # one verdict every 0.5 s
+           + ['unknown'] * 20 + ['still'] * 20)                     # one verdict every 0.5 s (held 8 s)
     for i, st in enumerate(seq):
         d._act_period(st, w + i * 0.5)
     log = [(st, round(b - a, 1)) for a, b, st in d.act_log]
-    assert log == [('walking', 21.5), ('sitting', 15.0), ('unknown', 6.0)], log
+    assert log == [('walking', 21.5), ('sitting', 15.0), ('unknown', 10.0)], log
     assert d.act_cur[1] == 'still'
     got = [(p[2], p[3]) for p in d.timeline.read(w - 1, w + 100)]
     assert got == [('activity', 'walking'), ('activity', 'sitting')], got   # no 'unknown' on disk
