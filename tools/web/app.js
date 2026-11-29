@@ -1050,6 +1050,23 @@ function timeTicks(t0, t1, px) {
 // Times are shown in the PC's time zone (the server says which), whatever
 // device views the page; the browser's own zone until it is known.
 let tzFmt = null, tzName = null, tzMemo = [NaN, null];
+// The Map's self-check (tools/selfcheck.py): how close the dot is when someone is right by a board
+function renderSelfCheck() {
+  const c = slow && slow.selfcheck, e = $('#map-check');
+  if (!c || !e) return;
+  const ft = (m) => (m == null ? '–' : `${Math.round(m / 0.3048)} ft`);
+  const unitFt = !slow.map_unit || slow.map_unit === 'ft';
+  const d = (m) => (unitFt ? ft(m) : `${m.toFixed(1)} m`);
+  if (!c.moments && !c.moving_s) { e.textContent = 'Self-check: waiting for movement (it measures the dot by itself, no walking needed).'; return; }
+  const parts = [];
+  if (c.moments) parts.push(c.with_dot ? `when someone is right by a board, the dot is ${d(c.err)} from it (median; 80% within ${d(c.err80)})`
+    : 'when someone is right by a board, no dot was shown');
+  if (c.shown != null) parts.push(`the dot shows for ${Math.round(100 * c.shown)}% of the time something moves`);
+  const per = (c.boards || []).filter((b) => b.err != null).map((b) => `${b.name} ${d(b.err)}`).join(' · ');
+  e.replaceChildren(el('b', { textContent: 'Self-check: ' }), parts.join('; '),
+    el('span', { className: 'muted', textContent: ` · ${c.moments} moments since ${clock(c.since, false)}${per ? ` · ${per}` : ''}` }));
+}
+
 // Settings: the house's time zone (the add-on writes alerts and logs in it too)
 const TZ_COMMON = [['America/New_York', 'Eastern (New York)'], ['America/Chicago', 'Central (Chicago)'],
   ['America/Denver', 'Mountain (Denver)'], ['America/Phoenix', 'Arizona (Phoenix, no daylight saving)'],
@@ -1482,7 +1499,7 @@ function renderSlow() {
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') drawTimeline();
   else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
-  else if (page === 'map') window.AckMap.update(slow, fast && fast.header);
+  else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); }
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
   else if (page === 'settings') { if (window.Overview) window.Overview.rules(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }

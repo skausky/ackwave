@@ -55,6 +55,7 @@ import autofit
 import linkpick
 import wires
 import triggers
+import selfcheck
 import sensors
 from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTERNS, LONG_C, MOTION_C,
                  SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, WINDOWS, State, reader, thin)
@@ -354,7 +355,8 @@ class Dashboard:
         self.wv = None                           # the wires as last judged (tick)
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
-        self.sensorlog = sensors.SensorLog(sessions_dir)   # each board's periods: moving / still / empty ..., how sure
+        self.sensorlog = sensors.SensorLog(sessions_dir)
+        self.selfcheck = selfcheck.SelfCheck()    # how good the Map's dot is, from the house itself   # each board's periods: moving / still / empty ..., how sure
         self.board_since = {}                    # board key -> (state, since)
         self.trig = triggers.Triggers()          # the alert rules (Home: Alerts)
         self.alerts_path = os.path.join(sessions_dir, 'alerts-today.json') if sessions_dir else None
@@ -1603,11 +1605,12 @@ class Dashboard:
         links, m = self._track_links()
         now = time.time()
         area = next((z for z in m.get('zones', []) if z.get('watch')), None)
-        if area is None:                         # nothing to watch yet: the house is drawn first
-            self.tracker.people, self.tracker.near = [], None
+        # no watched area: the whole map (plug and play: a dot as soon as the boards are placed)
+        if not self.tracker.step(links, now, area, tripwire=self._tripwire(m, area, now) if area else False):
             return
-        if not self.tracker.step(links, now, area, tripwire=self._tripwire(m, area, now)):
-            return
+        pos = {n['key']: (n['x'], n['y']) for n in m.get('nodes', []) if n['key'].startswith('sat:')}
+        pos['hub'] = (0.0, 0.0)
+        self.selfcheck.step(links, [(p.est['x'], p.est['y']) for p in self.tracker.people if p.est], pos, now)
         lv = {l['key']: l['level'] for l in links if l['level'] is not None}
         self._track_log(now, lv)
         if len(lv) >= 3 and max(lv.values()) >= 0.8 and (not self.snaps or now - self.snaps[-1]['t'] >= 3):
@@ -3347,6 +3350,7 @@ class Dashboard:
                                   notify_ready=bool(self.notify.cfg.get('enabled') and self.notify.cfg.get('token')),
                                   light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
+                       selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],
                        board_settings=self._board_settings(), primary=self.primary or self.s.me,
