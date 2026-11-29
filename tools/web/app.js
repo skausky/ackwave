@@ -1486,13 +1486,12 @@ function renderHouse() {
   for (const b of seg.children) b.classList.toggle('on', b.dataset.r === h.rule);
   $('#house-state').textContent = `${h.boards} boards`;
   const devOff = !!(slow.devices && slow.devices.mode === 'off'), pl = $('#set-peer-links');
-  pl.checked = !!(slow.settings && slow.settings.peer_links !== false) && !devOff;
+  if (document.activeElement !== pl) pl.checked = !!(slow.settings && slow.settings.peer_links !== false);
   const hd = $('#set-hub-devices');
   if (document.activeElement !== hd) hd.checked = !!(slow.settings && slow.settings.hub_devices);
   hd.disabled = devOff;
-  pl.disabled = devOff;
-  $('#peer-links-note').textContent = devOff ? 'Devices (Links page) is Off: no board pokes anything, each other included.'
-    : pl.checked ? '' : 'Off: the boards are told to stop poking each other, and are checked again whenever they report (after a restart too).';
+  $('#peer-links-note').textContent = pl.checked ? (devOff ? 'Devices is Off: no phones or speakers are poked, but the boards still link to each other (the lines that tell where).' : '')
+    : 'Off: the boards are told to stop poking each other, and are checked again whenever they report (after a restart too). Without them, "where" has only each board\'s router line.';
   // which boards count (their motion still shows on their tiles and the timeline)
   const box = $('#house-cmds');
   // rebuilt only when something in it changed: a tap on a button being replaced is lost (phones)
@@ -2352,10 +2351,12 @@ function go(name) { location.hash = `#/${name}`; }
 function setAdvanced(on, save = true) {
   document.body.classList.toggle('simple', !on);
   $('#btn-adv').setAttribute('aria-pressed', String(on));
+  $('#btn-adv2').textContent = on ? 'Hide advanced settings' : 'Show advanced settings';
   if (save) try { localStorage.setItem('ackwave.advanced', on ? '1' : '0'); } catch (e) { /* private mode */ }
   // Advanced now only shows the advanced settings: every page stays in the menu
 }
 $('#btn-adv').onclick = () => setAdvanced(document.body.classList.contains('simple'));
+$('#btn-adv2').onclick = () => setAdvanced(document.body.classList.contains('simple'));   // the same, on Settings (phones have no room in the tab bar)
 let advSaved = null;
 try { advSaved = localStorage.getItem('ackwave.advanced'); } catch (e) { /* private mode */ }
 setAdvanced(advSaved === '1', false);

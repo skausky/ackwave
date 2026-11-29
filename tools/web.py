@@ -1911,11 +1911,12 @@ class Dashboard:
     def _sat_policy(self):
         """What the other boards may poke, from the settings (the hub's own pokes
         follow the same Devices mode through devices.py):
-          devices  Devices mode not Off (Off: no board pokes anything at all)
-          boards   links between the boards (Settings, and not Off)
+          devices  Devices mode not Off (Off: no phone, speaker or other device is poked)
+          boards   links between the boards (Settings 'Links between boards', whatever the
+                   Devices mode: they are the lines that tell where, and cost the house nothing)
           manual   the devices you ticked, when the mode is Manual (else None)"""
         mode = self.s.devices.mode
-        return dict(devices=mode != 'off', boards=mode != 'off' and bool(self.cfg.get('peer_links', True)),
+        return dict(devices=mode != 'off', boards=bool(self.cfg.get('peer_links', True)),
                     manual=set(self.s.devices.manual) if mode == 'manual' else None)
 
     def _sat_unwanted(self, sat, pol, boards, n_dev, links, now):
@@ -1925,12 +1926,14 @@ class Dashboard:
         the links whose scores it reports now. So a poke the board restored from
         its own memory after a restart, or one asked for before the setting
         changed, is found and undone too."""
-        if not pol['devices']:
-            return ('UNPOKE,all', 'Devices: Off') if n_dev > 0 or links else None
+        if not pol['devices'] and not pol['boards']:
+            return ('UNPOKE,all', 'Devices: Off, links between boards off') if n_dev > 0 or links else None
         for o in sorted(links):
             is_board = o in boards or o in self.sats
             if is_board and not pol['boards']:
                 return f'UNPOKE,{o}', 'links between boards off'
+            if not is_board and not pol['devices']:
+                return f'UNPOKE,{o}', 'Devices: Off'
             if not is_board and pol['manual'] is not None and o not in pol['manual']:
                 return f'UNPOKE,{o}', 'Devices: Manual, not one of your picks'
         if not pol['boards'] and n_dev > len(links):              # a slot poking something it reports nothing for:
@@ -1938,12 +1941,13 @@ class Dashboard:
             for o in known:                                       # never answered: unpoked by its address (harmless if not)
                 if now - self._sat_policy_at.get((sat, f'UNPOKE,{o}'), -1e9) >= 3600:   # once, then hourly (cleared on restart)
                     return f'UNPOKE,{o}', 'links between boards off (a slot it reports nothing for)'
-        if pol['manual'] is not None and n_dev > len(links):      # a slot poking something we can't see
+        if (pol['manual'] is not None or not pol['devices']) and n_dev > len(links):   # a slot poking something we can't see
             t0 = self._ghost_since.setdefault(sat, now)
             pend = any(now - at < PEER_RETRY_S for (s, _o), (_n, at) in self.peer_tries.items() if s == sat)
             if not pend and now - t0 >= 120:
                 self._ghost_since.pop(sat, None)
-                return 'UNPOKE,all', 'Devices: Manual, a slot pokes something that never answers'   # picks asked for again
+                return 'UNPOKE,all', ('Devices: Manual' if pol['devices'] else 'Devices: Off') + \
+                    ', a slot pokes something that never answers'   # picks and board links asked for again
         else:
             self._ghost_since.pop(sat, None)
         return None
@@ -1964,10 +1968,11 @@ class Dashboard:
             if not ob.send or not ob.s.devices.board_seen:
                 continue
             poking = set(ob.s.devices.poking)
-            if not pol['devices']:
+            if not pol['devices'] and not pol['boards']:
                 bad = ['all'] if poking else []
             else:
                 bad = [o for o in sorted(poking) if ((o in boards) and not pol['boards']) or
+                       (o not in boards and not pol['devices']) or
                        (o not in boards and pol['manual'] is not None and o not in pol['manual'])]
             if not bad or now - self._usb_policy_at.get(m, 0.0) < 30:
                 continue
@@ -1982,8 +1987,8 @@ class Dashboard:
 
     def _peer_step(self):
         """What the satellites poke. First the settings are enforced on what each
-        board reports (Devices Off: nothing; Links between boards off: no board
-        links; Manual: only your picks). Then, where allowed, each satellite pokes
+        board reports (Devices Off: no devices; Links between boards off: no board
+        links; both: nothing at all; Manual: only your picks). Then, where allowed, each satellite pokes
         up to PEER_POKE_MAX boards it hears well (other satellites first, then the
         hub), asked through the hub one command at a time. A board link has both
         ends exactly where you placed them: the map's most trustworthy kind. Needs
@@ -2026,8 +2031,8 @@ class Dashboard:
                 for o in (reporting if line == 'UNPOKE,all' else {line.split(',', 1)[1]}):
                     lk.pop(o, None)                      # its scores stop: no longer one of its links
                 self._sat_order(sat, line, why, now)
-        if not pol['devices']:
-            return                                       # Off: nothing is ever asked for
+        if not pol['devices'] and not pol['boards']:
+            return                                       # both off: nothing is ever asked for
         m = self._layout()
         wz = next((z for z in m.get('zones', []) if z.get('watch')), None)
         targets = None
@@ -2040,7 +2045,7 @@ class Dashboard:
             if self._sat_busy(sat):
                 continue                                 # one command at a time
             heard = self.surveys.get(sat, {})
-            if targets is not None:                      # a watched area: every slot used, the devices worth it learned (linkpick)
+            if targets is not None and pol['devices']:   # a watched area: every slot used, the devices worth it learned (linkpick)
                 devs = {m: e['rssi'] for m, e in heard.items() if e['kind'] == 'device' and now - e['at'] < 60
                         and m not in boards and m not in self.sats}
                 lk = self.sat_links.get(sat, {})
