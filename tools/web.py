@@ -99,6 +99,7 @@ EXT_EVERY_S = 1.0                           # EXT,1 repeated this often (the boa
 ACT_LABEL_RE = re.compile(r'[a-z0-9_]{1,24}')  # an activity's key (own names allowed)
 ROUTER_NAME_MAX, ROUTER_NAMES_MAX = 24, 32    # nicknames you give routers (by BSSID)
 BOARD_NAMES_MAX = 16                           # ...and other ackwave boards (by MAC), same length
+OVERLOAD_DROPS_S = 100                         # hub frames thrown away per second: overloaded
 SAT_GONE_S = 10                                # another board not heard this long: gone
 SAT_MAX = 16
 PEER_POKE_MAX, PEER_MIN_RSSI = 3, -82          # each board pokes up to 3 other boards it hears this well
@@ -279,6 +280,7 @@ class Dashboard:
         self.hub_pol = None              # the hub's own poke policy as it says (POLICY lines; newer firmware)
         self._cfg_fix_at = {}            # (board, kind) -> when a setting the board doesn't show was sent again
         self.follow = None               # a network switch waiting for the other boards to confirm
+        self._overload_said = False      # "Hub overloaded" said, until it recovers
         self.peer_tries = {}             # (board, other board) -> (pokes asked, when): links between the boards
         self.policy_log = deque(maxlen=40)  # (when, board, command, why): settings enforced on the boards (Debug)
         self.sat_policy_state = {}       # board -> why it is being brought in line with the settings now (None: it is)
@@ -967,6 +969,18 @@ class Dashboard:
         if flags & 2:                                    # a router: on the map by its address
             return 'r:' + mac, self._router_label(mac)
         return mac, self.s.devices.name(mac) or mac[-8:]
+
+    def _overload_check(self):
+        """The hub throwing frames away (its queue full, its USB full) starves every
+        link: say so once, and again only after it recovered."""
+        o = getattr(self.s, 'overload', None)
+        bad = bool(o) and (o['qfull_s'] + o['lost_s']) >= OVERLOAD_DROPS_S
+        if bad and not self._overload_said:
+            self._event('health', f"Hub overloaded: dropping {o['qfull_s']} frames/s in its queue and "
+                        f"{o['lost_s']} lines/s on USB, so links answer less (a busy router next to it? "
+                        "newer hub firmware thins a router's own traffic)", 'hub', important=True)
+        if o:
+            self._overload_said = bad or (self._overload_said and (o['qfull_s'] + o['lost_s']) > OVERLOAD_DROPS_S / 4)
 
     def _sats_gone(self):
         """A board that went quiet: its open motion period ends when it was last heard."""
@@ -2125,6 +2139,7 @@ class Dashboard:
         comes, and the board keeps hearing that a device link sees motion."""
         with self.lock:
             self._sats_gone()
+            self._overload_check()
             self.s.devices.known_boards = set(self.sats) | set(self.cfg['paired'])   # the hub never pokes them as 'devices'
             for m in list(self.sat_q) + list(self.sat_cmds):
                 self._sat_pump(m, time.time())
@@ -3430,11 +3445,16 @@ class Dashboard:
             badge = dict(word='CALIBRATING', color=CAL_C, sub='measuring the quiet level: keep still')
         else:
             head, sub = self._meaning()          # the verdict stays the board's
-            badge = dict(word='MOTION' if det.motion else 'STILL', head=head,
-                         color=MOTION_C if det.motion else STILL_C, sub=sub, hub=bool(det.motion))
+            # the word follows the headline: a detector over its threshold on a weak link opens
+            # no motion period (not counted), so it must not read MOTION over "All quiet"
+            moving = bool(det.motion and s.hist_motion and s.hist_motion[-1][1] is None)
+            if det.motion and not moving:
+                sub += ' · the router link is weak: what it sees is not counted'
+            badge = dict(word='MOTION' if moving else 'STILL', head=head,
+                         color=MOTION_C if moving else STILL_C, sub=sub, hub=moving)
             hm, hby = self.house_now
             others = [self.board_label(b) for b in hby if b != 'board']
-            if hm and others and not det.motion:  # another board sees what the hub doesn't
+            if hm and others and not moving:     # another board sees what the hub doesn't
                 badge = dict(word='MOTION', head=f"Motion at {', '.join(others)}", color=MOTION_C,
                              sub="seen by another board; the hub's own links are still", hub=False)
         hw, hc, hd = s.link_health()
@@ -3760,6 +3780,34 @@ def clean_map(m):
     return out
 
 
+def sample_profile(secs, every=0.005):
+    """Sample every thread's stack for secs: the functions most often running
+    (self) and most often on the stack (total), as % of samples."""
+    import collections
+    me = threading.get_ident()
+    own, tot, n = collections.Counter(), collections.Counter(), 0
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        for tid, fr in sys._current_frames().items():
+            if tid == me:
+                continue
+            seen, top = set(), True
+            while fr is not None:
+                co = fr.f_code
+                k = f"{os.path.basename(co.co_filename)}:{co.co_name}"
+                if top:
+                    own[k] += 1
+                    top = False
+                if k not in seen:
+                    tot[k] += 1
+                    seen.add(k)
+                fr = fr.f_back
+        n += 1
+        time.sleep(every)
+    pct = lambda c: [[k, round(100 * v / max(n, 1), 1)] for k, v in c.most_common(40)]
+    return dict(samples=n, self=pct(own), total=pct(tot))
+
+
 def make_handler(dash, allowed_hosts):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -3821,6 +3869,12 @@ def make_handler(dash, allowed_hosts):
                     if not got:
                         return self._reply(404, {'error': 'no picture'})
                     return self._reply(200, got[0], got[1])
+                if u.path == '/api/profile':            # where the CPU goes: sampled stacks, all threads
+                    try:
+                        secs = min(60.0, max(1.0, float(parse_qs(u.query).get('s', ['10'])[0])))
+                    except ValueError:
+                        secs = 10.0
+                    return self._reply(200, sample_profile(secs))
                 if u.path == '/api/timeline':
                     try:
                         hours = float(parse_qs(u.query).get('hours', ['24'])[0])

@@ -75,6 +75,18 @@ def main():
     assert sent[-1] == 'LEDSET,motion,200,pulse,00ff80', "nothing sent for a bad setting"
     assert dash.command({'cmd': 'led', 'mode': 'default'})[0] and sent[-1] == 'LEDSET,default'
     assert dash.slow(30)['led'] is None
+    # The hub throwing frames away is said once (a busy router next to it starves every link)
+    with dash.lock:
+        s.overload = dict(qfull_s=1200, lost_s=600, t=0)
+        dash._overload_check(); dash._overload_check()
+        s.overload = dict(qfull_s=0, lost_s=0, t=0)
+        dash._overload_check()
+    said = [e for e in dash.events if 'Hub overloaded' in e['text']]
+    assert len(said) == 1 and '1200 frames/s' in said[0]['text'] and not dash._overload_said, said
+    s2 = State(60)                                  # the drops come from two STATS 5 s apart
+    s2.feed('STATS,1000000,1,0,1,1,0,10,0,5,0\n')
+    s2.feed('STATS,6000000,1,0,1,1,0,6010,0,1005,40\n')
+    assert s2.overload and s2.overload['qfull_s'] == 1200 and s2.overload['lost_s'] == 200, s2.overload
     dash.feed('LEDSET,off,25,blink,0000ff\n')
     assert dash.slow(30)['led'] == dict(mode='off', bright=25, pattern='blink', color='#0000ff')
     dash.feed('LEDSET,error,not-saved\n')              # not a report: kept as it was

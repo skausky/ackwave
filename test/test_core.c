@@ -251,6 +251,14 @@ int main(void) {
     CHECK(classify_csi(&ct, &pk, AP2, BC, ME, 1, 384, 100, WIN, &node) == CSI_KIND_AP && node == 1);
     CHECK(classify_csi(&ct, &pk, Z, ta1, ME, 0, 128, 100, WIN, &node) == CSI_DROP);  // no poke out
 
+    {   // a busy router's own frames are thinned to one per gap; the first always kept
+        uint32_t last = 0; int kept = 0;
+        for (uint32_t t = 0; t < 1000000u; t += 588) kept += ap_csi_keep(&last, t, AP_CSI_GAP_US);  // ~1700/s
+        CHECK(kept >= 24 && kept <= 26);
+        last = 0xFFFFF000u;                                   // across the 32-bit wrap
+        CHECK(!ap_csi_keep(&last, 0xFFFFF000u + 1000u, AP_CSI_GAP_US));
+        CHECK(ap_csi_keep(&last, 0xFFFFF000u + AP_CSI_GAP_US, AP_CSI_GAP_US));
+    }
     pk.node = 1; pk.sent_us = 1000;
     node = -9;
     CHECK(classify_csi(&ct, &pk, Z, ta1, ME, 1, 384, 1200, WIN, &node) == CSI_DROP); // HT, not an ACK

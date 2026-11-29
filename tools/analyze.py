@@ -162,13 +162,14 @@ def parse_line(line):
                                    why=p[-1])
         if line.startswith('STATS,'):                    # firmware counters
             p = line.split(',')
-            if len(p) not in (8, 9, 10):                 # 9th, 10th field: newer firmware
+            if len(p) not in (8, 9, 10, 11):             # 9th-11th field: newer firmware
                 return None
             ts, poke, tx_err, ack, ap, drop, qfull = map(int, p[1:8])
             return 'stats', dict(ts=ts, poke=poke, tx_err=tx_err, ack=ack, ap=ap,
                                  drop=drop, qfull=qfull,
                                  reply=int(p[8]) if len(p) > 8 else 0,
-                                 lost=int(p[9]) if len(p) > 9 else 0)
+                                 lost=int(p[9]) if len(p) > 9 else 0,
+                                 apcap=int(p[10]) if len(p) > 10 else 0)
         if line.startswith('STATE,'):                    # firmware's own verdict
             p = line.split(',')
             if p[2] not in ('motion', 'still'):
@@ -471,7 +472,27 @@ class SerialSource:
     def _open(self):
         ser = self._serial.Serial(self.src, self.baud, timeout=1)
         skip_backlog(ser)
+        self._buf = b''                          # a new port starts with nothing half-read
         return ser
+
+    def _readline(self, ser):
+        """One line (with its newline), or b'' after a second without one.
+        pyserial's readline() reads a byte per system call: ~120 000 calls a
+        second at the hub's rate, a whole Pi core, so the board's USB filled and
+        it threw lines away. Here: whatever is waiting, in one read."""
+        buf = getattr(self, '_buf', b'')
+        while True:
+            i = buf.find(b'\n')
+            if i >= 0:
+                self._buf = buf[i + 1:]
+                return buf[:i + 1]
+            if len(buf) > 65536:                 # no newline in 64 KB: noise, start over
+                buf = b''
+            got = ser.read(max(1, ser.in_waiting))   # waits up to the 1 s timeout for the first byte
+            if not got:
+                self._buf = buf
+                return b''                       # a quiet second (a part line stays for later)
+            buf += got
 
     def lines(self):
         while True:
@@ -488,7 +509,7 @@ class SerialSource:
                     self.ser, self.lost_at = ser, None
                 yield '#OK reconnected'
             try:
-                b = ser.readline()
+                b = self._readline(ser)
             except self._errors as e:
                 with self.lock:
                     self.ser, self.lost_at = None, time.monotonic()
