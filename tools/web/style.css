@@ -1051,3 +1051,6 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .sn-breath, .act-breath { color: var(--present); }
 .act-breath { margin: -4px 0 10px; }
 .live.stale i { background: var(--brief); animation: none; }
+.map-check { margin: 2px 0 8px; padding: 7px 10px; border-left: 3px solid var(--accent); background: var(--card2); border-radius: 0 6px 6px 0; }
+.map-howto { margin-bottom: 8px; }
+.map-howto > summary { cursor: pointer; }
