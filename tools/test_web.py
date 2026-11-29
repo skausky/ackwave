@@ -472,9 +472,21 @@ def main():
 def time_zone(tmp):
     """Settings: the house's time zone, for the pages and for what the add-on writes."""
     import time as _t
+    import web as webmod
     from web import Dashboard, PC_TZ
     from gui import State
     was = os.environ.get('TZ')
+    try:
+        _time_zone(tmp, _t, webmod, Dashboard, PC_TZ, State)
+    finally:                                     # whatever happened, this process's zone as it was
+        if was is None:
+            os.environ.pop('TZ', None)
+        else:
+            os.environ['TZ'] = was
+        _t.tzset()
+
+
+def _time_zone(tmp, _t, webmod, Dashboard, PC_TZ, State):
     d = Dashboard(State(60), settings=os.path.join(tmp, 'tz.json'))
     assert d.slow(30)['tz'] == PC_TZ and d.slow(30)['tz_set'] == ''
     ok, msg = d.command({'cmd': 'timezone', 'name': 'America/Los_Angeles'})
@@ -486,7 +498,7 @@ def time_zone(tmp):
     assert d2.cfg['tz'] == 'America/Los_Angeles', "kept across a restart"
     ok, msg = d.command({'cmd': 'timezone', 'name': ''})
     assert ok and 'automatic' in msg and d.slow(30)['tz'] == PC_TZ
-    assert os.environ.get('TZ') == was, "back to the system's"
+    assert os.environ.get('TZ') == webmod._ENV_TZ, "back to the zone the add-on started with"
 
 
 def ingress_mode():
@@ -779,11 +791,15 @@ def pages_and_debug(tmp):
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod
     assert sl['tz'] == webmod.PC_TZ, "pages show the PC's time zone"
+    tz_was = os.environ.get('TZ')
     os.environ['TZ'] = 'America/Chicago'
     assert webmod.pc_timezone() == 'America/Chicago'
     os.environ['TZ'] = 'x;alert(1)'
     assert webmod.pc_timezone() != 'x;alert(1)', "a strange TZ is not passed on"
-    del os.environ['TZ']
+    if tz_was is None:                           # as it was (not simply deleted: a TZ set from outside stays)
+        del os.environ['TZ']
+    else:
+        os.environ['TZ'] = tz_was
     st = d.stats()
     assert st['sessions'][0]['live'] and st['sessions'][0]['periods'] == d.s.session_counts()[0]
 
