@@ -1592,6 +1592,9 @@ function renderHouse() {
   const sig = JSON.stringify((h.sources || []).map((x) => [x.key, x.name, x.use, x.cmd && [x.cmd.what, x.cmd.state],
     sset[x.key] || {}]));
   if (box.dataset.sig === sig) return;
+  // never rebuilt under a finger: a slider being dragged, a picker open (the next update does it)
+  const ae = document.activeElement;
+  if (box.dataset.drag || (ae && box.contains(ae) && /^(INPUT|SELECT)$/.test(ae.tagName))) return;
   box.dataset.sig = sig;
   box.replaceChildren(...(h.sources || []).map((src) => {
     const lab = el('span', { className: 'house-use' }, el('b', { textContent: src.name }));   // which boards alert: Home → Alerts
@@ -1605,7 +1608,10 @@ function renderHouse() {
       b.onclick = () => cmd(Object.assign({ board: src.key }, body));
       return b;
     };
-    const c = src.cmd, st = !c ? '' : c.state === 'done' ? `${c.what}: done` : c.state === 'failed'
+    const hw = (sset[src.key] || {}).HW || {};
+    const noBuzz = hw.buzzer === false;
+    const c = src.cmd, st = !c ? '' : c.state === 'done' && c.what === 'sound' && noBuzz ? 'sound: sent, but no buzzer on this board'
+      : c.state === 'done' ? `${c.what}: done` : c.state === 'failed'
       ? `${c.what}: no answer (needs the new firmware)` : c.state === 'error' ? `${c.what}: refused` : `${c.what}: sending…`;
     // its sensitivity (saved on the board; ✓ once the board shows it, … until then)
     const sv_ = (sset[src.key] || {}).SENS, cur = sv_ && /^SENS,(\d+)$/.test(sv_.line) ? sv_.line.slice(5) : '';
@@ -1625,12 +1631,67 @@ function renderHouse() {
       + (sending ? ' · sending…' : '') + (bad.length ? ` · not confirmed: ${bad.map((k) => KIND[k]).join(', ')} (needs the new firmware?)` : '');
     const back = yours.length ? act('Back to recommended', { cmd: 'recommend' }) : null;
     return el('div', { className: 'house-board' }, lab,
-      act('Recalibrate', { cmd: 'cal' }), act('Beep', { cmd: 'sound', test: true }), sens, back,
+      act('Recalibrate', { cmd: 'cal' }), act('Beep', { cmd: 'sound', test: true }),
+      noBuzz ? el('span', { className: 'muted small err', textContent: 'no buzzer on this board' }) : null, sens, back,
       el('span', { className: 'muted small' + (bad.length ? ' err' : ''), textContent: words }),
-      el('span', { className: 'muted small' + (c && c.state !== 'done' && c.state !== 'queued' && c.state !== 'sent' ? ' err' : ''), textContent: st }));
+      el('span', { className: 'muted small' + (c && c.state !== 'done' && c.state !== 'queued' && c.state !== 'sent' ? ' err' : ''), textContent: st }),
+      boardHw(src, sset[src.key] || {}, box));
   }));
   const none = (h.sources || []).length && !(h.sources || []).some((x) => x.use);
   $('#house-none').hidden = !none;
+}
+// A satellite's buzzer and LED, sent from the air through the hub (or straight over USB).
+// Shown as the board reports them (SATC); folded away so the row stays short on a phone.
+const hwOpen = new Set();                         // which boards' controls are unfolded (kept across rebuilds)
+function boardHw(src, ss, box) {
+  const board = src.key;
+  const so = (ss.SOUND && (ss.SOUND.have || ss.SOUND.line)) || '', le = (ss.LEDSET && (ss.LEDSET.have || ss.LEDSET.line)) || '';
+  const sp = /^SOUND,(off|beep|alarm),(\d+),(\d+)$/.exec(so), lp = /^LEDSET,(status|motion|off),(\d+),(\w+),([0-9a-fA-F]{6})$/.exec(le);
+  const snd = sp ? { mode: sp[1], vol: +sp[2], hz: +sp[3] } : null;
+  const led = lp ? { mode: lp[1], bright: +lp[2], pattern: lp[3], color: '#' + lp[4].toLowerCase() } : null;
+  const noBuzz = (ss.HW || {}).buzzer === false;
+  const shown = (e) => e && e.have ? 'as the board reports' : e && e.line ? 'sent, not confirmed yet' : 'not reported yet (firmware too old?)';
+  // a slider sends once, when let go; while dragged the row isn't rebuilt
+  const slider = (label, min, max, step, val, fmt, send) => {
+    const out = el('output', { textContent: fmt(val) });
+    const inp = el('input', { type: 'range', min, max, step, value: val, 'aria-label': label });
+    inp.oninput = () => { box.dataset.drag = '1'; out.textContent = fmt(+inp.value); };
+    inp.onchange = () => { delete box.dataset.drag; send(+inp.value); };
+    inp.onblur = () => { delete box.dataset.drag; };
+    return el('label', { className: 'slider' }, el('span', { textContent: label }), inp, out);
+  };
+  const seg = (opts, cur, pick) => el('div', { className: 'seg' }, ...opts.map(([v, t]) => {
+    const b = el('button', { type: 'button', textContent: t, className: v === cur ? 'on' : '' });
+    b.onclick = () => pick(v);
+    return b;
+  }));
+  const s0 = snd || { mode: 'beep', vol: 1, hz: 2700 };
+  const sendSnd = (ch) => cmd(Object.assign({ cmd: 'sound', board, mode: s0.mode, vol: s0.vol, hz: s0.hz }, ch));
+  const l0 = led || { mode: 'status', bright: 40, pattern: 'strength', color: '#ff0000' };
+  const sendLed = (ch) => cmd(Object.assign({ cmd: 'led', board, mode: l0.mode, bright: l0.bright, pattern: l0.pattern, color: l0.color }, ch));
+  const btn = (t, f, cls = 'ghost small') => { const b = el('button', { type: 'button', className: cls, textContent: t }); b.onclick = f; return b; };
+  const color = el('input', { type: 'color', value: l0.color, 'aria-label': 'Motion colour' });
+  color.onchange = () => sendLed({ color: color.value });
+  const det = el('details', { className: 'board-hw', open: hwOpen.has(board) },
+    el('summary', { className: 'small', textContent: `Buzzer ${snd ? (snd.mode === 'off' ? 'off' : snd.mode === 'beep' ? 'beeps' : 'alarm') : '?'}${noBuzz ? ' (none wired)' : ''} · LED ${led ? led.mode : '?'}` }),
+    el('div', { className: 'snd' + (snd && snd.mode === 'off' ? ' off' : '') },
+      el('div', { className: 'snd-head' }, el('b', { textContent: 'Buzzer' }),
+        el('span', { className: 'muted small' + (noBuzz ? ' err' : ''), textContent: noBuzz ? 'no buzzer on this board (wire one to GPIO 4)' : shown(ss.SOUND) })),
+      seg([['off', 'Off'], ['beep', 'Beeps'], ['alarm', 'Alarm']], snd && snd.mode, (m) => sendSnd({ mode: m })),
+      slider('Volume', 1, 50, 1, s0.vol, (v) => `${v * 2}%`, (v) => sendSnd({ vol: v })),
+      slider('Pitch', 500, 6000, 100, s0.hz, (v) => `${v} Hz`, (v) => sendSnd({ hz: v })),
+      el('div', { className: 'dlg-tools' }, btn('Test', () => cmd({ cmd: 'sound', board, test: true })),
+        btn("Use the firmware's", () => cmd({ cmd: 'sound', board, mode: 'default' })))),
+    el('div', { className: 'snd led' + (led && led.mode === 'off' ? ' off' : '') },
+      el('div', { className: 'snd-head' }, el('b', { textContent: 'LED' }), el('span', { className: 'muted small', textContent: shown(ss.LEDSET) })),
+      seg([['status', 'Status'], ['motion', 'Motion only'], ['off', 'Off']], led && led.mode, (m) => sendLed({ mode: m })),
+      slider('Bright', 1, 255, 1, l0.bright, (v) => `${Math.round(v / 2.55)}%`, (v) => sendLed({ bright: v })),
+      el('div', { className: 'led-row' }, el('span', { textContent: 'Looks' }),
+        seg([['strength', 'Stronger = brighter'], ['steady', 'Steady'], ['pulse', 'Pulse'], ['blink', 'Blink']], led && led.pattern, (p) => sendLed({ pattern: p }))),
+      el('label', { className: 'led-row' }, el('span', { textContent: 'Colour' }), color),
+      el('div', { className: 'dlg-tools' }, btn("Use the firmware's", () => cmd({ cmd: 'led', board, mode: 'default' })))));
+  det.ontoggle = () => { if (det.open) hwOpen.add(board); else hwOpen.delete(board); };
+  return det;
 }
 function renderSens() {
   const board = slow && slow.sens, want = slow && slow.settings && slow.settings.sens;

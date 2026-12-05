@@ -901,8 +901,11 @@ typedef struct { uint8_t mac[6]; uint8_t kind; int8_t rssi; } rep_seen_t;  // 8 
 // What the board is set to now and what each poke slot pokes (TLV_CONFIG): the PC
 // compares it with what it asked for, so a setting is known to be applied, not
 // just sent, and a slot that pokes something silent is seen by its address.
+// Extra bits in rep_cfg_t.pol (above the POL_* ones): what the board has. A board
+// that sets CFG_HW says whether a buzzer works (CFG_BUZZER); older ones set neither.
+enum { CFG_BUZZER = 0x40, CFG_HW = 0x80 };
 typedef struct {
-    uint8_t pol;                // POL_* bits
+    uint8_t pol;                // POL_* bits, and CFG_HW / CFG_BUZZER
     uint16_t sens, devhz;       // SENS x100 (0 = built in), device pokes/s
     uint8_t snd_mode, snd_vol; uint16_t snd_hz;
     uint8_t led_mode, led_pat, led_bright; uint32_t led_rgb;

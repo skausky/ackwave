@@ -1049,6 +1049,8 @@ class Dashboard:
             elif what == 'sound':
                 if c.get('test'):
                     line, msg = 'SOUND,test', f'{name}: playing the motion sound'
+                    if self._sat_settings_view(mac)['HW']['buzzer'] is False:
+                        msg = f'{name}: no buzzer on this board (wire one to GPIO 4), nothing will sound'
                 elif c.get('mode') == 'default':
                     line, msg = 'SOUND,default', f"{name}: buzzer back to the firmware's settings"
                 else:
@@ -2681,6 +2683,23 @@ class Dashboard:
         out = {k: dict(line=v, state='done' if st(k) == 'verified' and not fresh else st(k),   # 'verified' only while it reports
                        yours=k in mine, recommended=RECOMMENDED.get(k))
                for k, v in sorted(self._board_want(mac).items())}
+        for k in ('SOUND', 'LEDSET'):                    # what the board itself says it uses now
+            e = out.setdefault(k, dict(line=None, state='unknown', yours=False, recommended=None))
+            e['have'] = c['lines'].get(k) if fresh else None
+        ob = self.others.get(mac)
+        if ob is not None and ob.send:                   # on USB here: its own SOUND / LEDSET lines
+            so, le = ob.s.sound, ob.s.led
+            if so and not out['SOUND']['have']:
+                out['SOUND']['have'] = f"SOUND,{so['mode']},{so['vol']},{so['hz']}"
+            if le and not out['LEDSET']['have']:
+                out['LEDSET']['have'] = f"LEDSET,{le['mode']},{le['bright']},{le['pattern']},{le['color'].lstrip('#').lower()}"
+        if fresh and c.get('buzzer') is not None:
+            buzzer = c['buzzer']
+        elif ob is not None and ob.send and ob.s.sound:          # on USB here: its SOUND line says
+            buzzer = ob.s.sound.get('buzzer', True)
+        else:
+            buzzer = None                                        # unknown (older firmware)
+        out['HW'] = dict(buzzer=buzzer)
         pol = self._sat_policy()
         out['POLICY'] = dict(line=f"devices {'on' if pol['devices'] else 'off'}, board links {'on' if pol['boards'] else 'off'}",
                              state=('verified' if (c['devices'], c['boards']) == self._fw_policy(pol) else 'pending')

@@ -1350,14 +1350,15 @@ int main(void) {
             x.has_breath = true; x.has_ml = true;
             x.has_cfg = true;
             rep_cfg_t *c = &x.cfg;
-            c->pol = POL_DEVICES; c->sens = 160; c->devhz = 200; c->snd_mode = SND_BEEP; c->snd_vol = 3; c->snd_hz = 2700;
+            c->pol = POL_DEVICES | CFG_HW; c->sens = 160; c->devhz = 200; c->snd_mode = SND_BEEP; c->snd_vol = 3; c->snd_hz = 2700;
             c->led_mode = 1; c->led_pat = 2; c->led_bright = 40; c->led_rgb = 0x12ab34; c->out_mode = OUT_MODE_MOTION; c->out_secs = 300;
             c->n_slots = 4;
             for (int i = 0; i < 4; i++) { memcpy(c->slot[i], PLUG, 6); c->slot[i][5] = (uint8_t)(0x40 + i); }
             int n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
             CHECK(n <= REPORT_MAX_LEN);
             CHECK(hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_cfg && y.has_order && y.n_links == REP_LINKS_MAX);
-            CHECK(y.cfg.pol == POL_DEVICES && y.cfg.sens == 160 && y.cfg.devhz == 200 && y.cfg.snd_hz == 2700 &&
+            CHECK(y.cfg.pol == (POL_DEVICES | CFG_HW) && !(y.cfg.pol & CFG_BUZZER) && !(y.cfg.pol & POL_BOARDS) &&   // says: no buzzer
+                  (CFG_HW & (POL_DEVICES | POL_BOARDS)) == 0 && (CFG_BUZZER & (POL_DEVICES | POL_BOARDS)) == 0 && y.cfg.sens == 160 && y.cfg.devhz == 200 && y.cfg.snd_hz == 2700 &&
                   y.cfg.led_rgb == 0x12ab34 && y.cfg.out_secs == 300 && y.cfg.n_slots == 4 && y.cfg.slot[3][5] == 0x43);
             x.n_seen = REP_SEEN_MAX;             // with the survey too: the config is left out, it still fits
             for (int i = 0; i < REP_SEEN_MAX; i++) { memcpy(x.seen[i].mac, AP1, 6); x.seen[i].mac[5] = (uint8_t)i; }
