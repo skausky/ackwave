@@ -1618,7 +1618,7 @@ function renderHouse() {
     const lab = el('span', { className: 'house-use' }, el('b', { textContent: src.name }));   // which boards alert: Home → Alerts
     if (src.key === 'board') {
       return el('div', { className: 'house-board' }, lab,
-        el('span', { className: 'muted small', textContent: "the hub, on the Pi's USB" }));
+        el('span', { className: 'muted small', textContent: "the hub, on the Pi's USB" }), restartBtn(null, 'the hub'));
     }
     // the board's own controls, sent from the air through the hub
     const act = (text, body) => {
@@ -1650,6 +1650,7 @@ function renderHouse() {
     const back = yours.length ? act('Back to recommended', { cmd: 'recommend' }) : null;
     return el('div', { className: 'house-board' }, lab,
       act('Recalibrate', { cmd: 'cal' }), act('Beep', { cmd: 'sound', test: true }),
+      restartBtn(src.key, src.name),
       noBuzz ? el('span', { className: 'muted small err', textContent: 'no buzzer on this board' }) : null, sens, back,
       el('span', { className: 'muted small' + (bad.length ? ' err' : ''), textContent: words }),
       el('span', { className: 'muted small' + (c && c.state !== 'done' && c.state !== 'queued' && c.state !== 'sent' ? ' err' : ''), textContent: st }),
@@ -1657,6 +1658,15 @@ function renderHouse() {
   }));
   const none = (h.sources || []).length && !(h.sources || []).some((x) => x.use);
   $('#house-none').hidden = !none;
+}
+// Restart a board (RESTART): asked first, since it stops sensing for ~15 s. Nothing it saved changes.
+function restartBtn(board, name) {
+  const b = el('button', { type: 'button', className: 'ghost small', textContent: 'Restart' });
+  b.onclick = () => {
+    if (!confirm(`Restart ${name}? It stops sensing for about 15 s and recalibrates; its settings stay as they are.`)) return;
+    cmd(board ? { cmd: 'restart', board } : { cmd: 'restart' });
+  };
+  return b;
 }
 // A satellite's buzzer and LED, sent from the air through the hub (or straight over USB).
 // Shown as the board reports them (SATC); folded away so the row stays short on a phone.

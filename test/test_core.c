@@ -1558,6 +1558,20 @@ int main(void) {
             CHECK(!order_allowed("KEY,00") && !order_allowed("PEERKEY,clear") && !order_allowed("HUB,clear") &&
                   !order_allowed("CALX") && !order_allowed("SCAN") &&
                   !order_allowed("USEX") && !order_allowed("") && !order_allowed("SENSE"));
+            {   // RESTART: from the air too (it changes no setting, key or pairing), exactly that word
+                CHECK(order_allowed("RESTART") && is_restart("RESTART") && is_restart("RESTART\r\n"));
+                CHECK(!order_allowed("RESTARTX") && !is_restart("RESTARTX") && !is_restart("RESTART,now") && !is_restart(NULL));
+                CHECK(!order_allowed("RESET") && !order_allowed("KEY,clear"));
+                // across the restart: the order was saved as done first, so the hub sending it
+                // again (until it sees it confirmed) or a recording of it does nothing...
+                uint32_t mk_boot = 7, mk_n = 3;                   // ord_mk, as saved before esp_restart()
+                CHECK(build_order(of, HUBM, B1, 6, 7, 3, "RESTART", aes128_block, &ak) > 0);
+                CHECK(order_open(of, 53 + 6 + 7 + CCM_TAG, B1, aes128_block, &ak, &o) && is_restart(o.line));
+                CHECK(!replay_newer(o.boot, o.n, mk_boot, mk_n));
+                CHECK(replay_newer(8, 1, mk_boot, mk_n));         // ...while a restarted hub's next order is taken
+                // ...and the board's first report after it, from its new boot, is newer than any before
+                CHECK(replay_newer(12, 1, 11, HELLO_SEQ_MAX) && !replay_newer(11, 5, 12, 1));
+            }
             // its reports say which order it did last; the hub stops then
             rep_extra_t x = {0}, y;
             x.has_order = true; x.ord_boot = 7; x.ord_n = 0x010203;

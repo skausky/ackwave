@@ -1425,6 +1425,12 @@ static void run_cmd(const char *line) {
             devhz_saved = 0;
         }
         print_devhz();
+    } else if (is_restart(line)) {         // RESTART: answered, then a clean start (USB or an order from the hub)
+        printf("RESTART,ok\n");
+        fflush(stdout);
+        buzzer_auto(&TUNE_TICK);
+        vTaskDelay(pdMS_TO_TICKS(300));    // the line (and a hub's ACK of our last report) gets out first
+        esp_restart();
     } else if (cmd == CMD_SCAN) {
         // Commands wait in the USB buffer while a scan runs, so a SCAN sent
         // during one arrives just after it: that scan already answered it.

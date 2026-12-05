@@ -1272,16 +1272,22 @@ static inline bool order_open(const uint8_t *f, int len, const uint8_t me[6], ae
 }
 
 // The commands a board takes from the air: which network to watch,
-// recalibrate, sensitivity, sounds, the LED, the light output, its model and which
-// devices or boards it pokes (it still refuses one it hasn't heard). Never keys, the
-// hub or a settings reset: those need its USB cable.
+// recalibrate, sensitivity, sounds, the LED, the light output, its model, which
+// devices or boards it pokes (it still refuses one it hasn't heard) and a restart
+// (it changes nothing: the order is saved as done before it restarts, so it runs
+// once). Never keys, the hub or a settings reset: those need its USB cable.
 static inline bool order_allowed(const char *line) {
-    static const char *const ok[] = { "USE,", "USE_DEFAULT", "APS,", "APS", "CAL", "SENS", "SOUND", "LEDSET", "BEEP", "GLIDE", "OUT", "MLW", "POKE,", "UNPOKE,", "DEVHZ", "POLICY" };
+    static const char *const ok[] = { "USE,", "USE_DEFAULT", "APS,", "APS", "CAL", "SENS", "SOUND", "LEDSET", "BEEP", "GLIDE", "OUT", "MLW", "POKE,", "UNPOKE,", "DEVHZ", "POLICY", "RESTART" };
     for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) {
         size_t k = strlen(ok[i]);
         if (strncmp(line, ok[i], k) == 0 && (ok[i][k - 1] == ',' || line[k] == '\0' || line[k] == ',')) return true;
     }
     return false;
+}
+
+// RESTART: exactly that (a line ending), nothing after it
+static inline bool is_restart(const char *line) {
+    return line && strncmp(line, "RESTART", 7) == 0 && (line[7] == '\0' || line[7] == '\r' || line[7] == '\n');
 }
 
 // ---------- Finding the hub's channel ----------

@@ -1029,7 +1029,7 @@ class Dashboard:
             if line.startswith(('STATE,', 'STATS,', 'CALIB,')) or mac not in self.sats:
                 self.sats[mac] = ob.report()
 
-    BOARD_CMDS = ('cal', 'sound', 'sens', 'led', 'out')
+    BOARD_CMDS = ('cal', 'sound', 'sens', 'led', 'out', 'restart')
 
     def _board_command(self, mac, c):
         """A command for another board: recalibrate, buzzer, sensitivity, LED.
@@ -1047,6 +1047,8 @@ class Dashboard:
             name = self.board_label(mac)
             if what == 'cal':
                 line, msg = 'CAL', f'{name}: recalibrating, step away'
+            elif what == 'restart':                      # changes nothing: it starts again with what it saved
+                line, msg = 'RESTART', f'{name}: restarting (back in about 15 s, then it recalibrates)'
             elif what == 'out':
                 got = out_line(c)
                 if not got:
@@ -2833,6 +2835,11 @@ class Dashboard:
                     return False, 'recalibrate needs a board (this is a demo or a file)'
                 self.s.outbox.append('CAL')
                 msg = 'Recalibrating: step away, the quiet level is measured again in 5 s'
+            elif what == 'restart':                      # the hub: it answers, then starts again (settings kept)
+                if not self.send:
+                    return False, 'restart needs a board'
+                self.s.outbox.append('RESTART')
+                msg = 'The hub restarts: back in about 15 s (the other boards wait for it), then it recalibrates'
             elif what == 'scan':
                 if not self.send:
                     return False, 'scanning needs a board'
