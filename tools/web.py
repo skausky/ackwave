@@ -2559,7 +2559,8 @@ class Dashboard:
                 self._event('sensor', sensors.SensorLog.text(e), e['key'], important=True)
         conf = {k: (c['peak'] if c['state'] == 'moving' else c['conf']) for k, c in self.sensorlog.cur.items()}
         self.trig_active = self.trig.update({k: dict(moving=b['moving'], near_me=b['near_me'], where=b['where'], conf=conf.get(k, 0.0))
-                                             for k, b in self.bstates.items() if b['state'] not in ('gone', 'calibrating')}, now)
+                                             for k, b in self.bstates.items() if b['state'] not in ('gone', 'calibrating')}, now,
+                                            self._wire_states())
         if self.trig.changed:
             self.trig.changed = False
             if self.send and self.alerts_path:       # a live board: a file or demo input writes nothing
@@ -2582,6 +2583,9 @@ class Dashboard:
             where = next((w['text'] for w in (self.wv or {}).get('words', [])), '')
             ws = ', '.join(f"{self.bstates[k]['name']} {self.bstates[k].get('where') or 'unclear'}"
                            for k in self.trig.state[r['id']]['boards'] if k in self.bstates)
+            if r.get('wire'):                            # a tripwire: crossed, on that line
+                names, where = 'crossed', self._wire_name(r['wire'])
+                ws = 'tripwire ' + where
             self._event('automation', f"Alert '{r['name']}': {names}" + (f" · {where}" if where else ''), 'rule:' + r['id'],
                         important=True)
             if self.send:                                # the add-on's log: which alerts fired, and why
@@ -2591,6 +2595,17 @@ class Dashboard:
                 if self.notify.zone(f"{r['name']}: {names}" + (f" · {where}" if where else '')):
                     self._event('automation', f"Phone notified · {r['name']}", 'notify')
                     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  Phone notified: {r['name']}", flush=True)
+
+    def _wire_states(self):
+        """Each line now, for the tripwires: True moving, False quiet, None not answering."""
+        return {triggers.wire_key(w['a'], w['b']): (None if w['state'] == 'off' else w['state'] == 'moving')
+                for w in (self.wv or {}).get('wires', [])}
+
+    def _wire_name(self, wire):
+        """'Bedroom back – Stairs': a line's two ends by name."""
+        ends = (self.wv or {}).get('ends', {})
+        nm = lambda e: (ends.get(e) or {}).get('name') or ('Hub' if e == 'hub' else self.board_label(e[4:]) if e.startswith('sat:') else e[-5:])
+        return ' – '.join(nm(e) for e in wire)
 
     def _board_states(self, wv, now):
         """One state per board, from everything it has: its own verdict, every

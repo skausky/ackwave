@@ -15,6 +15,11 @@ and where the movement must be, then what to do:
            possible: a lone 'possible' blip on one board (one device link, at
            4 AM, nobody else moving) never sets anything off (2026-12-05).
   notify / light / buzz: what it does
+  wire     a tripwire instead of boards: [end a, end b], one line (a board link,
+           or a board's link to a router or device). It goes on when that line
+           sees movement (its own confirmed verdict) and each start is one
+           crossing; boards / need / where / sure don't apply. Many tripwires
+           can run at once, each with its own history (times: today's crossings).
 
 A board counts while it moves, and for TOL_S after (boards see the same person
 a moment apart, so 'all 3' works when they fire 2 s apart). A rule stays on
@@ -38,10 +43,17 @@ import time
 TOL_S = 3.0
 SETTLE_S = 2.0             # an 'over' rule's condition must hold this long (time for 'yours' to show)
 HOLD_S = 2.0                # the light (off after) and the phone (quiet time) wait on top of this
-MAX_RULES = 12
+MAX_RULES = 24              # alerts and tripwires together
 WHERE = ('any', 'over', 'yours')
 SURE = {'possible': 0.0, 'likely': 0.55, 'sure': 0.8}   # the confidence each needs (sensors.grade)
 KEY_RE = re.compile(r'^(hub|sat:[0-9a-f]{2}(:[0-9a-f]{2}){5})$')
+END_RE = re.compile(r'^(hub|(sat:|r:)?[0-9a-f]{2}(:[0-9a-f]{2}){5})$')   # a line's end: board, router or device
+MAX_TIMES = 300             # a tripwire's crossings kept per day (Home's strip)
+
+
+def wire_key(a, b):
+    """One line, either way round."""
+    return '|'.join(sorted((a, b)))
 
 
 def clean_rule(r, n=0):
@@ -66,6 +78,14 @@ def clean_rule(r, n=0):
     rid = r.get('id') or f'r{n}{int(time.time() * 1000) % 100000}'
     if not isinstance(rid, str) or not re.fullmatch(r'[a-z0-9]{1,16}', rid):
         raise ValueError('bad id')
+    wire = r.get('wire')
+    if wire is not None:
+        if not (isinstance(wire, list) and len(wire) == 2 and all(isinstance(e, str) and END_RE.match(e.lower()) for e in wire)
+                and wire[0].lower() != wire[1].lower()):
+            raise ValueError('bad line')
+        return dict(id=rid, name=name.strip() or 'Tripwire', wire=sorted(e.lower() for e in wire), boards=[], need='any',
+                    where='any', sure='likely', notify=bool(r.get('notify')), light=bool(r.get('light')),
+                    buzz=bool(r.get('buzz')), on=bool(r.get('on', True)))
     return dict(id=rid, name=name.strip() or 'Alert', boards=sorted({b.lower() for b in boards}), need=need,
                 where=where, sure=sure, notify=bool(r.get('notify')), light=bool(r.get('light')), buzz=bool(r.get('buzz')),
                 on=bool(r.get('on', True)))
@@ -101,9 +121,9 @@ class Triggers:
 
     def _h(self, rid, now):
         """This rule's history, today's counts reset when the day changed."""
-        h = self.hist.setdefault(rid, dict(day=self._date(now), n=0, secs=0.0, last_start=None, last_end=None))
+        h = self.hist.setdefault(rid, dict(day=self._date(now), n=0, secs=0.0, last_start=None, last_end=None, times=[]))
         if h['day'] != self._date(now):
-            h.update(day=self._date(now), n=0, secs=0.0)
+            h.update(day=self._date(now), n=0, secs=0.0, times=[])
         return h
 
     def _ended(self, rid, st, now):
@@ -115,7 +135,7 @@ class Triggers:
         self.changed = True
 
     def history(self):
-        return {k: dict(v) for k, v in self.hist.items()}
+        return {k: dict(v, times=list(v.get('times') or [])) for k, v in self.hist.items()}
 
     def load_history(self, d):
         """What history() gave (a file): kept only where it makes sense."""
@@ -125,14 +145,17 @@ class Triggers:
             try:
                 self.hist[str(rid)] = dict(day=str(h['day']), n=int(h['n']), secs=float(h['secs']),
                                            last_start=None if h.get('last_start') is None else float(h['last_start']),
-                                           last_end=None if h.get('last_end') is None else float(h['last_end']))
+                                           last_end=None if h.get('last_end') is None else float(h['last_end']),
+                                           times=[round(float(t), 1) for t in (h.get('times') or [])][-MAX_TIMES:])
             except (KeyError, TypeError, ValueError):
                 continue
 
-    def update(self, boards, now):
+    def update(self, boards, now, wires=None):
         """boards: {key: dict(moving, near_me, where, conf)} for every board heard now (conf 0..1,
         how sure its movement is; missing = sure; where 'yours' / 'over' / None = unclear; missing:
-        from near_me alone). Returns [(rule, started: bool)] for the rules that are on."""
+        from near_me alone). wires: {wire_key(a, b): True (moving) / False / None (not answering)}
+        for the tripwires. Returns [(rule, started: bool)] for the rules that are on."""
+        wires = wires or {}
         for k, b in boards.items():
             if b.get('moving'):
                 self.seen[(k, 'moving')] = now
@@ -153,6 +176,11 @@ class Triggers:
                     self._ended(r['id'], st, now)
                 st.update(on=False, boards=[])
                 continue
+            if r.get('wire'):                  # a tripwire: its one line
+                ok = wires.get(wire_key(*r['wire'])) is True
+                hit = [e for e in r['wire'] if e == 'hub' or e.startswith('sat:')]
+                self._step(r, st, ok, hit, now, out)
+                continue
             watch = r['boards'] or sorted(boards)
             live = [k for k in watch if k in boards]
             g = r.get('sure', 'likely')
@@ -172,22 +200,27 @@ class Triggers:
                     ok = now - st['pend'] >= SETTLE_S
                 elif not ok:
                     st['pend'] = None
-            started = False
-            if ok:
-                st['pend'] = None
-                if not st['on']:
-                    st['since'], started = now, True
-                    h = self._h(r['id'], now)
-                    h['n'] += 1
-                    h['last_start'] = now
-                    self.changed = True
-                st.update(on=True, until=now + HOLD_S, boards=hit)
-            elif st['on'] and now >= st['until']:
-                self._ended(r['id'], st, now)
-                st.update(on=False, boards=[])
-            if st['on']:
-                out.append((r, started))
+            self._step(r, st, ok, hit, now, out)
         return out
+
+    def _step(self, r, st, ok, hit, now, out):
+        started = False
+        if ok:
+            st['pend'] = None
+            if not st['on']:
+                st['since'], started = now, True
+                h = self._h(r['id'], now)
+                h['n'] += 1
+                h['last_start'] = now
+                h.setdefault('times', []).append(round(now, 1))
+                del h['times'][:-MAX_TIMES]
+                self.changed = True
+            st.update(on=True, until=now + HOLD_S, boards=hit)
+        elif st['on'] and now >= st['until']:
+            self._ended(r['id'], st, now)
+            st.update(on=False, boards=[])
+        if st['on']:
+            out.append((r, started))
 
     def view(self, now):
         """Each rule now, and today: how many times it went on, for how long in all
@@ -201,5 +234,6 @@ class Triggers:
                 day0 = time.mktime(time.strptime(h['day'], '%Y-%m-%d'))
                 secs += max(0.0, now - max(s['since'], day0))
             out[r['id']] = dict(on=s['on'], since=s['since'], boards=s['boards'], n_today=h['n'],
-                                secs_today=round(secs, 1), last_start=h['last_start'], last_end=h['last_end'])
+                                secs_today=round(secs, 1), last_start=h['last_start'], last_end=h['last_end'],
+                                times=list(h.get('times') or []) if r.get('wire') else None)
         return out
