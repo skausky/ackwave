@@ -29,7 +29,7 @@ if (typeof ctx.Sensors !== 'object') { console.error('sensors.js loaded but set 
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {
   ctx.__slow = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  try { vm.runInContext('slow = __slow; Overview.render(); Sensors.logPage(slow);', ctx); }
+  try { vm.runInContext('slow = __slow; Overview.render(); Overview.rules(); Sensors.logPage(slow);', ctx); }
   catch (e) { console.error(`home.js fails to render: ${e.stack}`); process.exit(1); }
 }
 console.log('PAGES LOAD TESTS PASSED');

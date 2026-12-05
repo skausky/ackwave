@@ -1,5 +1,5 @@
 """triggers.py: alert rules by board, how many, and where."""
-from triggers import HOLD_S, TOL_S, Triggers, clean_rule, migrate
+from triggers import HOLD_S, MAX_TIMES, TOL_S, Triggers, clean_rule, migrate, wire_key
 
 def mac(n):
     return ':'.join(['aa'] + ['00'] * 4 + [f'{n:02x}'])   # built here: no address written out in the source
@@ -110,7 +110,52 @@ def main():
         raise AssertionError('bad sure taken')
     except ValueError:
         pass
+    tripwires()
     print('TRIGGERS TESTS PASSED')
+
+
+def tripwires():
+    """Several tripwires at once: each is one line, each start is one crossing, a
+    line that isn't answering never fires, and a board's movement elsewhere doesn't count."""
+    R = 'r:' + mac(9)
+    hall = clean_rule(dict(id='h', name='Hallway', wire=[S2, S1], buzz=True))
+    door = clean_rule(dict(id='g', name='Door', wire=[S3, R]))
+    assert hall['wire'] == sorted([S1, S2]) and hall['boards'] == [] and hall['buzz'] and not hall['notify']
+    for bad in ([S1], [S1, S1], [S1, 'nope'], 'x', [S1, 'sat:zz']):
+        try:
+            clean_rule(dict(name='x', wire=bad))
+            raise AssertionError(f'bad line taken: {bad}')
+        except ValueError:
+            pass
+    assert clean_rule(dict(name='', wire=[S1, mac(7)]))['name'] == 'Tripwire', 'a device end is fine'
+    board = clean_rule(dict(id='b', boards=[S1]))
+    t = Triggers([hall, door, board])
+    on = lambda res: sorted(r['id'] for r, _s in res)
+    HW, DW = wire_key(S1, S2), wire_key(S3, R)
+    assert HW == wire_key(S2, S1)
+    quiet = {HW: False, DW: False}
+    assert on(t.update(mv(S1), 0, quiet)) == ['b'], "board 1 moving elsewhere: not a crossing"
+    res = t.update(mv(), 10, dict(quiet, **{HW: True}))
+    assert on(res) == ['h'] and res[0][1] and t.state['h']['boards'] == sorted([S1, S2]), res
+    t.update(mv(), 10.5, dict(quiet, **{HW: True}))
+    t.update(mv(), 11, quiet)
+    assert on(t.update(mv(), 11 + HOLD_S - 0.5, dict(quiet, **{HW: True}))) == ['h'], 'back within HOLD_S: one crossing'
+    t.update(mv(), 20, quiet)
+    assert on(t.update(mv(), 30, {HW: True, DW: True})) == ['g', 'h'], 'two tripwires at once'
+    t.update(mv(), 40, quiet)
+    assert on(t.update(mv(), 50, {HW: None, DW: None})) == [], "a line that isn't answering never fires"
+    assert on(t.update(mv(), 60, {})) == [], 'a line not reported at all: nothing'
+    v = t.view(61)
+    assert v['h']['n_today'] == 2 and v['h']['times'] == [10, 30] and v['g']['n_today'] == 1, v
+    assert v['b']['times'] is None, 'boards alerts carry no crossing list'
+    t2 = Triggers([hall])
+    t2.load_history(t.history())
+    assert t2.view(61)['h']['times'] == [10, 30], 'the crossings survive a restart'
+    t3 = Triggers([hall])
+    for i in range(MAX_TIMES + 20):
+        t3.update(mv(), i * 10, {HW: True})
+        t3.update(mv(), i * 10 + 5, {HW: False})
+    assert t3.view(0)['h']['n_today'] == MAX_TIMES + 20 and len(t3.view(0)['h']['times']) == MAX_TIMES
 
 
 if __name__ == '__main__':

@@ -51,7 +51,8 @@
   // movement now or quiet, the last movement and today's count (triggers.py's history)
   function renderPlaces(R, bs) {
     const box = $h('#ov-places');
-    const list = ((R && R.list) || []).filter((r) => r.on);
+    renderTrips(R);
+    const list = ((R && R.list) || []).filter((r) => r.on && !r.wire);
     box.hidden = !list.length;
     $h('#ov-head').hidden = !!list.length;               // the places say it: no second headline
     document.body.classList.toggle('home-head', !list.length);   // ...and the top bar's verdict shows instead
@@ -80,6 +81,65 @@
         el('div', { className: 'ov-place-sub', textContent: sub }),
         el('div', { className: 'ov-place-today muted small', textContent: today + (does.length ? ` · alerts: ${does.join(', ')}` : ' · no alert action') }));
     }));
+  }
+
+  // ---------------------------------------------------------------- tripwires
+  // One row per tripwire (a rule on one line): crossed now / just now / quiet / the line
+  // isn't answering, when it was last crossed, today's crossings and where in the day
+  const lineName = (wire) => {
+    const ends = (slow && slow.wires && slow.wires.ends) || {};
+    const nm = (e) => (ends[e] && ends[e].name) || (e === 'hub' ? 'Hub' : e.replace(/^(sat|r):/, '').slice(-5));
+    return wire.map(nm).join(' – ');
+  };
+  const lineState = (wire) => {
+    const w = ((slow && slow.wires && slow.wires.wires) || []).find((x) => [x.a, x.b].sort().join('|') === [...wire].sort().join('|'));
+    return w ? w.state : null;
+  };
+  function strip(times, nowS) {                     // the last 24 h, a tick per crossing
+    const W = 480, H = 26, t0 = nowS - 86400;
+    const kids = [sv('rect', { x: 0, y: 2, width: W, height: 16, rx: 3, class: 'bg' })];
+    for (const t of times || []) {
+      if (t < t0) continue;
+      const x = ((t - t0) / 86400) * W;
+      kids.push(sv('line', { x1: x, x2: x, y1: 3, y2: 17, class: 'tick' }, sv('title', {}, document.createTextNode(clock(t, true)))));
+    }
+    for (const h of [6, 12, 18]) {                   // hour labels, from now back
+      const x = W - (h * 3600 / 86400) * W;
+      kids.push(sv('text', { x, y: 25, 'text-anchor': 'middle' }, document.createTextNode(`${h} h ago`)));
+    }
+    kids.push(sv('line', { x1: W - 1, x2: W - 1, y1: 0, y2: 20, class: 'now' }));
+    return sv('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', class: 'ov-strip', role: 'img',
+      'aria-label': `${(times || []).filter((t) => t >= t0).length} crossings in the last 24 hours` }, ...kids);
+  }
+  function renderTrips(R) {
+    const box = $h('#ov-trips');
+    const list = ((R && R.list) || []).filter((r) => r.on && r.wire);
+    box.hidden = !list.length;
+    if (!list.length) { box.replaceChildren(); return; }
+    const nowS = Date.now() / 1000;
+    const rows = list.map((r) => {
+      const st = (R.state || {})[r.id] || {}, ls = lineState(r.wire);
+      const recent = !st.on && st.last_start && nowS - (st.last_end || st.last_start) < 30;
+      const cls = st.on ? 'on' : ls === null || ls === 'off' ? 'off' : recent ? 'recent' : 'quiet';
+      const word = st.on ? 'Crossed now' : cls === 'off' ? (ls === null ? 'Line not reported' : 'Line not answering') : recent ? 'Just crossed' : 'Quiet';
+      const last = st.last_start ? `last ${clock(st.last_start, true)} · ${nowS - st.last_start < 60 ? 'just now' : `${fmtSpan(nowS - st.last_start)} ago`}` : 'not crossed yet';
+      const n = st.n_today || 0;
+      const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer'].filter(Boolean);
+      return [cls, el('div', { className: `ov-trip ${cls}`, title: `${lineName(r.wire)} · alerts: ${does.join(', ') || 'none (just counted)'}` },
+        el('span', { className: 'ov-head-dot' }),
+        el('div', { className: 'ov-trip-name' }, el('b', { textContent: r.name }), el('span', { className: 'muted small', textContent: lineName(r.wire) })),
+        el('div', {}, el('div', { className: 'ov-trip-state', textContent: word }),
+          el('div', { className: 'muted small', textContent: `${last} · today ${n}×` })),
+        strip(st.times, nowS))];
+    });
+    const sig = JSON.stringify([list, rows.map((x) => x[0]), list.map((r) => ((R.state || {})[r.id] || {}).n_today), Math.floor(nowS / 30)]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(
+      el('div', { className: 'card-head' }, el('h2', {}, document.createTextNode('Tripwires '),
+        el('span', { className: 'muted small', textContent: 'a line between two ends, lit when someone crosses it' })),
+        el('a', { href: '#/settings', className: 'muted small', textContent: 'Add or change' })),
+      ...rows.map((x) => x[1]));
   }
 
   // ---------------------------------------------------------------- boards
@@ -156,6 +216,9 @@
         : `M${p[0]},${p[1]} Q${(p[0] + q[0]) / 2},${p[1] + 80} ${q[0]},${q[1]}`;
       g.append(sv('path', { d, class: `ov-wire ${x.state}${both ? ' side' : ''}`, style: lit ? `opacity:${0.35 + 0.65 * lit}` : null },
         sv('title', {}, document.createTextNode(`${(w.ends[x.a] || {}).name} – ${(w.ends[x.b] || {}).name}: ${x.state}, level ${x.level}`))));
+      const hit = sv('path', { d, class: 'ov-wire-hit' }, sv('title', {}, document.createTextNode('Tap to make this line a tripwire')));
+      hit.addEventListener('click', () => addTrip([x.a, x.b]));
+      g.append(hit);
       if (lit && x.span && !both) {             // where on the wire: that stretch glows
         const [s0, s1] = x.span, at = (t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
         const A = at(s0), B = at(s1);
@@ -197,10 +260,28 @@
   }
 
   // ---------------------------------------------------------------- alerts
+  async function addTrip(wire) {                     // from the web of wires: this line becomes a tripwire
+    const R = slow && slow.rules, list = (R && R.list) || [];
+    const key = [...wire].sort().join('|');
+    if (list.some((r) => r.wire && [...r.wire].sort().join('|') === key)) { alert(`${lineName(wire)} is already a tripwire.`); return; }
+    const name = prompt(`Make ${lineName(wire)} a tripwire. Its name:`, 'Hallway');
+    if (name === null) return;
+    await cmd({ cmd: 'rules', rules: [...list, { id: `t${Date.now() % 1e9}`, name: name.trim().slice(0, 40) || 'Tripwire', wire,
+      notify: false, light: false, buzz: false, on: true }] });
+  }
+  // every line the boards report, board-to-board first: the choices for a tripwire
+  function lineChoices() {
+    const w = (slow && slow.wires) || {}, ends = w.ends || {};
+    const kind = (e) => (ends[e] || {}).kind;
+    return (w.wires || []).map((x) => ({ wire: [x.a, x.b].sort(), name: lineName([x.a, x.b]),
+      both: kind(x.a) === 'board' && kind(x.b) === 'board', state: x.state }))
+      .sort((p, q) => (q.both - p.both) || p.name.localeCompare(q.name));
+  }
   const needText = (r, n) => (r.need === 'all' ? (n > 1 ? `all ${n} of them` : '') : r.need === 'any' ? (n > 1 ? 'any of them' : '') : `at least ${r.need}`);
   const sureText = { possible: 'any hint of movement (more false alarms)', likely: 'likely movement (recommended)', sure: 'only sure movement (may miss small moves)' };
   const whereText = { any: 'anywhere', over: 'away from your boards (by the routers and devices, never while someone is right by a board)', yours: 'right by your boards' };
   function ruleText(r, names) {
+    if (r.wire) return `tripwire: the line ${lineName(r.wire)} · each crossing counts`;
     const who = r.boards.length ? r.boards.map((k) => names[k] || k).join(', ') : 'any board';
     const nt = needText(r, r.boards.length);
     return `${who}${nt ? ` · ${nt}` : ''} · ${whereText[r.where]} · ${sureText[r.sure || 'likely']}`;
@@ -226,7 +307,7 @@
         el('div', { className: 'ov-rule-main' }, el('b', { textContent: r.name + (st.on ? ' · ON now' : '') }),
           el('div', { className: 'muted small', textContent: ruleText(r, names) })),
         el('div', { className: 'ov-acts' }, act('notify', 'Phone', R.notify_ready), act('light', R.light_name || 'Smart plug', R.light_ready), act('buzz', 'Board LED + buzzer')),
-        el('button', { type: 'button', className: 'ghost small', textContent: 'Edit', onclick: () => { editing = { ...r, boards: [...r.boards] }; renderEditor(bs, list); } }),
+        el('button', { type: 'button', className: 'ghost small', textContent: 'Edit', onclick: () => { editing = { ...r, boards: [...r.boards], wire: r.wire ? [...r.wire] : undefined }; renderEditor(bs, list); } }),
         el('button', { type: 'button', className: 'ghost small', textContent: '✕', title: 'Delete this alert',
           onclick: () => { if (confirm(`Delete the alert '${r.name}'?`)) saveRules(list.filter((x) => x.id !== r.id)); } }));
     });
@@ -234,10 +315,16 @@
       editing = { id: null, name: '', boards: [], need: 'any', where: 'any', sure: 'likely', notify: true, light: false, buzz: false, on: true };
       renderEditor(bs, list);
     } });
+    const addT = el('button', { type: 'button', className: 'ghost', textContent: '+ Add a tripwire', onclick: () => {
+      const c = lineChoices();
+      editing = { id: null, name: '', wire: c.length ? c[0].wire : null, notify: false, light: false, buzz: false, on: true };
+      renderEditor(bs, list);
+    } });
     const sig = JSON.stringify([list, R.state, R.notify_ready, R.light_ready, R.light_name, bs.map((b) => [b.key, b.name])]);
     if (box.dataset.sig === sig) return;        // a tap on a button being replaced is lost (phones)
     box.dataset.sig = sig;
-    box.replaceChildren(...(rows.length ? rows : [el('p', { className: 'muted', textContent: 'No alerts: nothing notifies you or switches the smart plug.' })]), add);
+    box.replaceChildren(...(rows.length ? rows : [el('p', { className: 'muted', textContent: 'No alerts: nothing notifies you or switches the smart plug.' })]),
+      el('div', { className: 'dlg-tools' }, add, addT));
   }
   function renderEditor(bs, list) {
     const box = $h('#ov-editor');
@@ -253,6 +340,32 @@
       for (const [v, t] of opts) s.append(el('option', { value: v, textContent: t, selected: String(cur) === String(v) }));
       return s;
     };
+    if (r.wire !== undefined) {                     // a tripwire: a name, one line, what it does
+      const c = lineChoices();
+      const cur = r.wire ? [...r.wire].sort().join('|') : '';
+      if (r.wire && !c.some((x) => x.wire.join('|') === cur)) c.unshift({ wire: [...r.wire].sort(), name: `${lineName(r.wire)} (not reported now)`, both: false });
+      const s = el('select', { onchange: (e) => { r.wire = e.target.value.split('|'); } });
+      for (const x of c) s.append(el('option', { value: x.wire.join('|'), textContent: `${x.name}${x.both ? ' (between two boards)' : ''}`, selected: x.wire.join('|') === cur }));
+      box.replaceChildren(
+        el('h3', { textContent: r.id ? 'Edit tripwire' : 'New tripwire' }),
+        el('label', { className: 'field' }, el('span', { textContent: 'Name' }),
+          el('input', { type: 'text', value: r.name, maxLength: 40, placeholder: 'e.g. Hallway', oninput: (e) => { r.name = e.target.value; } })),
+        c.length ? el('label', { className: 'field' }, el('span', { textContent: 'The line (crossing it counts)' }), s)
+          : el('p', { className: 'muted', textContent: 'No lines reported yet: the boards report their links every few seconds.' }),
+        el('p', { className: 'muted small', textContent: 'A line between two boards is the best tripwire: it lights when someone walks between them. Every crossing is counted on Home; tick below to be told too.' }),
+        el('div', { className: 'ov-ed-acts' }, ...[['notify', 'Phone notification'], ['light', `Switch ${plugName}`], ['buzz', "Hub's LED + buzzer"]].map(([k, t]) =>
+          el('label', {}, el('input', { type: 'checkbox', checked: r[k], onchange: (e) => { r[k] = e.target.checked; } }), el('span', { textContent: t })))),
+        el('div', { className: 'ov-ed-btns' },
+          el('button', { type: 'button', textContent: 'Save', disabled: !c.length, onclick: async () => {
+            const out = list.map((x) => ({ ...x }));
+            const i = out.findIndex((x) => x.id === r.id);
+            const rule = { id: r.id || `t${Date.now() % 1e9}`, name: r.name.trim() || 'Tripwire', wire: r.wire, notify: r.notify, light: r.light, buzz: r.buzz, on: r.on };
+            if (i >= 0) out[i] = rule; else out.push(rule);
+            if (await cmd({ cmd: 'rules', rules: out })) { editing = null; renderEditor(bs, list); }
+          } }),
+          el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { editing = null; renderEditor(bs, list); } })));
+      return;
+    }
     const needOpts = [['any', 'any one of them'], ['all', 'all of them (within 3 s)'], ...[2, 3, 4].filter((n) => n <= Math.max(2, (r.boards && r.boards.length) || bs.length)).map((n) => [n, `at least ${n}`])];   // never more than the boards it watches
     box.replaceChildren(
       el('h3', { textContent: r.id ? 'Edit alert' : 'New alert' }),

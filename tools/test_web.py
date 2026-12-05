@@ -817,6 +817,26 @@ def weak_header(tmp):
     assert b['word'] == 'STILL' and "hub's router link is weak: unsure" in b['sub'], b
 
 
+def tripwire_lines(tmp):
+    """A tripwire is saved like any alert, and judged on its line's state from the wires."""
+    A = _mac(0x24, 0x0a, 0xc4, 0x12, 0x61, 0x01)
+    B = _mac(0x24, 0x0a, 0xc4, 0x12, 0x61, 0x02)
+    d = Dashboard(State(60), settings=os.path.join(tmp, 'trip.json'))
+    ok, msg = d.command({'cmd': 'rules', 'rules': [dict(id='t1', name='Hallway', wire=['sat:' + B, 'sat:' + A], buzz=True)]})
+    assert ok, msg
+    r = d.cfg['rules'][0]
+    assert r['wire'] == sorted(['sat:' + A, 'sat:' + B]) and r['name'] == 'Hallway' and r['buzz'], r
+    assert not d.command({'cmd': 'rules', 'rules': [dict(name='x', wire=['sat:' + A, '<b>'])]})[0], 'junk line refused'
+    d.wv = dict(wires=[dict(a='sat:' + A, b='sat:' + B, state='moving'), dict(a='hub', b='r:' + A, state='off'),
+                       dict(a='hub', b='sat:' + A, state='recent')],
+                ends={'sat:' + A: dict(name='Bedroom back'), 'sat:' + B: dict(name='Stairs')})
+    ws = d._wire_states()
+    assert ws['sat:' + A + '|sat:' + B] is True and ws['hub|r:' + A] is None and ws['hub|sat:' + A] is False, ws
+    assert d._wire_name(r['wire']) in ('Bedroom back – Stairs', 'Stairs – Bedroom back')
+    d.trig.rules = d.cfg['rules']
+    assert [x['id'] for x, _s in d.trig.update({}, 100.0, ws)] == ['t1']
+
+
 def device_alerts(tmp):
     """A wire of the hub's that moves (here a device link) makes the hub
     'moving' for the alert rules (light, and the board's LED and buzzer via
@@ -948,6 +968,7 @@ def pages_and_debug(tmp):
     board_links_crowd(tmp)
     builds(tmp)
     weak_header(tmp)
+    tripwire_lines(tmp)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

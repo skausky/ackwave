@@ -45,6 +45,7 @@
        wires lit where movement is, and the alerts (web/home.js) -->
   <section class="page ov" data-page="home" hidden>
     <div class="ov-places" id="ov-places"></div>
+    <article class="card ov-trips" id="ov-trips" hidden></article>
     <div class="card ov-head quiet" id="ov-head"></div>
     <div class="ov-boards" id="ov-boards"></div>
     <article class="card ep-card">
@@ -531,7 +532,7 @@
 
   <section class="page" data-page="settings" hidden>
     <article class="card" id="rules-card">
-      <div class="card-head"><h2>Alerts <span class="muted small">a place = the boards that watch it; what happens when it sees movement (phone, smart plug, buzzer)</span></h2></div>
+      <div class="card-head"><h2>Alerts and tripwires <span class="muted small">a place = the boards that watch it; a tripwire = one line (e.g. between two boards across a hallway); what happens when it sees movement (phone, smart plug, buzzer)</span></h2></div>
       <div id="ov-rules" class="ov-rules"></div>
       <div id="ov-editor" class="ov-editor" hidden></div>
     </article>
