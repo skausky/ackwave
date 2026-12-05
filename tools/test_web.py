@@ -794,6 +794,13 @@ def weak_header(tmp):
         d.feed(line)
     # the hub's links-off/on comparison carries its router ACK/s (it was always 0: a fixed slot)
     assert all(v['acks'] > 20 for v in d._cmp_view('hub').values()), d._cmp_view('hub')
+    # the hub's router is not always slot 0: slot 0 silent, slot 1 answering 90/s reads 90, not 0 / weak
+    from collections import deque as _dq
+    keep = d.s.arrivals
+    d.s.arrivals = {**keep, (0, 1): _dq(), (1, 1): _dq([d.s.now] * 180)}
+    assert d._hub_router() == (1, 90), d._hub_router()
+    assert d._hub_tile()['acks'] == 90 and not d._hub_tile()['crowd']
+    d.s.arrivals = keep
     sats = dict(d.sats)
     d.sats.clear()                                   # one board, nothing moving now
     d.s.det.motion = False
