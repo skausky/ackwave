@@ -1714,7 +1714,7 @@ function boardHw(src, ss, box) {
   const color = el('input', { type: 'color', value: l0.color, 'aria-label': 'Motion colour' });
   color.onchange = () => sendLed({ color: color.value });
   const det = el('details', { className: 'board-hw', open: hwOpen.has(board) },
-    el('summary', { className: 'small', textContent: `Buzzer ${snd ? (snd.mode === 'off' ? 'off' : snd.mode === 'beep' ? 'beeps' : 'alarm') : '?'}${noBuzz ? ' (none wired)' : ''} · LED ${led ? led.mode : '?'}` }),
+    el('summary', { className: 'small', textContent: `Buzzer & LED settings (volume, pitch, colour): buzzer ${snd ? (snd.mode === 'off' ? 'off' : `${snd.mode === 'beep' ? 'beeps' : 'alarm'}, ${snd.vol * 2}%`) : '?'}${noBuzz ? ' (none wired)' : ''} · LED ${led ? led.mode : '?'}` }),
     el('div', { className: 'snd' + (snd && snd.mode === 'off' ? ' off' : '') },
       el('div', { className: 'snd-head' }, el('b', { textContent: 'Buzzer' }),
         el('span', { className: 'muted small' + (noBuzz ? ' err' : ''), textContent: noBuzz ? 'no buzzer on this board (wire one to GPIO 4)' : shown(ss.SOUND) })),
