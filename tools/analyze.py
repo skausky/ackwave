@@ -6,6 +6,7 @@ Usage: python analyze.py /dev/ttyUSB0       (or COM5)
 import argparse
 import base64
 import math
+import re
 import sys
 import threading
 import time
@@ -154,6 +155,16 @@ def parse_line(line):
                 return 'policy', dict(devices=p[1] == '1', boards=p[2] == '1',
                                       peer_hz=int(p[3]) if len(p) == 4 else None)
             return None
+        if line.startswith(('BUILD,', 'SATB,')):          # a board's firmware: git describe, compiled (newer firmware)
+            p = line.strip().split(',')
+            sat = p[0] == 'SATB'
+            if len(p) != (4 if sat else 3) or (sat and len(p[1]) != 17):
+                return None
+            ver, when = p[-2], p[-1]
+            if not re.fullmatch(r'[A-Za-z0-9._+:? -]{1,31}', ver) or not re.fullmatch(r'[A-Za-z0-9._+:? -]{0,23}', when):
+                return None
+            d = dict(ver=ver, when=' '.join(when.split()))
+            return ('satb', dict(d, mac=p[1].lower())) if sat else ('build', d)
         if line.startswith('SATS,'):                      # another board's counters, per second (newer hub)
             p = line.strip().split(',')
             if len(p) != 9 or len(p[1]) != 17:

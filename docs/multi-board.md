@@ -157,6 +157,18 @@ board with none (no wire, or `BUZZER_GPIO` -1) says "no buzzer on this
 board" instead of Beep: done. The Buzzer and LED cards further down are
 the hub's (headed "· hub").
 
+## Which firmware each board runs (2026-12-05)
+
+Every board says its build: `BUILD,<git describe --always --dirty>,<compiled>`
+over USB at boot and every 5 s, and in its reports (TLV 8, with the config
+section every 10 s; the hub prints `SATB`). The report layout is unchanged
+(a new section, skipped by older hubs), so the version byte stays 5; the
+report still goes out at the same fixed rate. The top `CMakeLists.txt` sets
+`PROJECT_VER` from git (re-read when HEAD or the index changes). Diagnostics
+shows each board's build and compile time and flags one that differs from
+the hub's. `addon/firmware.sh` writes the build next to the files it sends
+and `run.sh` logs which build it flashed.
+
 ## Restarting a board from the page (2026-12-05)
 
 `RESTART` (USB, or an order through the hub) answers `RESTART,ok` and calls

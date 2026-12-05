@@ -16,6 +16,7 @@
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #include "mbedtls/aes.h"
+#include "esp_app_desc.h"
 #include "mbedtls/sha256.h"
 #include "freertos/semphr.h"
 #define CSI_PKT_BUF 128          // = CSI_OUT_LEN: the queue holds only what is sent
@@ -277,6 +278,8 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
             snprintf(line + k, sizeof line - (size_t)k, ",%s", c->pol & CFG_BUZZER ? "buzzer" : "no-buzzer");
         printf("%s\n", line);
     }
+    if (x->has_build)                    // SATB,<mac>,<build>,<compiled>: its firmware
+        printf("SATB," MACF ",%s,%s\n", MACA(who), x->ver, x->when);
     if (x->has_stats)                    // SATS,<mac>,<poke>,<ack>,<drop>,<qfull>,<apcap>,<tx_err>,<peer hz>: its counters /s
         printf("SATS," MACF ",%u,%u,%u,%u,%u,%u,%u\n", MACA(who), x->st.poke, x->st.ack, x->st.drop,
                x->st.qfull, x->st.apcap, x->st.tx_err, x->st.peer_hz);
@@ -480,6 +483,16 @@ static volatile int board_slots;               // bit k: device slot k holds ano
 static void print_policy(void) {
     printf("POLICY,%d,%d,%d\n", policy & POL_DEVICES ? 1 : 0, policy & POL_BOARDS ? 1 : 0, peer_hz);
 }
+static char my_ver[BUILD_VER_MAX + 1], my_when[BUILD_WHEN_MAX + 1];   // our build (set at boot, then read only)
+static void build_load(void) {
+    const esp_app_desc_t *d = esp_app_get_description();
+    char when[sizeof d->date + sizeof d->time + 1];
+    snprintf(when, sizeof when, "%s %s", d->date, d->time);
+    build_clean(my_ver, (const uint8_t *)d->version, (int)sizeof d->version, sizeof my_ver);   // stops at its 0
+    build_clean(my_when, (const uint8_t *)when, (int)strlen(when), sizeof my_when);
+}
+// BUILD,<git describe>,<compiled>: at boot and every 5 s
+static void print_build(void) { printf("BUILD,%s,%s\n", my_ver, my_when); }
 static rep_stats_t my_stats;                   // our counters /s over the last STATS_MS (control_task, under seen_mux)
 static bool my_stats_ok;
 static void print_devhz(void) { printf("DEVHZ,%d,%s\n", devhz_now(), devhz_saved ? "set" : "default"); }
@@ -1041,6 +1054,8 @@ static void poke_task(void *arg) {
             ext.has_cfg = n_reports % 20 == 10;          // our settings and slots every 10 s (not with the survey: size)
             ext.has_stats = ext.has_cfg && my_stats_ok;   // our counters with it (not with the survey: size)
             if (ext.has_stats) ext.st = my_stats;
+            ext.has_build = ext.has_cfg;                  // and our build
+            if (ext.has_build) { memcpy(ext.ver, my_ver, sizeof ext.ver); memcpy(ext.when, my_when, sizeof ext.when); }
             if (ext.has_cfg) {
                 rep_cfg_t *c = &ext.cfg;
                 c->pol = (uint8_t)(policy | CFG_HW | (buzzer_ok ? CFG_BUZZER : 0));
@@ -1732,6 +1747,7 @@ static void control_task(void *arg) {
     uint32_t next_stats = now_ms() + STATS_MS;
     printf("ME,%02x:%02x:%02x:%02x:%02x:%02x\n", my_mac[0], my_mac[1], my_mac[2],
            my_mac[3], my_mac[4], my_mac[5]);
+    print_build();
     print_network();
     print_aps();
     print_led();
@@ -1814,6 +1830,7 @@ static void control_task(void *arg) {
             print_poking();
 #endif
             print_policy();
+            print_build();
             print_devices();
             print_peers();
             print_peerkeys();                // then KEY, which closes the list for the PC
@@ -2127,6 +2144,7 @@ void app_main(void) {
     }
     ESP_ERROR_CHECK(err);
     usb_init();
+    build_load();
     ssid_load();
     led_load();
     out_load();

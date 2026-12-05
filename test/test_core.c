@@ -1416,12 +1416,27 @@ int main(void) {
             CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_cfg && y.has_stats);
             CHECK(y.st.poke == 300 && y.st.ack == 280 && y.st.drop == 4100 && y.st.qfull == 7 && y.st.apcap == 60 &&
                   y.st.tx_err == 1 && y.st.peer_hz == 20 && y.cfg.n_slots == 4);
+            x.has_build = true;                  // and its build, at the longest: still fits
+            memset(x.ver, 'a', BUILD_VER_MAX); x.ver[BUILD_VER_MAX] = '\0';
+            memcpy(x.ver, "08e155c4-dirty", 14);
+            snprintf(x.when, sizeof x.when, "%s", "Dec  5 2026 12:34:56");
+            n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
+            CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_build && y.has_stats && y.has_cfg);
+            CHECK(strncmp(y.ver, "08e155c4-dirty", 14) == 0 && strlen(y.ver) == BUILD_VER_MAX &&
+                  strcmp(y.when, "Dec  5 2026 12:34:56") == 0);
+            {   // what a report says goes into the hub's lines as text: never a comma or a line break
+                char c[8];
+                CHECK(build_clean(c, (const uint8_t *)"a,b\nc", 5, sizeof c) == 5 && strcmp(c, "a?b?c") == 0);
+                CHECK(build_clean(c, (const uint8_t *)"0123456789", 10, sizeof c) == 7);
+                CHECK(build_clean(c, (const uint8_t *)"v1\0zz", 5, sizeof c) == 2 && strcmp(c, "v1") == 0);
+            }
             x.n_seen = REP_SEEN_MAX;             // with the survey too: the config is left out, it still fits
             for (int i = 0; i < REP_SEEN_MAX; i++) { memcpy(x.seen[i].mac, AP1, 6); x.seen[i].mac[5] = (uint8_t)i; }
             n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
-            CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && !y.has_cfg && !y.has_stats &&
+            CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && !y.has_cfg && !y.has_stats && !y.has_build &&
                   y.n_seen == REP_SEEN_MAX);
             x.has_stats = false;
+            x.has_build = false;
             x.n_seen = 0;
             x.has_cfg = false;                   // and without it: an older hub reads the same report
             n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);

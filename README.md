@@ -311,6 +311,8 @@ Everything goes over the board's own USB port (on a DevKit, the one labelled USB
 
 ```
 ME,<board mac>
+BUILD,<git describe>,<compiled>   the firmware: the commit it was built from (-dirty: with uncommitted
+                    changes) and when; at boot and every 5 s. Diagnostics flags a board whose build isn't the hub's
 LEARNED,<idx>,<bssid>
 CHANNEL,<ts_us>,<ch>,<csa|scan|lost>
 CSI,<ts_us>,<node>,<kind 0=AP 1=ACK>,<ch>,<rssi>,<sig_mode>,<cwb>,<len>,<base64>   len int8 values, [imag, real] pairs, LLTF
@@ -344,6 +346,7 @@ SAT,<mac>,<rssi>,<seq>,<flags>,<short×50/thr>,<long×50/thr>,<router acks/s>,<r
                     the hub: another board's verdict, from its sealed report (flags: 1 motion, 2 calibrated, 4 weak link)
 SATL,<mac>,<target>:<flags>:<short×20>:<long×20>,...   the hub: that board's links (× its quiet level)
 SURV,<mac>,<who>:<0 router|1 board|2 device>:<rssi>,...   the hub: who that board hears, every 10 s
+SATB,<mac>,<git describe>,<compiled>   the hub: that board's firmware, from its reports, every 10 s
 SATS,<mac>,<pokes>,<acks>,<dropped>,<queue_full>,<own_thinned>,<tx_err>,<board-link hz>   the hub: that board's
                     STATS counters per second (its last 5 s), every 10 s; Diagnostics shows them per board
 POLICY,<devices 0|1>,<boards 0|1>,<board-link hz>   what the board may poke, every 5 s

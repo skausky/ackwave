@@ -938,7 +938,7 @@ typedef struct {
 //  - links (every report): each link's target, and its short and long scores
 //    relative to the board's quiet level (x20, so 20 = at the quiet level)
 //  - survey (every 10 s): who the board hears and how strongly (the map lays itself out)
-enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7 };
+enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7, TLV_BUILD = 8 };
 enum { RL_ACK = 1, RL_AP = 2, RL_DEVICE = 4 };           // link flags
 enum { RS_ROUTER = 0, RS_BOARD = 1, RS_DEVICE = 2 };     // survey kinds
 #define REP_LINKS_MAX 12
@@ -964,6 +964,23 @@ typedef struct {
 // dropped as not ours, queue full, own frames thinned, send errors; and its board-link cap
 typedef struct { uint16_t poke, ack, drop, qfull, apcap, tx_err, peer_hz; } rep_stats_t;
 #define REP_STATS_LEN 14
+// Its firmware (TLV_BUILD, with the config): the git commit it was built from
+// (git describe --always --dirty, esp_app_get_description) and when it was compiled
+#define BUILD_VER_MAX  31
+#define BUILD_WHEN_MAX 23
+// Copies at most cap-1 bytes, stopping at a 0; anything but letters, digits and
+// ". _ + : -" or a space becomes '?' (so a report can't put a comma or a line in the hub's lines)
+static inline int build_clean(char *dst, const uint8_t *src, int n, int cap) {
+    int k = 0;
+    for (int i = 0; i < n && k < cap - 1 && src[i]; i++) {
+        uint8_t c = src[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '.' || c == '_' || c == '+' || c == ':' || c == '-' || c == ' ';
+        dst[k++] = ok ? (char)c : '?';
+    }
+    dst[k] = '\0';
+    return k;
+}
 
 typedef struct {
     int n_links, n_seen;
@@ -980,6 +997,8 @@ typedef struct {
     rep_cfg_t cfg;
     bool has_stats;             // its counters, per second over its last 5 s (TLV_STATS; with the config)
     rep_stats_t st;
+    bool has_build;             // its firmware build and compile time (TLV_BUILD; with the config)
+    char ver[BUILD_VER_MAX + 1], when[BUILD_WHEN_MAX + 1];
 } rep_extra_t;
 
 static inline uint8_t rep_k20(float score, float floor) {
@@ -1083,6 +1102,15 @@ static inline int build_report(uint8_t out[REPORT_MAX_LEN], const uint8_t me[6],
         m[n++] = TLV_STATS; m[n++] = REP_STATS_LEN;
         for (int i = 0; i < 7; i++) { m[n++] = (uint8_t)v[i]; m[n++] = (uint8_t)(v[i] >> 8); }
     }
+    if (x && x->has_build && x->n_seen == 0) {  // with the config, never with the survey (size)
+        int vl = 0, wl = 0;
+        while (vl < BUILD_VER_MAX && x->ver[vl]) vl++;
+        while (wl < BUILD_WHEN_MAX && x->when[wl]) wl++;
+        m[n++] = TLV_BUILD; m[n++] = (uint8_t)(vl + 1 + wl);
+        memcpy(m + n, x->ver, (size_t)vl); n += vl;
+        m[n++] = 0;
+        memcpy(m + n, x->when, (size_t)wl); n += wl;
+    }
     if (x && x->n_seen > 0) {
         int k = x->n_seen < REP_SEEN_MAX ? x->n_seen : REP_SEEN_MAX;
         m[n++] = TLV_SURVEY; m[n++] = (uint8_t)(8 * k);
@@ -1141,6 +1169,7 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
         x->has_ml = false;
         x->has_cfg = false;
         x->has_stats = false;
+        x->has_build = false;
         for (int i = REPORT_LEN; i + 2 <= mlen;) {
             int tag = m[i], tl = m[i + 1];
             const uint8_t *v = m + i + 2;
@@ -1185,6 +1214,13 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
                 x->has_stats = true;
                 x->st.poke = w[0]; x->st.ack = w[1]; x->st.drop = w[2]; x->st.qfull = w[3];
                 x->st.apcap = w[4]; x->st.tx_err = w[5]; x->st.peer_hz = w[6];
+            }
+            else if (tag == TLV_BUILD && tl >= 1) {
+                int z = 0;
+                while (z < tl && v[z]) z++;                  // version, a 0, compile time
+                x->has_build = true;
+                build_clean(x->ver, v, z, sizeof x->ver);
+                build_clean(x->when, v + z + 1 < v + tl ? v + z + 1 : v + tl, z + 1 < tl ? tl - z - 1 : 0, sizeof x->when);
             }
             else if (tag == TLV_SURVEY)
                 for (int k = 0; k + 8 <= tl && x->n_seen < REP_SEEN_MAX; k += 8) {

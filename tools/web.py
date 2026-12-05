@@ -329,6 +329,7 @@ class Dashboard:
         self.sat_cfg = {}                # MAC -> what the board itself says it is set to, and what its slots poke (SATC)
         self.hub_pol = None              # the hub's own poke policy as it says (POLICY lines; newer firmware)
         self.sat_stats = {}              # MAC -> its counters per second (SATS, every 10 s; newer firmware)
+        self.builds = {}                 # 'hub' / MAC -> dict(ver, when): the firmware each board says it runs (BUILD / SATB)
         self.link_cmp = {}               # 'hub' / MAC -> {links on?: deque of samples}: router ACK/s and counters
         self._cfg_fix_at = {}            # (board, kind) -> when a setting the board doesn't show was sent again
         self.follow = None               # a network switch waiting for the other boards to confirm
@@ -1018,6 +1019,10 @@ class Dashboard:
             if send is not None:
                 ob.send = send
             ob.feed(line, now)
+            if line.startswith('BUILD,'):                # a board on USB here says its firmware itself
+                ev = parse_line(line)
+                if ev:
+                    self.builds[mac] = dict(ver=ev[1]['ver'], when=ev[1]['when'])
             if ob.send and line.startswith('KEY,') and self.board_secret:
                 self._note_paired(ob.pair)
                 for c in ob.pair.commands(False, self._hub_boards(), now, hub_mac=self.cfg['hub']):
@@ -1255,10 +1260,18 @@ class Dashboard:
                             up_s=d['up_s'], heard_s=round(now - d['at'], 1), rssi=d['rssi'],
                             since=r2(d['since']), via=d.get('via', 'air'),
                             pokes=self._sat_pokes(mac, now), policy=self.sat_policy_state.get(mac),
-                            counters=self._sat_counters(mac, now), cmp=self._cmp_view(mac),
+                            counters=self._sat_counters(mac, now), cmp=self._cmp_view(mac), build=self._build_view(mac),
                             crowd=not gone and d['calibrated'] and self._crowded(d['weak'], d['acks'], d['router_rssi']),
                             reports_cfg=bool(self.sat_cfg.get(mac) and now - self.sat_cfg[mac]['at'] < 60)))
         return out
+
+    def _build_view(self, key):
+        """The firmware a board runs, and whether it differs from the hub's (None: it doesn't say: older)."""
+        b = self.builds.get(key)
+        if not b:
+            return None
+        hub = self.builds.get('hub')
+        return dict(b, differs=bool(key != 'hub' and hub and hub['ver'] != b['ver']), hub=hub['ver'] if hub else None)
 
     def _sat_counters(self, mac, now):
         """Its counters per second: its own reports (SATS), or its STATS lines on USB here."""
@@ -1293,7 +1306,7 @@ class Dashboard:
                     'calibrating' if s.det.floor <= 0 else 'motion' if self._motion_now() else 'still',
                     level=round(a['pct'] / 100, 2) if a else 0, acks=round(s.rate((0, 1))) if s.now else 0,
                     counters=dict(s.rates, peer_hz=(self.hub_pol or {}).get('peer_hz')) if s.rates and not stale else None,
-                    cmp=self._cmp_view('hub'),
+                    cmp=self._cmp_view('hub'), build=self._build_view('hub'),
                     crowd=not stale and s.det.floor > 0 and s.now and self._crowded(False, round(s.rate((0, 1))), 0))
 
     def _link_key(self, src):
@@ -1496,6 +1509,10 @@ class Dashboard:
                 self._sat_extra(line)
             elif line.startswith('SATS,'):
                 self._sat_stats_line(line)
+            elif line.startswith(('BUILD,', 'SATB,')):
+                ev = parse_line(line)
+                if ev:
+                    self.builds['hub' if ev[0] == 'build' else ev[1]['mac']] = dict(ver=ev[1]['ver'], when=ev[1]['when'])
 
             if self.pair.feed(line) or line.startswith('ME,'):
                 self._pair_cmds()

@@ -20,11 +20,12 @@ echo "Boards on: $PORTS"
 FW="$OUT/firmware"
 if [ -f "$FW/FLASH_ME" ] && [ -f "$FW/flash_args" ]; then
     HUBPORT=${PORTS%% *}
-    echo "Flashing new firmware on $HUBPORT ..."
+    BUILD=$(head -c 40 "$FW/BUILD" 2>/dev/null | tr -cd 'A-Za-z0-9._+-')
+    echo "Flashing new firmware (build ${BUILD:-unknown}) on $HUBPORT ..."
     if (cd "$FW" && python3 -m esptool --chip esp32s3 -p "$HUBPORT" -b 460800 \
             --before default_reset --after hard_reset write_flash "@flash_args"); then
         mv "$FW/FLASH_ME" "$FW/flashed-$(date +%Y%m%d-%H%M%S)"
-        echo "Firmware flashed."
+        echo "Firmware flashed: build ${BUILD:-unknown} (the hub says it too: BUILD,<build>,<compiled> in its log)."
         sleep 4                                   # the board restarts
     else
         mv "$FW/FLASH_ME" "$FW/failed-$(date +%Y%m%d-%H%M%S)"

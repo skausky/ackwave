@@ -662,12 +662,20 @@ function renderBoards() {
         (b.pokes && b.pokes.length ? `pokes ${b.pokes.join(', ')}` : 'pokes no devices or boards')
         + (b.links > (b.pokes || []).length ? ` · ${b.links - (b.pokes || []).length} slot${b.links - (b.pokes || []).length > 1 ? 's' : ''} not answering` : '')
         + (b.policy ? ` · being stopped (${b.policy})` : '') }),
-      counterLines(b),
+      counterLines(b), buildLine(b),
       ['unpaired', 'quiet'].includes(b.state) ? null : actLine);
   };
   $('#boards').replaceChildren(...(hub ? [tile(hub, true)] : []), ...bs.map((b) => tile(b, false)));
 }
 
+// The firmware a board says it runs (BUILD / SATB): flagged when it isn't the hub's
+function buildLine(b) {
+  if (['unpaired', 'quiet'].includes(b.state)) return null;
+  const f = b.build;
+  if (!f) return el('div', { className: 'muted small', textContent: 'firmware: not reported (older firmware: reflash it over USB)' });
+  return el('div', { className: 'small' + (f.differs ? ' warn' : ' muted'), title: 'git describe at build time (-dirty: built with uncommitted changes), and when it was compiled',
+    textContent: `firmware ${f.ver} · compiled ${f.when}${f.differs ? ` · differs from the hub's (${f.hub}): reflash one of them` : ''}` });
+}
 // A board's counters per second (its STATS, or SATS from its reports), and the same
 // with links between boards off vs on (kept on the Pi, last 10 min of each)
 const CNT = [['poke', 'pokes'], ['ack', 'ACKs'], ['drop', 'dropped (not ours)'], ['qfull', 'queue full'], ['apcap', 'own frames thinned'], ['tx_err', 'send errors']];

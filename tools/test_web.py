@@ -763,6 +763,29 @@ def board_links_crowd(tmp):
     assert asked == ['POLICY,1,1'], asked
 
 
+def builds(tmp):
+    """Each board's firmware (BUILD from the hub, SATB from its reports): shown on its
+    tile, and flagged when it isn't the hub's; junk never reaches the page."""
+    from analyze import parse_line
+    B = _mac(0x24, 0x0a, 0xc4, 0x12, 0x60, 0x01)
+    C = _mac(0x24, 0x0a, 0xc4, 0x12, 0x60, 0x02)
+    d = Dashboard(State(60), send=[].append, settings=os.path.join(tmp, 'builds.json'))
+    for m in (B, C):
+        d.feed(f'SAT,{m},-41,7,2,20,15,96,-57,2,3600\n')
+    assert all(b['build'] is None for b in d.slow(30)['boards']), 'older firmware says nothing'
+    d.feed('BUILD,08e155c4,Dec  5 2026 12:00:01\n')
+    d.feed(f'SATB,{B},08e155c4,Dec  5 2026 12:00:01\n')
+    d.feed(f'SATB,{C},5e385be1-dirty,Dec  4 2026 09:10:11\n')
+    bs = {b['mac']: b['build'] for b in d.slow(30)['boards']}
+    assert bs[B] == dict(ver='08e155c4', when='Dec 5 2026 12:00:01', differs=False, hub='08e155c4'), bs[B]
+    assert bs[C]['differs'] and bs[C]['ver'] == '5e385be1-dirty', bs[C]
+    assert d.slow(30)['hub_board']['build']['ver'] == '08e155c4'
+    for junk in ('BUILD,<img src=x>,now', f'SATB,{B},a,b,c', 'SATB,nope,v1,t', 'BUILD,' + 'x' * 40 + ',t', 'BUILD,v1'):
+        assert parse_line(junk) is None, junk
+        d.feed(junk + '\n')
+    assert d.slow(30)['hub_board']['build']['ver'] == '08e155c4'
+
+
 def device_alerts(tmp):
     """A wire of the hub's that moves (here a device link) makes the hub
     'moving' for the alert rules (light, and the board's LED and buzzer via
@@ -892,6 +915,7 @@ def pages_and_debug(tmp):
     other_boards(tmp)
     board_controls(tmp)
     board_links_crowd(tmp)
+    builds(tmp)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod
