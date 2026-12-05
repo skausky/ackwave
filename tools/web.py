@@ -1203,6 +1203,16 @@ class Dashboard:
         self.sat_stats[d['mac']] = dict(d, at=now)
         self._cmp_note(d['mac'], dict({k: d[k] for k in STAT_RATES}, acks=self.sats[d['mac']].get('acks', 0)))
 
+    def _hub_router(self):
+        """The hub's router link: (slot, ACK/s) of its best-answering router, as link_health
+        picks it (the router it watches is not always slot 0; that read 0/s and 'weak')."""
+        s = self.s
+        acks = [(s.rate(k), k[0]) for k in list(s.arrivals) if k[0] < MAX_APS and k[1] == 1]
+        if not acks or not s.now:
+            return 0, 0
+        r, slot = max(acks)
+        return slot, round(r)
+
     def _cmp_note(self, key, sample):
         """One sample of a board's router ACK/s and counters, filed under whether
         links between boards are on now: Diagnostics compares the two."""
@@ -1304,10 +1314,10 @@ class Dashboard:
         return dict(mac=mac, name=self._act_board_name('hub'), nick=self.cfg['board_names'].get(mac, '') if mac else '',
                     state='gone' if stale and s.wall_off is not None else 'waiting' if stale else
                     'calibrating' if s.det.floor <= 0 else 'motion' if self._motion_now() else 'still',
-                    level=round(a['pct'] / 100, 2) if a else 0, acks=round(s.rate((0, 1))) if s.now else 0,
+                    level=round(a['pct'] / 100, 2) if a else 0, acks=self._hub_router()[1],
                     counters=dict(s.rates, peer_hz=(self.hub_pol or {}).get('peer_hz')) if s.rates and not stale else None,
                     cmp=self._cmp_view('hub'), build=self._build_view('hub'),
-                    crowd=not stale and s.det.floor > 0 and s.now and self._crowded(False, round(s.rate((0, 1))), 0))
+                    crowd=not stale and s.det.floor > 0 and s.now and self._crowded(False, self._hub_router()[1], 0))
 
     def _link_key(self, src):
         if src < MAX_APS:
@@ -1527,8 +1537,7 @@ class Dashboard:
                     self._event('network', f"Router channel {self.s.channel[0]} → {p[2]}", 'hub', important=True)
             self.s.feed(line)
             if line.startswith('STATS,') and self.s.rates:   # the hub's own counters: kept for links on / off
-                acks = [self.s.rate(k) for k in list(self.s.arrivals) if k[0] < MAX_APS and k[1] == 1]
-                self._cmp_note('hub', dict(self.s.rates, acks=round(max(acks, default=0))))   # its best router ACK link, as link_health
+                self._cmp_note('hub', dict(self.s.rates, acks=self._hub_router()[1]))
             self.version += 1
             if time.monotonic() - getattr(self, '_track_at', 0.0) >= 0.5:   # twice a second, like the page
                 self._track_at = time.monotonic()
@@ -2592,9 +2601,10 @@ class Dashboard:
         rows = []
         if hub or self.s.wall_off is not None:
             fresh = self.s.source_status() is None   # data flowing
-            g = self.s.devices.gate.get(0) or {}
+            slot, acks = self._hub_router()
+            g = self.s.devices.gate.get(slot) or {}
             rows.append(('hub', 'Hub', fresh, self.s.det.floor > 0, self._motion_now(),
-                         dict(acks=round(self.s.rate((0, 1))) if self.s.now else 0, router_rssi=g.get('rssi', 0) or 0,
+                         dict(acks=acks, router_rssi=g.get('rssi', 0) or 0,
                               weak=g.get('state') in ('weak', 'silent'), via='usb', level=det_level(self.s.det, self.s.now))))
         for m, d in sorted(self.sats.items()):
             rows.append(('sat:' + m, self.board_label(m), now - d['at'] <= SAT_GONE_S, d['calibrated'], bool(d['motion']),
