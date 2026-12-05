@@ -157,6 +157,18 @@ board with none (no wire, or `BUZZER_GPIO` -1) says "no buzzer on this
 board" instead of Beep: done. The Buzzer and LED cards further down are
 the hub's (headed "· hub").
 
+## Restarting a board from the page (2026-12-05)
+
+`RESTART` (USB, or an order through the hub) answers `RESTART,ok` and calls
+`esp_restart()` 0.3 s later. Settings > Your boards has a Restart button
+for the hub and each satellite (it asks first). It changes no setting, key
+or pairing, so it is allowed from the air. Replays still hold across it: an
+order is saved as done (its hub boot and number, `ordmk`) before it runs, so
+the hub sending it again until the board's report confirms it, or a
+recording of it, is refused after the restart; the board's boot counter
+goes up at every start, so its first report afterwards is newer than any
+before and the hub takes it. Needs the hub and that board reflashed.
+
 ## Links between boards and weak router links (2026-12-05)
 
 Seen: with 4 boards (hub + 3 satellites), turning on Links between boards

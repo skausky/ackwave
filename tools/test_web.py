@@ -704,6 +704,15 @@ def board_controls(tmp):
     assert ok and 'no buzzer on this board' in msg, msg
     d.feed(f'SATC,{B},1,1,0,200,beep,2,2700,status,40,strength,ff0000,off,60,\n')   # older firmware: unknown
     assert d.slow(30)['sat_settings'][B]['HW']['buzzer'] is None
+    # Restart: a satellite through the hub, the hub straight; a board nobody hears: refused
+    d._satcmd_line(f'SATCMD,{B},done,10')
+    ok, msg = d.command({'cmd': 'restart', 'board': B})
+    assert ok and sent[-1] == f'SATCMD,{B},RESTART' and 'restarting' in msg, (msg, sent[-2:])
+    assert 'RESTART' not in d.cfg['board_cfg'].get(B, {}), 'nothing kept to send again'
+    n = len(sent)
+    assert not d.command({'cmd': 'restart', 'board': U})[0] and len(sent) == n
+    assert d.command({'cmd': 'restart'})[0] and sent[-1] == 'RESTART'
+    assert not Dashboard(State(60)).command({'cmd': 'restart'})[0], 'no board: nothing to restart'
 
 
 def board_links_crowd(tmp):
