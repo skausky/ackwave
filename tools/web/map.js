@@ -961,10 +961,7 @@ window.AckMap = (() => {
     ripples(t, keys);
     for (const pl of personLabels) label(...pl);    // people's names last: they find room around everything else
     personLabels = [];
-    $('#map-msg').textContent = !piPeople && !watchZone() ? 'Draw the house you want to watch: Map page, Draw a zone, then drag a rectangle over it.'
-      : !L.length ? 'Waiting for live links: the router appears once the board hears it.'
-      : yourSide ? 'Movement on your side (near the boards), not in the watched house'
-      : unclear ? 'One board alone sees it: somewhere along its wire (which end, unknown)' : '';
+    $('#map-msg').textContent = !L.length ? 'Waiting for live links: the router appears once the board hears it.' : '';
   }
   // A router: how sure you are of where it is. Exactly (placed), roughly
   // (a circle you drag: auto-placement and the tracking stay inside it), or
@@ -975,7 +972,6 @@ window.AckMap = (() => {
   // board hears it), or where you dragged it (within 5 ft), with a way back
   function routerWhere(n) {
     const wz = watchZone();
-    if (!wz) return el('span', { className: 'muted small', textContent: 'Draw the house to watch first (Draw a zone): routers are placed inside it.' });
     if (!targetRouter(n.key)) return el('span', { className: 'muted small', textContent: 'Not linked by your boards: left out (a neighbour\'s, or elsewhere).' });
     if (n.hint || n.placed) {
       const b = el('button', { type: 'button', className: 'ghost small', textContent: 'back to automatic' });
@@ -1135,6 +1131,7 @@ window.AckMap = (() => {
   // The dot is the Pi's (track.py, all the time, every line, checked by itself: tools/selfcheck.py),
   // so the page shows what the house measures; the browser no longer tracks on its own.
   let piPeople = null;                              // slow.tracked.people, once a second
+  const GLOW_MS = 3000;                             // a dot no longer seen fades out over this, where it was last (like the boards: 3 s)
   function syncPi(t) {
     if (!track.grid) track.grid = { x0: 0, y0: 0, gw: 1, gh: 1, cs: 1 };
     const before = track.people.slice();
@@ -1150,7 +1147,7 @@ window.AckMap = (() => {
       while (p.trail.length && t - p.trail[0].t > TRAIL_MS) p.trail.shift();
     }
     const ids = new Set((piPeople || []).map((q) => q.id));
-    track.people = track.people.filter((p) => ids.has(p.id) || t - p.seen < KEEP_MS);
+    track.people = track.people.filter((p) => ids.has(p.id) || t - p.seen < GLOW_MS);   // gone: fades out where last seen
     keepGhosts(before, track.people, t);
     track.people.forEach((p, i) => { p.color = PERSON_C[i % PERSON_C.length]; });
     track.est = track.people[0] ? track.people[0].est : null;
@@ -1467,11 +1464,9 @@ window.AckMap = (() => {
     setZoneDraw(false);
     const x = Math.min(d.wx0, d.wx1), y = Math.min(d.wy0, d.wy1), w = Math.abs(d.wx1 - d.wx0), h = Math.abs(d.wy1 - d.wy0);
     if (w < 0.5 || h < 0.5) return;                  // a tap, not a rectangle
-    const name = (prompt(watchZone() ? 'A name for this zone (e.g. Front door, Stairs)' : 'A name for the house you watch (e.g. Other house)',
-      watchZone() ? `Zone ${M.zones.length + 1}` : 'Watched house') || '').slice(0, 32)
-      || `Zone ${M.zones.length + 1}`;
-    const first = !watchZone();                      // the first zone is the house you watch
-    M.zones.push({ id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: first, night: false, light: false, watch: first });
+    const name = (prompt('A name for this area (e.g. Kitchen, Front door)', `Area ${M.zones.length + 1}`) || '').slice(0, 32)
+      || `Area ${M.zones.length + 1}`;
+    M.zones.push({ id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: false, night: false, light: false, watch: false });
     zonesOpen = true; zonesEl = null; dirty = true; renderList(); scheduleSave();
   }
   // Your side in the Watch view: a faint outline round your boards
@@ -1659,7 +1654,10 @@ window.AckMap = (() => {
       const e = { ...p.est, x: p.show.x, y: p.show.y };
       if (Math.hypot(p.est.x - p.show.x, p.est.y - p.show.y) > 0.02) dirty = true;
       const col = p.color.startsWith('--') ? css(p.color) : p.color;
-      const fade = Math.max(0, 1 - Math.max(0, t - p.seen - 800) / (KEEP_MS - 800));
+      const gone = p.fromPi && t - p.seen > 1200;     // the Pi stopped reporting it (it reports once a second): an afterglow, fading
+      const fade = p.fromPi ? (gone ? Math.max(0.08, 1 - (t - p.seen) / GLOW_MS) : 1)
+        : Math.max(0, 1 - Math.max(0, t - p.seen - 800) / (KEEP_MS - 800));
+      if (gone) dirty = true;                         // keep redrawing while it fades
       const still = t - (p.walked || t) > 1500, vague = e.r > RING_MAX;   // held standing; a wide guess
       ctx.save();
       ctx.imageSmoothingEnabled = true;
@@ -1709,9 +1707,9 @@ window.AckMap = (() => {
         ctx.setLineDash([]);
       }
       ctx.restore();
-      const who = many ? `person ${i + 1}` : 'someone here';
+      const who = gone ? `moved here ${Math.round((t - p.seen) / 1000)} s ago` : many ? `person ${i + 1}` : 'someone here';
       const sp = still ? 'still' : p.speed > 0.25 ? (M.unit === 'ft' ? (p.speed / FT).toFixed(1) + ' ft/s' : p.speed.toFixed(1) + ' m/s') : 'moving';
-      personLabels.push([x, y + Math.min(rr, 24) + 6, who, `${vague ? 'roughly here' : 'within ' + fmtLen(e.r)} · ${sp}`, col, true]);
+      personLabels.push([x, y + Math.min(rr, 24) + 6, who, gone ? `within ${fmtLen(e.r)}` : `${vague ? 'roughly here' : 'within ' + fmtLen(e.r)} · ${sp}`, col, true]);
     });
   }
 
