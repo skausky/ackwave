@@ -57,7 +57,7 @@ WHYS = ('boot', 'button', 'rssi', 'channel')
 
 def parse_line(line):
     """Returns (kind, dict) for the board's lines (CSI, CHANNEL, LEARNED, STATE,
-    STATS, CALIB, GATE, DEV, PEER, SAT, SATL, SURV, POKING, UNPOKED, REFUSED), else None."""
+    STATS, CALIB, GATE, DEV, PEER, SAT, SATL, SATS, SURV, POKING, UNPOKED, REFUSED), else None."""
     line = line.strip()
     try:
         if line.startswith('CSI,'):
@@ -150,9 +150,19 @@ def parse_line(line):
                                 buzzer=buzzer)
         if line.startswith('POLICY,'):                    # this board's poke policy
             p = line.strip().split(',')
-            if len(p) == 3 and p[1] in ('0', '1') and p[2] in ('0', '1'):
-                return 'policy', dict(devices=p[1] == '1', boards=p[2] == '1')
+            if len(p) in (3, 4) and p[1] in ('0', '1') and p[2] in ('0', '1'):   # 4th: pokes/s per board link (newer)
+                return 'policy', dict(devices=p[1] == '1', boards=p[2] == '1',
+                                      peer_hz=int(p[3]) if len(p) == 4 else None)
             return None
+        if line.startswith('SATS,'):                      # another board's counters, per second (newer hub)
+            p = line.strip().split(',')
+            if len(p) != 9 or len(p[1]) != 17:
+                return None
+            v = [int(x) for x in p[2:]]
+            if min(v) < 0:
+                return None
+            return 'sats', dict(mac=p[1].lower(), poke=v[0], ack=v[1], drop=v[2], qfull=v[3], apcap=v[4],
+                                tx_err=v[5], peer_hz=v[6])
         if line.startswith('POKING,'):
             p = line.split(',')
             return 'poking', dict(idx=int(p[1]), mac=p[2].lower())

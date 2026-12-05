@@ -294,6 +294,56 @@ int main(void) {
     CHECK(classify_csi(&ct, &pk, Z, ta0, ME, 0, 64, 20, WIN, &node) == CSI_DROP);
     // NULL dmac never matches
     CHECK(classify_csi(&ct, &pk, Z, NULL, ME, 0, 128, 20, WIN, &node) == CSI_DROP);
+    {   // The worked-out poke addresses (the Wi-Fi callback's way) match the hashing one
+        // exactly, and another board from the same batch (same first bytes, so its poke
+        // addresses share ours' prefix) is dropped: its pokes and the ACKs to them
+        poke_tas_t tas;
+        poke_tas_init(&tas, ME);
+        uint8_t mate[6]; memcpy(mate, ME, 6); mate[5] ^= 0x01;        // a board a few MACs away
+        int same = 0;
+        for (int n = 0; n <= MAX_NODES + 2; n++) {
+            uint8_t a[6], o[6];
+            poke_ta(ME, n, a); poke_ta(mate, n, o);
+            CHECK(poke_tas_node(&tas, a) == poke_ta_node(ME, a));
+            CHECK(poke_tas_node(&tas, o) == -1 && poke_ta_node(ME, o) == -1);
+            same += a[0] == o[0] && a[1] == o[1];
+        }
+        CHECK(same == MAX_NODES + 3);                                 // the case the fast path is for
+        uint32_t rs = 12345;
+        for (int i = 0; i < 20000; i++) {                             // any address: the same verdict
+            uint8_t d[6];
+            for (int k = 0; k < 6; k++) { rs = rs * 1103515245u + 12345u; d[k] = (uint8_t)(rs >> 16); }
+            if (i & 1) { d[0] = tas.pre[0]; d[1] = tas.pre[1]; }
+            CHECK(poke_tas_node(&tas, d) == poke_ta_node(ME, d));
+        }
+        poke_state_t p2 = {1, 100};
+        uint8_t mt1[6]; poke_ta(mate, 1, mt1);
+        CHECK(classify_csi_tas(&ct, &p2, &tas, Z, mt1, 0, 128, 200, WIN, &node) == CSI_DROP && p2.node == 1);   // its ACK
+        CHECK(classify_csi_tas(&ct, &p2, &tas, mt1, AP1, 0, 128, 200, WIN, &node) == CSI_DROP && p2.node == 1);  // its poke
+        CHECK(classify_csi_tas(&ct, &p2, &tas, mt1, ME, 0, 128, 200, WIN, &node) == CSI_DROP);                   // its poke to us
+        CHECK(classify_csi_tas(&ct, &p2, &tas, Z, ta1, 0, 128, 200, WIN, &node) == CSI_KIND_ACK && node == 1);    // ours still
+        p2.node = MAX_NODES + 5;                                      // never read past the table
+        CHECK(classify_csi_tas(&ct, &p2, &tas, Z, ta1, 0, 128, 200, WIN, &node) == CSI_DROP);
+    }
+    {   // Board links capped (POLICY's rate): a board's turn with no token rests;
+        // routers and devices are never held back
+        peer_cap_t cap = {{0}};
+        int boards = 1 << 1;                                          // slot 1 holds a board
+        int sent_b = 0, sent_d = 0, rested = 0;
+        for (int ms = 0; ms < 10000; ms++) {                          // 10 s of 1 ms ticks
+            peer_cap_tick(&cap, PEERHZ_DEFAULT);
+            if (ms % 5 == 0) {                                        // its turns come at 200/s
+                if (peer_cap_take(&cap, DEV_NODE(1), boards)) sent_b++; else rested++;
+            }
+            if (ms % 5 == 1 && peer_cap_take(&cap, DEV_NODE(0), boards)) sent_d++;
+        }
+        CHECK(sent_b >= 199 && sent_b <= 201 && rested >= 1799);      // 20/s, not 200/s
+        CHECK(sent_d == 2000);                                        // a device: every turn
+        CHECK(peer_cap_take(&cap, 0, boards) && peer_cap_take(&cap, 0, -1));   // a router: always
+        peer_cap_t c2 = {{0}};
+        for (int ms = 0; ms < 60000; ms++) peer_cap_tick(&c2, PEERHZ_MAX);   // idle a minute: no burst saved up
+        CHECK(peer_cap_take(&c2, DEV_NODE(2), 1 << 2) && !peer_cap_take(&c2, DEV_NODE(2), 1 << 2));
+    }
 
     // Round-robin poke target: only nodes on the current channel
     int nch[MAX_NODES] = {6, 11};
@@ -1360,10 +1410,18 @@ int main(void) {
             CHECK(y.cfg.pol == (POL_DEVICES | CFG_HW) && !(y.cfg.pol & CFG_BUZZER) && !(y.cfg.pol & POL_BOARDS) &&   // says: no buzzer
                   (CFG_HW & (POL_DEVICES | POL_BOARDS)) == 0 && (CFG_BUZZER & (POL_DEVICES | POL_BOARDS)) == 0 && y.cfg.sens == 160 && y.cfg.devhz == 200 && y.cfg.snd_hz == 2700 &&
                   y.cfg.led_rgb == 0x12ab34 && y.cfg.out_secs == 300 && y.cfg.n_slots == 4 && y.cfg.slot[3][5] == 0x43);
+            x.has_stats = true;                  // its counters ride with the config, and it all still fits
+            x.st = (rep_stats_t){ 300, 280, 4100, 7, 60, 1, 20 };
+            n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
+            CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_cfg && y.has_stats);
+            CHECK(y.st.poke == 300 && y.st.ack == 280 && y.st.drop == 4100 && y.st.qfull == 7 && y.st.apcap == 60 &&
+                  y.st.tx_err == 1 && y.st.peer_hz == 20 && y.cfg.n_slots == 4);
             x.n_seen = REP_SEEN_MAX;             // with the survey too: the config is left out, it still fits
             for (int i = 0; i < REP_SEEN_MAX; i++) { memcpy(x.seen[i].mac, AP1, 6); x.seen[i].mac[5] = (uint8_t)i; }
             n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
-            CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && !y.has_cfg && y.n_seen == REP_SEEN_MAX);
+            CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && !y.has_cfg && !y.has_stats &&
+                  y.n_seen == REP_SEEN_MAX);
+            x.has_stats = false;
             x.n_seen = 0;
             x.has_cfg = false;                   // and without it: an older hub reads the same report
             n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
@@ -1376,6 +1434,17 @@ int main(void) {
             CHECK(parse_policy("POLICY,2,0", &b) == POLICY_BAD && parse_policy("POLICY,1", &b) == POLICY_BAD &&
                   parse_policy("POLICY,1,0x", &b) == POLICY_BAD && parse_policy("POLICYX", &b) == POLICY_BAD);
             CHECK(order_allowed("POLICY,0,0") && order_allowed("POLICY"));
+            int hz = -7;                         // ...with its board-link rate
+            CHECK(parse_policy_hz("POLICY,1,1,20", &b, &hz) == POLICY_SET && b == (POL_DEVICES | POL_BOARDS) && hz == 20);
+            CHECK(parse_policy_hz("POLICY,1,0,200\r\n", &b, &hz) == POLICY_SET && b == POL_DEVICES && hz == 200);
+            hz = -7;
+            CHECK(parse_policy_hz("POLICY,0,1", &b, &hz) == POLICY_SET && b == POL_BOARDS && hz == -7);   // older form: rate kept
+            CHECK(parse_policy_hz("POLICY", &b, &hz) == POLICY_QUERY && hz == -7);
+            CHECK(parse_policy_hz("POLICY,default", &b, &hz) == POLICY_DEFAULT && hz == PEERHZ_DEFAULT);
+            CHECK(parse_policy_hz("POLICY,1,1,0", &b, &hz) == POLICY_BAD && parse_policy_hz("POLICY,1,1,201", &b, &hz) == POLICY_BAD &&
+                  parse_policy_hz("POLICY,1,1,", &b, &hz) == POLICY_BAD && parse_policy_hz("POLICY,1,1,2x", &b, &hz) == POLICY_BAD &&
+                  parse_policy_hz("POLICY,1,1,20,1", &b, &hz) == POLICY_BAD && parse_policy_hz("POLICY,3,1,20", &b, &hz) == POLICY_BAD);
+            CHECK(order_allowed("POLICY,1,1,20"));
         }
         {   // the learned model: weights over the air (MLW), forward pass, verdict
             int a, b, nv; float vals[MLW_VALS_MAX];

@@ -157,10 +157,62 @@ board with none (no wire, or `BUZZER_GPIO` -1) says "no buzzer on this
 board" instead of Beep: done. The Buzzer and LED cards further down are
 the hub's (headed "· hub").
 
+## Links between boards and weak router links (2026-12-05)
+
+Seen: with 4 boards (hub + 3 satellites), turning on Links between boards
+made the boards' router links read WEAK (< `LINK_MIN_ACKS` 50 ACK/s, or
+< -85 dBm). Router pokes stay at 100/s; board pokes came out of the device
+budget (`DEVHZ` 200/s shared round robin over a satellite's 4 slots), so a
+board link got ~50 pokes/s, and each satellite pokes up to 3 boards.
+
+**Not measured on hardware yet** (the satellites run on outlets, and the
+counters below were not reported by satellites until now). What is known
+and what is assumed:
+
+- Known, from the code: every board hears every board link, 2 frames per
+  exchange (the poke and the ACK). Each fires the CSI callback on every
+  board. Overheard frames were already dropped before any copying, but the
+  ACK search hashed all 12 node addresses (FNV) for each one whenever the
+  address shared our first two bytes, which boards from one batch do.
+- Assumed: the weak links come from airtime and collisions (boards in
+  different rooms can't always hear each other before sending) and the Wi-Fi
+  task's load, more than from the 64-deep queue (overheard frames never reach
+  it). The counters now show which: a rising `drop` with steady `qfull` and
+  falling router ACKs points at the air; a rising `qfull` at the board.
+
+What changed:
+
+- A cap per board link, sent with the poke policy: `POLICY,<d>,<b>,<hz>`,
+  default 20/s (Settings > Your boards > Pokes per board link: 10, 20, 40,
+  100). A board's turn over its cap rests: no frame. Router pokes (100/s)
+  and device pokes per turn are untouched; the devices' share of turns
+  shrinks when board slots are present, so the channel carries at most 20
+  exchanges/s per board link instead of ~50. With 3 satellites each poking
+  3 boards: ~180 instead of ~450 board exchanges/s on the channel.
+- Overheard traffic rejected sooner: the board's poke addresses are worked
+  out once at boot (`poke_tas_t`); a frame not from a node and not to an
+  address with our first two bytes is dropped after the node search and two
+  byte compares, and the ACK we wait for is one 4-byte compare.
+- Counters per board: satellites report their `STATS` per second (`poke`,
+  `ack`, `drop`, `qfull`, `apcap`, `tx_err`) and their board-link cap in
+  every config report (every 10 s, TLV 7; the hub prints `SATS`). Diagnostics
+  shows them under each board, with the means of the last 10 minutes with
+  board links off and on next to each other, router ACK/s first: turn the
+  setting off for 10 min, then on, and read the two lines.
+- Home and Diagnostics say "links between boards may be crowding the
+  channel" for a weak router link while board links are on.
+
+Needs: the hub and every satellite reflashed (older satellites keep their
+50/s board links and get the old 3-number POLICY; the page shows no
+counters for them).
+
 ## Measure on hardware
 
 1. Airtime with 1, 2, 3 boards poking (above).
-2. CPU load from overheard pokes: `STATS` drop / queue-full / lost counters.
+2. CPU load from overheard pokes: `STATS` drop / queue-full / lost counters,
+   now per board on Diagnostics (`SATS`), links off vs on (see above). Not
+   done yet: compare the two lines after reflashing, and whether 20/s per
+   board link brings the routers back over 50 ACK/s.
 3. Board-to-board links through real walls.
 4. Clock drift between two USB boards over an hour.
 5. How long boards disagree on channel after the router changes channel.

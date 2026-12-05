@@ -277,6 +277,9 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
             snprintf(line + k, sizeof line - (size_t)k, ",%s", c->pol & CFG_BUZZER ? "buzzer" : "no-buzzer");
         printf("%s\n", line);
     }
+    if (x->has_stats)                    // SATS,<mac>,<poke>,<ack>,<drop>,<qfull>,<apcap>,<tx_err>,<peer hz>: its counters /s
+        printf("SATS," MACF ",%u,%u,%u,%u,%u,%u,%u\n", MACA(who), x->st.poke, x->st.ack, x->st.drop,
+               x->st.qfull, x->st.apcap, x->st.tx_err, x->st.peer_hz);
     if (x->n_seen) {
         int k = snprintf(line, sizeof line, "SURV," MACF, MACA(who));
         for (int i = 0; i < x->n_seen && k < (int)sizeof line - 32; i++)
@@ -398,6 +401,7 @@ static void print_aps(void) {
     printf("%s\n", line);
 }
 
+static poke_tas_t my_tas;                         // our poke addresses (set once, before CSI starts)
 static volatile uint32_t n_poke, n_tx_err, n_ack, n_ap, n_drop, n_qfull, n_reply;
 static volatile uint32_t n_lost, n_apcap;
 static uint32_t n_badseal, n_replay;             // reports that didn't open (wrong key, forged) / not newer                 // CSI lines not sent: USB buffer full (print_task only)
@@ -471,7 +475,13 @@ static int devhz_now(void) {
     return have_hub && memcmp(hub_mac, my_mac, 6) != 0 ? SAT_DEV_HZ : POKE_HZ;
 }
 static volatile uint8_t policy = POL_DEVICES | POL_BOARDS;   // what we may poke (POLICY, saved)
-static void print_policy(void) { printf("POLICY,%d,%d\n", policy & POL_DEVICES ? 1 : 0, policy & POL_BOARDS ? 1 : 0); }
+static volatile int peer_hz = PEERHZ_DEFAULT;  // pokes/s to each other board (POLICY's 3rd number, saved)
+static volatile int board_slots;               // bit k: device slot k holds another board (policy_apply)
+static void print_policy(void) {
+    printf("POLICY,%d,%d,%d\n", policy & POL_DEVICES ? 1 : 0, policy & POL_BOARDS ? 1 : 0, peer_hz);
+}
+static rep_stats_t my_stats;                   // our counters /s over the last STATS_MS (control_task, under seen_mux)
+static bool my_stats_ok;
 static void print_devhz(void) { printf("DEVHZ,%d,%s\n", devhz_now(), devhz_saved ? "set" : "default"); }
 typedef struct { int8_t mode; uint8_t vol; uint16_t hz; } snd_saved_t;
 
@@ -928,8 +938,8 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info) {
     int16_t was_pending = (int16_t)pk.node;
 #endif
     int node = -1;
-    int kind = classify_csi(&nodes, &pk, info->mac, info->dmac, my_mac,
-                            info->rx_ctrl.sig_mode, info->len, t, ACK_WIN_US, &node);
+    int kind = classify_csi_tas(&nodes, &pk, &my_tas, info->mac, info->dmac,
+                                info->rx_ctrl.sig_mode, info->len, t, ACK_WIN_US, &node);
 #if CSI_PROBE
     probe_rec_t r = { .what = 'c', .t_us = t, .rssi = info->rx_ctrl.rssi,
                       .sig_mode = info->rx_ctrl.sig_mode, .rate = info->rx_ctrl.rate,
@@ -982,11 +992,13 @@ static void poke_task(void *arg) {
     int rr[2] = {0, 0};
     uint32_t next_hello = 0;
     poke_sched_t sched = {0, 0};
+    static peer_cap_t cap;                         // pokes to other boards: at most peer_hz each
     TickType_t wake = xTaskGetTickCount();
     const TickType_t period = 1;                   // 1 ms (CONFIG_FREERTOS_HZ=1000): the schedule decides
     for (;;) {
         vTaskDelayUntil(&wake, period);
         int devs = poke_sched_step(&sched, POKE_HZ, devhz_now());   // APs: POKE_HZ; devices: DEVHZ
+        peer_cap_tick(&cap, peer_hz);
         if (devs < 0) continue;
         if (scanning) continue;
         // Twice a second a device slot says hello to the other boards, on our
@@ -1027,6 +1039,8 @@ static void poke_task(void *arg) {
             ext.ord_n = ord_mk[1];
             bool listen = n_reports % 4 == 0 || !deadline_passed(tn, ord_listen_ms);
             ext.has_cfg = n_reports % 20 == 10;          // our settings and slots every 10 s (not with the survey: size)
+            ext.has_stats = ext.has_cfg && my_stats_ok;   // our counters with it (not with the survey: size)
+            if (ext.has_stats) ext.st = my_stats;
             if (ext.has_cfg) {
                 rep_cfg_t *c = &ext.cfg;
                 c->pol = (uint8_t)(policy | CFG_HW | (buzzer_ok ? CFG_BUZZER : 0));
@@ -1084,6 +1098,7 @@ static void poke_task(void *arg) {
         }
         int target = next_poke_target(&nodes, node_ch, cur_ch, &rr[devs], &gate, devs);
         if (target < 0) continue;
+        if (devs && !peer_cap_take(&cap, target, board_slots)) continue;   // a board's turn over its cap: rest
         uint8_t ta[6];
         poke_ta(my_mac, target, ta);
         build_null_frame(frame, nodes.mac[target], ta);
@@ -1206,14 +1221,19 @@ static __attribute__((unused)) void print_poking(void) {   // unused when POKE_H
 // POLICY and every few seconds (a board heard later is found then).
 static void policy_apply(void) {
     bool changed = false;
+    int bs = 0;
     for (int k = 0; k < MAX_DEVS; k++) {
         if (!node_active(&nodes, DEV_NODE(k))) continue;
-        if (!(policy & POL_DEVICES) || (!(policy & POL_BOARDS) && peer_has(nodes.mac[DEV_NODE(k)]))) {
+        bool board = peer_has(nodes.mac[DEV_NODE(k)]);
+        if (!(policy & POL_DEVICES) || (!(policy & POL_BOARDS) && board)) {
             printf("UNPOKED," MACF ",policy\n", MACA(nodes.mac[DEV_NODE(k)]));
             dev_clear(&nodes, k);
             changed = true;
+        } else if (board) {
+            bs |= 1 << k;                  // capped at peer_hz (poke_task)
         }
     }
+    board_slots = bs;
     if (changed) devs_save();
 }
 
@@ -1226,7 +1246,7 @@ static void run_cmd(const char *line) {
     char name[33];
     int hz, hz2, vol, beep_ms = parse_beep(line, &hz, &vol);
     int glide_ms = parse_glide(line, &hz, &hz2, &vol);
-    int dhc, dhv, plc, plv;
+    int dhc, dhv, plc, plv, phz = peer_hz;
     int snd, smode, svol, shz, sens, sx, na, ledc, ext, kc, pk, hc, oc, omode, osecs, mlc, mla, mlb, mln;
     float mlv[MLW_VALS_MAX];
     uint8_t newkey[16], pmac[6];
@@ -1380,13 +1400,19 @@ static void run_cmd(const char *line) {
             nvs_put("sens", NULL, 0);
         }
         print_sens();
-    } else if ((plc = parse_policy(line, &plv)) != POLICY_BAD) {
+    } else if ((plc = parse_policy_hz(line, &plv, &phz)) != POLICY_BAD) {
         if (plc != POLICY_QUERY && (uint8_t)plv != policy) {
             uint8_t v = (uint8_t)plv;
             if (plc == POLICY_DEFAULT) nvs_put("pol", NULL, 0);
             else nvs_put("pol", &v, sizeof v);
             policy = v;
             policy_apply();
+        }
+        if (plc != POLICY_QUERY && phz != peer_hz) {
+            int16_t v = (int16_t)phz;
+            if (plc == POLICY_DEFAULT) nvs_put("peerhz", NULL, 0);
+            else nvs_put("peerhz", &v, sizeof v);
+            peer_hz = phz;
         }
         print_policy();
     } else if ((dhc = parse_devhz(line, &dhv)) != DEVHZ_BAD) {
@@ -1462,6 +1488,7 @@ static void run_cmd(const char *line) {
                 dev_set(&nodes, k, mac);
                 devs_save();
             }
+            if (peer_has(mac)) board_slots |= 1 << k;   // another board: capped from its first poke
             printf("POKING,%d," MACF "\n", DEV_NODE(k), MACA(mac));
         }
     } else {
@@ -1572,6 +1599,8 @@ static void settings_reset(void) {
     devhz_saved = 0;
     nvs_put("pol", NULL, 0);
     policy = POL_DEVICES | POL_BOARDS;
+    nvs_put("peerhz", NULL, 0);
+    peer_hz = PEERHZ_DEFAULT;
     led_save(NULL);
     snd_mode = MOTION_ALARM ? SND_ALARM : SND_BEEP;
     snd_vol = BUZZER_VOL;
@@ -1792,6 +1821,24 @@ static void control_task(void *arg) {
             print_sound();                   // so the PC sees a change it missed (e.g. a restart)
             print_out();
             if (sens_x100) print_sens();
+            {   // the same counters per second, for our reports (the hub prints them as SATS)
+                static uint32_t last[6], last_ms;
+                uint32_t cur[6] = { n_poke, n_ack, n_drop, n_qfull, n_apcap, n_tx_err };
+                uint32_t dt = now - last_ms;
+                if (last_ms && dt > 0) {
+                    uint16_t r[6];
+                    for (int i = 0; i < 6; i++) {
+                        uint32_t v = (uint32_t)((uint64_t)(cur[i] - last[i]) * 1000u / dt);
+                        r[i] = (uint16_t)(v > 65535 ? 65535 : v);
+                    }
+                    taskENTER_CRITICAL(&seen_mux);
+                    my_stats = (rep_stats_t){ r[0], r[1], r[2], r[3], r[4], r[5], (uint16_t)peer_hz };
+                    my_stats_ok = true;
+                    taskEXIT_CRITICAL(&seen_mux);
+                }
+                memcpy(last, cur, sizeof last);
+                last_ms = now;
+            }
             printf("STATS,%" PRId64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32
                    ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n", esp_timer_get_time(), n_poke,
                    n_tx_err, n_ack, n_ap, n_drop, n_qfull, n_reply, n_lost, n_apcap);
@@ -2089,6 +2136,8 @@ void app_main(void) {
     if (nvs_take("devhz", &dh, sizeof dh) && dh >= DEVHZ_MIN && dh <= DEVHZ_MAX) devhz_saved = dh;
     uint8_t pol;
     if (nvs_take("pol", &pol, sizeof pol) && pol <= (POL_DEVICES | POL_BOARDS)) policy = pol;
+    int16_t ph;
+    if (nvs_take("peerhz", &ph, sizeof ph) && ph >= PEERHZ_MIN && ph <= PEERHZ_MAX) peer_hz = ph;
 
     key_lock = xSemaphoreCreateMutex();
     configASSERT(key_lock);
@@ -2150,6 +2199,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
     ESP_ERROR_CHECK(esp_wifi_get_mac(WIFI_IF_STA, my_mac));
     poke_ta(my_mac, REPORT_NODE, rep_ta);
+    poke_tas_init(&my_tas, my_mac);          // before CSI starts: the callback reads it
     // 6 Mbps OFDM, so the AP's ACK is OFDM too (1 Mbps 11b ACKs have no CSI)
     ESP_ERROR_CHECK(esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_6M));
 

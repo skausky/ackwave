@@ -39,7 +39,7 @@ def main():
     assert len(blob) < 400_000, len(blob)
     assert f['header']['badge']['word'] in ('STILL', 'MOTION', 'CALIBRATING')
     assert f['score']['series'] and f['window'][1] > f['window'][0]
-    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto'}
+    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20}
     r0 = sl['settings']['rules'][0]                 # the old settings became the first alert rule
     assert r0['boards'] == [] and r0['need'] == 'any' and r0['where'] == 'any' and r0['buzz'], r0
     assert sent[:2] == ['SOUND', 'SENS'], "asks the board for its buzzer and threshold settings"
@@ -158,7 +158,7 @@ def main():
     saved = json.load(open(os.path.join(tmp, 'dashboard.json')))
     assert len(saved.pop('board_secret') or '0' * 64) == 64, "the boards' secret, if a board was seen"
     assert dict(saved, hub=None, rules=None) == {
-        'per_link': True, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto',
+        'per_link': True, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20,
         'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'},
         'notify': {'enabled': False, 'token': '', 'user': '', 'quiet_min': 10, 'max_day': 50, 'hours': None,
                    'urgent': False, 'offline': True, 'zones_only': False}}
@@ -706,6 +706,54 @@ def board_controls(tmp):
     assert d.slow(30)['sat_settings'][B]['HW']['buzzer'] is None
 
 
+def board_links_crowd(tmp):
+    """Links between boards: each board's counters per second (SATS, from its
+    reports) on Diagnostics, compared with the setting off and on; the rate per
+    board link goes out with the poke policy (4-number form only to firmware
+    that reports it); a weak router link with board links on says why."""
+    from analyze import parse_line
+    B = _mac(0x24, 0x0a, 0xc4, 0x12, 0x50, 0x01)
+    O = _mac(0x24, 0x0a, 0xc4, 0x12, 0x50, 0x02)          # an older board: no SATS
+    sent = []
+    d = Dashboard(State(60), send=sent.append, settings=os.path.join(tmp, 'crowd.json'))
+    assert parse_line('POLICY,1,1,20')[1] == dict(devices=True, boards=True, peer_hz=20)
+    assert parse_line('POLICY,1,0')[1]['peer_hz'] is None and parse_line('POLICY,1,1,x') is None
+    assert parse_line(f'SATS,{B},1,2,3') is None and parse_line(f'SATS,{B},1,2,3,4,5,6,-7') is None
+    for m in (B, O):
+        d.feed(f'SAT,{m},-41,7,2,20,15,96,-57,2,3600\n')
+        d.feed(f'SATC,{m},1,1,0,200,beep,2,2700,status,40,strength,ff0000,off,60,\n')
+    d.cfg['peer_links'] = False
+    d.feed(f'SATS,{B},300,290,800,0,10,0,20\n')
+    d.cfg['peer_links'] = True
+    d.feed(f'SAT,{B},-41,8,6,20,15,31,-57,4,3610\n')        # weak now: 31 ACK/s
+    d.feed(f'SATS,{B},300,120,4100,25,10,2,20\n')
+    b = next(x for x in d.slow(30)['boards'] if x['mac'] == B)
+    assert b['counters'] == dict(poke=300, ack=120, drop=4100, qfull=25, apcap=10, tx_err=2, peer_hz=20), b['counters']
+    assert b['cmp']['off']['acks'] == 96 and b['cmp']['on']['acks'] == 31 and b['cmp']['on']['drop'] == 4100, b['cmp']
+    assert b['crowd'] and b['weak'], b
+    o = next(x for x in d.slow(30)['boards'] if x['mac'] == O)
+    assert o['counters'] is None and not o['crowd']
+    d.cfg['peer_links'] = False                              # links off: a weak link is not blamed on them
+    assert not next(x for x in d.slow(30)['boards'] if x['mac'] == B)['crowd']
+    d.cfg['peer_links'] = True
+    # the rate per board link: a choice, saved, and sent with the policy
+    assert not d.command({'cmd': 'peer_hz', 'hz': 7})[0] and not d.command({'cmd': 'peer_hz', 'hz': '20'})[0]
+    assert d.command({'cmd': 'peer_hz', 'hz': 40})[0] and d.cfg['peer_hz'] == 40
+    with open(os.path.join(tmp, 'crowd.json')) as f:
+        assert json.load(f)['peer_hz'] == 40
+    d.feed('POLICY,1,1,20\n')                                # the hub says its own (newer firmware)
+    d._peer_at = 0.0
+    d.tick()
+    assert 'POLICY,1,1,40' in sent, sent[-6:]
+    assert f'SATCMD,{B},POLICY,1,1,40' in sent, sent[-6:]
+    assert not any(c.startswith(f'SATCMD,{O},POLICY') for c in sent), 'an older board already matches (devices, boards)'
+    d.feed(f'SATC,{O},1,0,0,200,beep,2,2700,status,40,strength,ff0000,off,60,\n')   # it differs: the old form
+    d._peer_at = 0.0
+    d.tick()
+    asked = [ln for _t, m, ln, _w in d.policy_log if m == O]          # queued behind what it was sent before
+    assert asked == ['POLICY,1,1'], asked
+
+
 def device_alerts(tmp):
     """A wire of the hub's that moves (here a device link) makes the hub
     'moving' for the alert rules (light, and the board's LED and buzzer via
@@ -834,6 +882,7 @@ def pages_and_debug(tmp):
     map_merges(tmp)
     other_boards(tmp)
     board_controls(tmp)
+    board_links_crowd(tmp)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

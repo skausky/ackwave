@@ -556,8 +556,33 @@ static inline int parse_devhz(const char *line, int *hz) {
 //   POLICY                 report it (POLICY,<devices 0/1>,<boards 0/1>)
 //   POLICY,<d>,<b>         devices: poke devices at all; boards: poke other ackwave boards
 //   POLICY,default         both allowed
+//   POLICY,<d>,<b>,<hz>    ...and pokes to each other board at most <hz>/s (PEERHZ_*)
 enum { POL_DEVICES = 1, POL_BOARDS = 2 };              // the poke policy (POLICY): what the board may poke
 enum { POLICY_BAD = -1, POLICY_QUERY = 0, POLICY_SET, POLICY_DEFAULT };
+#define PEERHZ_DEFAULT 20          // pokes/s to each other board: a board link needs no more,
+#define PEERHZ_MIN     1           // and every board on the channel hears them all (2026-12-05)
+#define PEERHZ_MAX     200
+// As parse_policy, and *hz = the board-link rate when the line gives one
+// (POLICY,default: PEERHZ_DEFAULT), else left as it was.
+static inline int parse_policy(const char *line, int *bits);
+static inline int parse_policy_hz(const char *line, int *bits, int *hz) {
+    if (!line || strncmp(line, "POLICY,", 7) != 0) return parse_policy(line, bits);
+    const char *s = line + 7;
+    if (strncmp(s, "default", 7) == 0) {
+        int r = parse_policy(line, bits);
+        if (r == POLICY_DEFAULT) *hz = PEERHZ_DEFAULT;
+        return r;
+    }
+    if ((s[0] != '0' && s[0] != '1') || s[1] != ',' || (s[2] != '0' && s[2] != '1')) return POLICY_BAD;
+    if (s[3] != ',') return parse_policy(line, bits);
+    const char *q = s + 4;
+    int v = 0, digits = 0;
+    while (*q >= '0' && *q <= '9' && digits < 4) { v = v * 10 + (*q++ - '0'); digits++; }
+    if (!digits || !(*q == '\0' || *q == '\r' || *q == '\n') || v < PEERHZ_MIN || v > PEERHZ_MAX) return POLICY_BAD;
+    *bits = (s[0] == '1' ? POL_DEVICES : 0) | (s[2] == '1' ? POL_BOARDS : 0);
+    *hz = v;
+    return POLICY_SET;
+}
 static inline int parse_policy(const char *line, int *bits) {
     if (!line || strncmp(line, "POLICY", 6) != 0) return POLICY_BAD;
     const char *s = line + 6;
@@ -586,6 +611,28 @@ static inline int poke_sched_step(poke_sched_t *p, int ap_hz, int dev_hz) {
     if (p->ap >= 1000) { p->ap -= 1000; return 0; }
     if (p->dev >= 1000) { p->dev -= 1000; return 1; }
     return -1;
+}
+
+// Pokes to other boards, capped per board link (POLICY's <hz>): a token bucket
+// per device slot, filled every 1 ms tick. A board's turn with no token left
+// rests (no frame at all), so turning board links on costs the channel at most
+// <hz> exchanges per board link, and the devices' share of turns shrinks
+// rather than growing. Every board on the channel hears every one of these
+// exchanges (2 frames), so this is airtime and CPU on every board at once.
+typedef struct { uint16_t credit[MAX_DEVS]; } peer_cap_t;
+static inline void peer_cap_tick(peer_cap_t *c, int hz) {
+    for (int k = 0; k < MAX_DEVS; k++) {
+        int v = c->credit[k] + (hz > 0 ? hz : 0);
+        c->credit[k] = (uint16_t)(v > 1000 ? 1000 : v);    // at most one poke saved up
+    }
+}
+// May the device-turn target `node` go now? board_slots: bit k = slot k holds a board.
+static inline bool peer_cap_take(peer_cap_t *c, int node, int board_slots) {
+    int k = node - MAX_APS;
+    if (k < 0 || k >= MAX_DEVS || !((board_slots >> k) & 1)) return true;   // a router or a device: never capped
+    if (c->credit[k] < 1000) return false;
+    c->credit[k] -= 1000;
+    return true;
 }
 
 // ---------- The light output (OUT) ----------
@@ -891,7 +938,7 @@ typedef struct {
 //  - links (every report): each link's target, and its short and long scores
 //    relative to the board's quiet level (x20, so 20 = at the quiet level)
 //  - survey (every 10 s): who the board hears and how strongly (the map lays itself out)
-enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6 };
+enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7 };
 enum { RL_ACK = 1, RL_AP = 2, RL_DEVICE = 4 };           // link flags
 enum { RS_ROUTER = 0, RS_BOARD = 1, RS_DEVICE = 2 };     // survey kinds
 #define REP_LINKS_MAX 12
@@ -913,6 +960,10 @@ typedef struct {
     uint8_t n_slots, slot[4][6];  // MAC of each poke slot in use (MAX_DEVS)
 } rep_cfg_t;
 #define REP_CFG_LEN 19          // + 6 per slot
+// Its counters (STATS, as /s over the last 5 s): pokes sent, ACKs matched, frames
+// dropped as not ours, queue full, own frames thinned, send errors; and its board-link cap
+typedef struct { uint16_t poke, ack, drop, qfull, apcap, tx_err, peer_hz; } rep_stats_t;
+#define REP_STATS_LEN 14
 
 typedef struct {
     int n_links, n_seen;
@@ -927,6 +978,8 @@ typedef struct {
     int16_t ml_f[8];            // and the 8 features x1000 (the PC records clips from them)
     bool has_cfg;               // its settings and poke slots (TLV_CONFIG; not with the survey: size)
     rep_cfg_t cfg;
+    bool has_stats;             // its counters, per second over its last 5 s (TLV_STATS; with the config)
+    rep_stats_t st;
 } rep_extra_t;
 
 static inline uint8_t rep_k20(float score, float floor) {
@@ -1025,6 +1078,11 @@ static inline int build_report(uint8_t out[REPORT_MAX_LEN], const uint8_t me[6],
         m[n++] = (uint8_t)ns;
         for (int i = 0; i < ns; i++) { memcpy(m + n, c->slot[i], 6); n += 6; }
     }
+    if (x && x->has_stats && x->n_seen == 0) {  // with the config, never with the survey (size)
+        const uint16_t v[7] = { x->st.poke, x->st.ack, x->st.drop, x->st.qfull, x->st.apcap, x->st.tx_err, x->st.peer_hz };
+        m[n++] = TLV_STATS; m[n++] = REP_STATS_LEN;
+        for (int i = 0; i < 7; i++) { m[n++] = (uint8_t)v[i]; m[n++] = (uint8_t)(v[i] >> 8); }
+    }
     if (x && x->n_seen > 0) {
         int k = x->n_seen < REP_SEEN_MAX ? x->n_seen : REP_SEEN_MAX;
         m[n++] = TLV_SURVEY; m[n++] = (uint8_t)(8 * k);
@@ -1082,6 +1140,7 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
         x->has_breath = false;
         x->has_ml = false;
         x->has_cfg = false;
+        x->has_stats = false;
         for (int i = REPORT_LEN; i + 2 <= mlen;) {
             int tag = m[i], tl = m[i + 1];
             const uint8_t *v = m + i + 2;
@@ -1119,6 +1178,13 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
                     memcpy(c->slot[k], v + REP_CFG_LEN + 6 * k, 6);
                     c->n_slots++;
                 }
+            }
+            else if (tag == TLV_STATS && tl >= REP_STATS_LEN) {
+                uint16_t w[7];
+                for (int k = 0; k < 7; k++) w[k] = (uint16_t)(v[2 * k] | v[2 * k + 1] << 8);
+                x->has_stats = true;
+                x->st.poke = w[0]; x->st.ack = w[1]; x->st.drop = w[2]; x->st.qfull = w[3];
+                x->st.apcap = w[4]; x->st.tx_err = w[5]; x->st.peer_hz = w[6];
             }
             else if (tag == TLV_SURVEY)
                 for (int k = 0; k + 8 <= tl && x->n_seen < REP_SEEN_MAX; k += 8) {
@@ -1445,6 +1511,28 @@ static inline bool is_ack_to(const uint8_t *f, int len, const uint8_t me[6]) {
 
 enum { CSI_REPLY = -2, CSI_DROP = -1, CSI_KIND_AP = 0, CSI_KIND_ACK = 1 };
 
+// Our made-up poke addresses, worked out once (they depend only on our MAC):
+// the Wi-Fi callback then tells ours from another board's with two byte
+// compares and a table of 4-byte tails, instead of hashing every node for
+// every frame. Boards from one batch share the first two bytes, so another
+// board's pokes and the ACKs to them got the full 12-hash search each time.
+typedef struct { uint8_t pre[2]; uint32_t tail[MAX_NODES + 1]; } poke_tas_t;   // + REPORT_NODE
+static inline void poke_tas_init(poke_tas_t *p, const uint8_t me[6]) {
+    uint8_t ta[6];
+    for (int n = 0; n <= MAX_NODES; n++) {
+        poke_ta(me, n, ta);
+        p->tail[n] = (uint32_t)ta[2] << 24 | (uint32_t)ta[3] << 16 | (uint32_t)ta[4] << 8 | ta[5];
+    }
+    p->pre[0] = ta[0]; p->pre[1] = ta[1];
+}
+// As poke_ta_node: the node whose poke TA is dmac, or -1
+static inline int poke_tas_node(const poke_tas_t *p, const uint8_t *dmac) {
+    if (!dmac || dmac[0] != p->pre[0] || dmac[1] != p->pre[1]) return -1;
+    uint32_t t = (uint32_t)dmac[2] << 24 | (uint32_t)dmac[3] << 16 | (uint32_t)dmac[4] << 8 | dmac[5];
+    for (int n = 0; n < MAX_NODES; n++) if (p->tail[n] == t) return n;
+    return -1;
+}
+
 typedef struct {
     int      node;          // node index the ACK is expected from, -1 = none
     uint32_t sent_us;       // when the poke was handed to the driver
@@ -1454,10 +1542,14 @@ typedef struct {
 // reports, me = our MAC, now_us = callback time. An ACK must be addressed to
 // the poke TA of the node we're waiting on, non-HT, and inside the window
 // (a sanity check only; dmac already identifies it). Consumes the poke.
-static inline int classify_csi(const node_table_t *t, poke_state_t *pk,
-                               const uint8_t *mac, const uint8_t *dmac,
-                               const uint8_t me[6], int sig_mode, int len,
-                               uint32_t now_us, uint32_t win_us, int *node_out) {
+// With the poke addresses worked out (poke_tas_init): the Wi-Fi callback's version.
+// A frame that is neither from a node of ours nor to one of our poke addresses
+// (another board's pokes and the ACKs to them, everyone else's traffic) is
+// dropped after the node search and two byte compares, before anything is copied.
+static inline int classify_csi_tas(const node_table_t *t, poke_state_t *pk, const poke_tas_t *tas,
+                                   const uint8_t *mac, const uint8_t *dmac, int sig_mode, int len,
+                                   uint32_t now_us, uint32_t win_us, int *node_out) {
+    bool ours = dmac && dmac[0] == tas->pre[0] && dmac[1] == tas->pre[1];   // maybe to one of our poke TAs
     int idx = node_find(t, mac);
     if (idx >= 0) {                                 // frame sent by a known node
         *node_out = idx;
@@ -1465,18 +1557,30 @@ static inline int classify_csi(const node_table_t *t, poke_state_t *pk,
         // answering a poke (some routers send a deauth, retried ~6 times
         // since nobody ACKs it). Same path and moment as the ACK, so it
         // adds nothing; count it, don't stream it.
-        if (poke_ta_node(me, dmac) >= 0) return CSI_REPLY;
+        if (ours && poke_tas_node(tas, dmac) >= 0) return CSI_REPLY;
         return CSI_KIND_AP;
     }
+    if (!ours) return CSI_DROP;                     // not ours at all: the cheap way out
     int want = pk->node;
     int32_t dt = (int32_t)(now_us - pk->sent_us);   // wrap-safe
-    if (want >= 0 && poke_ta_node(me, dmac) == want && sig_mode == 0 && len >= 128 &&
-        dt >= 0 && (uint32_t)dt <= win_us) {
-        pk->node = -1;                              // at most one ACK per poke
-        *node_out = want;
-        return CSI_KIND_ACK;
+    if (want >= 0 && want < MAX_NODES && sig_mode == 0 && len >= 128 && dt >= 0 && (uint32_t)dt <= win_us) {
+        uint32_t tl = (uint32_t)dmac[2] << 24 | (uint32_t)dmac[3] << 16 | (uint32_t)dmac[4] << 8 | dmac[5];
+        if (tl == tas->tail[want]) {                // the one ACK we wait for: one compare
+            pk->node = -1;                          // at most one ACK per poke
+            *node_out = want;
+            return CSI_KIND_ACK;
+        }
     }
     return CSI_DROP;
+}
+
+static inline int classify_csi(const node_table_t *t, poke_state_t *pk,
+                               const uint8_t *mac, const uint8_t *dmac,
+                               const uint8_t me[6], int sig_mode, int len,
+                               uint32_t now_us, uint32_t win_us, int *node_out) {
+    poke_tas_t tas;
+    poke_tas_init(&tas, me);
+    return classify_csi_tas(t, pk, &tas, mac, dmac, sig_mode, len, now_us, win_us, node_out);
 }
 
 // ---------- Own-traffic cap ----------
