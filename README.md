@@ -344,6 +344,9 @@ SAT,<mac>,<rssi>,<seq>,<flags>,<short×50/thr>,<long×50/thr>,<router acks/s>,<r
                     the hub: another board's verdict, from its sealed report (flags: 1 motion, 2 calibrated, 4 weak link)
 SATL,<mac>,<target>:<flags>:<short×20>:<long×20>,...   the hub: that board's links (× its quiet level)
 SURV,<mac>,<who>:<0 router|1 board|2 device>:<rssi>,...   the hub: who that board hears, every 10 s
+SATS,<mac>,<pokes>,<acks>,<dropped>,<queue_full>,<own_thinned>,<tx_err>,<board-link hz>   the hub: that board's
+                    STATS counters per second (its last 5 s), every 10 s; Diagnostics shows them per board
+POLICY,<devices 0|1>,<boards 0|1>,<board-link hz>   what the board may poke, every 5 s
 SEAL,<bad>,<replayed>   the hub: reports that didn't open or weren't newer (only once any)
 PROBE,...                                        only with CSI_PROBE=1
 ```
@@ -386,6 +389,9 @@ LEDSET,default  back to the build's (status, LED_BRIGHT, strength, red)
 KEY,<32 hex>    this board's own key (saved; the dashboard sends it); KEY,clear forgets it; KEY reports it
 PEERKEY,<mac>,<32 hex>   the hub: another board's key (8 at most); PEERKEY,<mac>,clear; PEERKEY,clear
 HUB,<mac>       send reports to this hub (saved); HUB,clear sends none; HUB reports it
+POLICY,<d>,<b>[,<hz>]   what the board may poke (saved): devices, other boards, and at most <hz>
+                pokes/s to each other board (1-200, default 20: every board on the channel hears
+                every board link, so more crowds the routers' links); POLICY,default; POLICY reports it
 ```
 
 Commands and keys travel only over USB, never over the air.

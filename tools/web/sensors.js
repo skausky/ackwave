@@ -73,6 +73,7 @@
     const qv = quality(b);
     const bad = Object.entries(st || {}).filter(([, v]) => v.state === 'failed').map(([k]) => SET_NAME[k] || k);
     const problem = state === 'gone' ? 'not heard: check its power and range'
+      : (qv.q === 'poor' || state === 'weak') && b.crowd ? 'weak link to its router: links between boards may be crowding the channel (Settings > Your boards)'
       : qv.q === 'poor' && state !== 'weak' ? 'weak link to its router: movement may be missed'
       : bad.length ? `settings not confirmed: ${bad.join(', ')}`
       : b.reports_cfg === false ? 'older firmware: reflash it over USB' : '';
@@ -119,6 +120,7 @@
       ...lines,
       wires.length ? el('div', { className: 'ov-wchips' }, ...wires) : null,
       el('div', { className: `small sn-q ${qv.q}`, textContent: `Router link: ${qv.text}${b.via === 'usb' ? ' · on USB' : ''}` }),
+      b.crowd && qv.q === 'poor' ? el('div', { className: 'small err', textContent: 'links between boards may be crowding the channel: every board hears every board link (Settings > Your boards; Diagnostics compares on and off)' }) : null,
       b.pokes && b.pokes.length ? el('div', { className: 'small muted', textContent: `pokes: ${b.pokes.join(', ')}` }) : null,
       b.policy ? el('div', { className: 'small sn-policy', textContent: `being brought in line: ${b.policy}` }) : null,
       sets.length || b.reports_cfg === false ? el('div', { className: 'sn-sets' }, ...sets,
@@ -135,7 +137,8 @@
     return (sl.bstates || []).map((b) => {
       const mac = b.key.startsWith('sat:') ? b.key.slice(4) : null;
       const extra = mac ? boards[b.key] || {} : {};
-      return make(Object.assign({}, b, { pokes: extra.pokes, policy: extra.policy, reports_cfg: mac ? extra.reports_cfg : undefined }), now[b.key],
+      const crowd = mac ? extra.crowd : (sl.hub_board || {}).crowd;
+      return make(Object.assign({}, b, { pokes: extra.pokes, policy: extra.policy, reports_cfg: mac ? extra.reports_cfg : undefined, crowd }), now[b.key],
         mac ? (sl.sat_settings || {})[mac] : null, mac ? (sl.sat_cmds || {})[mac] : null);
     });
   }

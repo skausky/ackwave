@@ -75,6 +75,8 @@ GRID_C = '#2a313a'                              # grid lines, borders, hover
 SEL_C = '#2f3a46'                               # selected button / row
 HEAD_C = '#222932'                              # table header
 POKE_C = '#5fd4d0'                              # devices being poked
+STAT_RATES = ('poke', 'ack', 'drop', 'qfull', 'apcap', 'tx_err')   # STATS counters shown per second
+
 WINDOWS = (30.0, 120.0, 600.0)                  # selectable detail windows (s)
 BRIEF_S = 2.0                                   # as record.py: shorter = brief blip
 SOUND_MODES = ('off', 'beep', 'alarm')                 # the board's buzzer modes (SOUND)
@@ -293,6 +295,7 @@ class State:
         self.hops = []
         self.nodes, self.channel, self.stats, self.me = {}, None, None, None
         self.overload = None                     # the board's own drops per second (STATS deltas)
+        self.rates = None                        # all its counters per second (STATS deltas): Diagnostics
         self.last_ts = None
         self.now = 0.0
         self.n_lines = 0
@@ -366,6 +369,8 @@ class State:
                 # frames the board itself threw away each second: its queue, its USB
                 self.overload = dict(qfull_s=round((d['qfull'] - prev['qfull']) / dt),
                                      lost_s=round((d['lost'] - prev['lost']) / dt), t=self.now)
+            if dt > 0 and all(d[k] >= prev.get(k, 0) for k in STAT_RATES):
+                self.rates = {k: round((d[k] - prev[k]) / dt) for k in STAT_RATES}
         elif kind == 'state':
             self.board_states.append((self.now, d['motion']))
             self.board_motion = d['motion']

@@ -58,7 +58,7 @@ import triggers
 import selfcheck
 import sensors
 from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTERNS, LONG_C, MOTION_C,
-                 SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, WINDOWS, State, reader, thin)
+                 SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, STAT_RATES, WINDOWS, State, reader, thin)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
@@ -108,6 +108,8 @@ OVERLOAD_DROPS_S = 100                         # hub frames thrown away per seco
 SAT_GONE_S = 10                                # another board not heard this long: gone
 SAT_MAX = 16
 PEER_POKE_MAX, PEER_MIN_RSSI = 3, -82          # each board pokes up to 3 other boards it hears this well
+PEER_HZ, PEER_HZ_CHOICES = 20, (10, 20, 40, 100)   # pokes/s each board sends each other board (POLICY's rate)
+CMP_KEEP = 60                                    # counter samples kept per board, links on / off (10 min of SATS)
 PEER_RETRY_S, PEER_TRIES = 120, 3              # a poke that didn't take: tried again after 2 min, 3 times at most
 OUT_MODES = ('off', 'motion', 'on')
 
@@ -326,6 +328,8 @@ class Dashboard:
         self._rec_sent = set()           # boards sent their recommended settings since they (re)started
         self.sat_cfg = {}                # MAC -> what the board itself says it is set to, and what its slots poke (SATC)
         self.hub_pol = None              # the hub's own poke policy as it says (POLICY lines; newer firmware)
+        self.sat_stats = {}              # MAC -> its counters per second (SATS, every 10 s; newer firmware)
+        self.link_cmp = {}               # 'hub' / MAC -> {links on?: deque of samples}: router ACK/s and counters
         self._cfg_fix_at = {}            # (board, kind) -> when a setting the board doesn't show was sent again
         self.follow = None               # a network switch waiting for the other boards to confirm
         self._overload_said = False      # "Hub overloaded" said, until it recovers
@@ -407,7 +411,7 @@ class Dashboard:
         self.version = 0                         # bumps on every line fed
         self.settings_path = settings
         self.cfg = dict(SETTINGS, tz='', clock='auto', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, hub=None, paired=[],
-                        house_rule='confirm', house_off=[], rules=None, board_cfg={})   # house_off: boards that don't count   # sound, sens: kept on the board; None = its own
+                        peer_hz=PEER_HZ, house_rule='confirm', house_off=[], rules=None, board_cfg={})   # house_off: boards that don't count   # sound, sens: kept on the board; None = its own
         # Device links that drive the alerts (light, buzzer, LED) besides the board:
         # src -> True once that link's slow window confirmed its current motion
         self.confirmed = {}
@@ -473,6 +477,8 @@ class Dashboard:
         if isinstance(pr, list) and len(pr) <= SAT_MAX:
             self.cfg['paired'] = sorted({m.lower() for m in pr if isinstance(m, str) and MAC_RE.fullmatch(m)})
         self.cfg['peer_links'] = bool(self.cfg.get('peer_links', True))
+        if got.get('peer_hz') in PEER_HZ_CHOICES:
+            self.cfg['peer_hz'] = got['peer_hz']
         bc = got.get('board_cfg')                # each board's settings as you last set them (applied again after a restart)
         if isinstance(bc, dict) and len(bc) <= SAT_MAX:
             self.cfg['board_cfg'] = {m.lower(): {k: v for k, v in d.items() if k in BOARD_CFG_KINDS and isinstance(v, str)
@@ -1180,6 +1186,36 @@ class Dashboard:
         if o:
             self._overload_said = bad or (self._overload_said and (o['qfull_s'] + o['lost_s']) > OVERLOAD_DROPS_S / 4)
 
+    def _sat_stats_line(self, line):
+        """SATS: a board's counters per second (newer firmware, every 10 s), and its
+        board-link rate as it applies it."""
+        ev = parse_line(line)
+        if not ev or ev[1]['mac'] not in self.sats:
+            return
+        d, now = ev[1], time.time()
+        self.sat_stats[d['mac']] = dict(d, at=now)
+        self._cmp_note(d['mac'], dict({k: d[k] for k in STAT_RATES}, acks=self.sats[d['mac']].get('acks', 0)))
+
+    def _cmp_note(self, key, sample):
+        """One sample of a board's router ACK/s and counters, filed under whether
+        links between boards are on now: Diagnostics compares the two."""
+        on = bool(self.cfg.get('peer_links', True))
+        self.link_cmp.setdefault(key, {}).setdefault(on, deque(maxlen=CMP_KEEP)).append(dict(sample, t=time.time()))
+
+    def _cmp_view(self, key):
+        """Means of the last samples with board links off and on (None: none yet)."""
+        out = {}
+        for on, q in self.link_cmp.get(key, {}).items():
+            if q:
+                out['on' if on else 'off'] = dict({k: round(sum(x.get(k, 0) for x in q) / len(q))
+                                                   for k in ('acks',) + STAT_RATES}, n=len(q))
+        return out or None
+
+    def _crowded(self, weak, acks, rssi):
+        """A router link gone weak while links between boards are on: likely the
+        boards crowding the channel (every board hears every board link)."""
+        return bool(self.cfg.get('peer_links', True)) and (bool(weak) or acks < 50) and rssi >= -85
+
     def _sats_gone(self):
         """A board that went quiet: its open motion period ends when it was last heard."""
         now = time.time()
@@ -1217,8 +1253,19 @@ class Dashboard:
                             up_s=d['up_s'], heard_s=round(now - d['at'], 1), rssi=d['rssi'],
                             since=r2(d['since']), via=d.get('via', 'air'),
                             pokes=self._sat_pokes(mac, now), policy=self.sat_policy_state.get(mac),
+                            counters=self._sat_counters(mac, now), cmp=self._cmp_view(mac),
+                            crowd=not gone and d['calibrated'] and self._crowded(d['weak'], d['acks'], d['router_rssi']),
                             reports_cfg=bool(self.sat_cfg.get(mac) and now - self.sat_cfg[mac]['at'] < 60)))
         return out
+
+    def _sat_counters(self, mac, now):
+        """Its counters per second: its own reports (SATS), or its STATS lines on USB here."""
+        st = self.sat_stats.get(mac)
+        if st and now - st['at'] < 30:
+            return {k: st[k] for k in STAT_RATES + ('peer_hz',)}
+        ob = self.others.get(mac)
+        r = ob.s.rates if ob is not None and ob.send else None
+        return dict(r) if r else None
 
     def _sat_pokes(self, mac, now):
         """What a board says it pokes now (not what was asked): each link it reports, named."""
@@ -1242,7 +1289,10 @@ class Dashboard:
         return dict(mac=mac, name=self._act_board_name('hub'), nick=self.cfg['board_names'].get(mac, '') if mac else '',
                     state='gone' if stale and s.wall_off is not None else 'waiting' if stale else
                     'calibrating' if s.det.floor <= 0 else 'motion' if self._motion_now() else 'still',
-                    level=round(a['pct'] / 100, 2) if a else 0, acks=round(s.rate((0, 1))) if s.now else 0)
+                    level=round(a['pct'] / 100, 2) if a else 0, acks=round(s.rate((0, 1))) if s.now else 0,
+                    counters=dict(s.rates, peer_hz=(self.hub_pol or {}).get('peer_hz')) if s.rates and not stale else None,
+                    cmp=self._cmp_view('hub'),
+                    crowd=not stale and s.det.floor > 0 and s.now and self._crowded(False, round(s.rate((0, 1))), 0))
 
     def _link_key(self, src):
         if src < MAX_APS:
@@ -1442,6 +1492,9 @@ class Dashboard:
                     self.hub_pol = dict(ev[1], at=time.time())
             elif line.startswith(('SATL,', 'SURV,')):
                 self._sat_extra(line)
+            elif line.startswith('SATS,'):
+                self._sat_stats_line(line)
+
             if self.pair.feed(line) or line.startswith('ME,'):
                 self._pair_cmds()
             if line.startswith('DEV,'):                 # a device heard for the first time
@@ -1454,6 +1507,8 @@ class Dashboard:
                 if len(p) > 3 and p[3] in ('csa', 'scan') and self.s.channel and p[2] != str(self.s.channel[0]):
                     self._event('network', f"Router channel {self.s.channel[0]} → {p[2]}", 'hub', important=True)
             self.s.feed(line)
+            if line.startswith('STATS,') and self.s.rates:   # the hub's own counters: kept for links on / off
+                self._cmp_note('hub', dict(self.s.rates, acks=round(self.s.rate((0, 1))) if self.s.now else 0))
             self.version += 1
             if time.monotonic() - getattr(self, '_track_at', 0.0) >= 0.5:   # twice a second, like the page
                 self._track_at = time.monotonic()
@@ -2307,19 +2362,29 @@ class Dashboard:
         """The poke policy kept ON each board too (newer firmware: POLICY, saved there), so a
         restart or a Pi that is away never brings back pokes the settings don't allow."""
         want = self._fw_policy(pol)
+        hz = self.cfg.get('peer_hz', PEER_HZ)
         line = f'POLICY,{int(want[0])},{int(want[1])}'
         hp = self.hub_pol
-        if hp and now - hp['at'] < 30 and (hp['devices'], hp['boards']) != want \
-                and now - self._sat_policy_at.get(('hub', line), 0.0) >= 30:
-            self._sat_policy_at[('hub', line)] = now
-            self.s.outbox.append(line)
-            self.policy_log.append((now, 'hub', line, 'poke policy on the board'))
+        if hp and hp.get('peer_hz') is not None:       # newer firmware: the board-link rate goes with it
+            hline = f'{line},{hz}'
+            off = (hp['devices'], hp['boards'], hp['peer_hz']) != want + (hz,)
+        else:
+            hline, off = line, bool(hp) and (hp['devices'], hp['boards']) != want
+        if hp and now - hp['at'] < 30 and off \
+                and now - self._sat_policy_at.get(('hub', hline), 0.0) >= 30:
+            self._sat_policy_at[('hub', hline)] = now
+            self.s.outbox.append(hline)
+            self.policy_log.append((now, 'hub', hline, 'poke policy on the board'))
         for sat in live:
             c = self.sat_cfg.get(sat)
-            if c and now - c['at'] < 60 and (c['devices'], c['boards']) != want \
-                    and now - self._sat_policy_at.get((sat, line), 0.0) >= 30:
-                self._sat_policy_at[(sat, line)] = now
-                self._sat_order(sat, line, 'poke policy on the board', now)
+            st = self.sat_stats.get(sat)
+            has_hz = bool(st and now - st['at'] < 60)  # it reports its rate: newer firmware, takes the 4-number form
+            sline = f'{line},{hz}' if has_hz else line
+            off = c and ((c['devices'], c['boards']) != want or (has_hz and st['peer_hz'] != hz))
+            if c and now - c['at'] < 60 and off \
+                    and now - self._sat_policy_at.get((sat, sline), 0.0) >= 30:
+                self._sat_policy_at[(sat, sline)] = now
+                self._sat_order(sat, sline, 'poke policy on the board', now)
 
     @staticmethod
     def _fw_policy(pol):
@@ -2866,6 +2931,13 @@ class Dashboard:
                 self._clock_apply()                      # automatic follows the zone
                 self._save_settings()
                 msg = f"Time zone: {name.replace('_', ' ')}" if name else f"Time zone: automatic ({(PC_TZ or 'this system').replace('_', ' ')})"
+            elif what == 'peer_hz':                      # pokes/s each board sends each other board
+                if c.get('hz') not in PEER_HZ_CHOICES:
+                    return False, f"one of {', '.join(map(str, PEER_HZ_CHOICES))}"
+                self.cfg['peer_hz'] = c['hz']
+                self._save_settings()
+                self._peer_at = 0.0                      # sent with the poke policy at the next tick
+                msg = f"Links between boards: at most {c['hz']} pokes/s each (sent to every board)"
             elif what == 'settings':
                 changed = {k: bool(v) for k, v in c.items() if k in SETTINGS}
                 if not changed:

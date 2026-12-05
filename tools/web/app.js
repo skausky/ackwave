@@ -656,15 +656,31 @@ function renderBoards() {
         el('div', { className: 'bt-fill', style: `width:${pct}%` })),
       el('div', { className: 'muted small', textContent: sub }),
       isHub || ['unpaired', 'quiet'].includes(b.state) ? null : el('div', { className: 'muted small', textContent:
-        `router ${b.acks}/s · ${b.router_rssi} dBm${b.weak ? ' · weak link' : ''} · ${b.via === 'usb' ? 'on USB' : `heard at ${b.rssi} dBm, sealed`}` }),
+        `router ${b.acks}/s · ${b.router_rssi} dBm${b.weak ? (b.crowd ? ' · weak link: board links may be crowding the channel' : ' · weak link') : ''} · ${b.via === 'usb' ? 'on USB' : `heard at ${b.rssi} dBm, sealed`}` }),
       isHub || ['unpaired', 'quiet', 'gone'].includes(b.state) ? null : el('div', { className: 'small' + (b.policy ? ' warn' : ' muted'),
         title: 'What the board itself reports poking now (a poke that never answers is counted, but has no name)', textContent:
         (b.pokes && b.pokes.length ? `pokes ${b.pokes.join(', ')}` : 'pokes no devices or boards')
         + (b.links > (b.pokes || []).length ? ` · ${b.links - (b.pokes || []).length} slot${b.links - (b.pokes || []).length > 1 ? 's' : ''} not answering` : '')
         + (b.policy ? ` · being stopped (${b.policy})` : '') }),
+      counterLines(b),
       ['unpaired', 'quiet'].includes(b.state) ? null : actLine);
   };
   $('#boards').replaceChildren(...(hub ? [tile(hub, true)] : []), ...bs.map((b) => tile(b, false)));
+}
+
+// A board's counters per second (its STATS, or SATS from its reports), and the same
+// with links between boards off vs on (kept on the Pi, last 10 min of each)
+const CNT = [['poke', 'pokes'], ['ack', 'ACKs'], ['drop', 'dropped (not ours)'], ['qfull', 'queue full'], ['apcap', 'own frames thinned'], ['tx_err', 'send errors']];
+function counterLines(b) {
+  const c = b.counters, cm = b.cmp;
+  if (!c && !cm) return null;
+  const fmt = (o) => CNT.map(([k, t]) => `${t} ${o[k] ?? '–'}`).join(' · ');
+  const rows = [];
+  if (c) rows.push(el('div', { className: 'muted small', title: 'Per second, over the board\'s last 5 s', textContent: `/s: ${fmt(c)}${c.peer_hz ? ` · board links ≤ ${c.peer_hz}/s each` : ''}` }));
+  if (cm) for (const k of ['off', 'on']) if (cm[k]) {
+    rows.push(el('div', { className: 'muted small', textContent: `board links ${k} (${cm[k].n} samples): router ${cm[k].acks} ACK/s · ${fmt(cm[k])}` }));
+  }
+  return el('div', { className: 'bt-counters' }, ...rows);
 }
 
 // ---------------------------------------------------------------- the live stream
@@ -1580,6 +1596,8 @@ function renderHouse() {
   $('#house-state').textContent = `${h.boards} boards`;
   const devOff = !!(slow.devices && slow.devices.mode === 'off'), pl = $('#set-peer-links');
   if (document.activeElement !== pl) pl.checked = !!(slow.settings && slow.settings.peer_links !== false);
+  const phz = $('#set-peer-hz');
+  if (document.activeElement !== phz) phz.value = String((slow.settings && slow.settings.peer_hz) || 20);
   const hd = $('#set-hub-devices');
   if (document.activeElement !== hd) hd.checked = !!(slow.settings && slow.settings.hub_devices);
   hd.disabled = devOff;
@@ -2568,6 +2586,7 @@ $('#led-bright').onchange = () => { delete $('#led-bright').dataset.drag; setLed
 $('#led-color').oninput = showLedValues;
 $('#led-color').onchange = () => setLed({});
 $('#led-default').onclick = () => cmd({ cmd: 'led', mode: 'default' });
+$('#set-peer-hz').onchange = (ev) => cmd({ cmd: 'peer_hz', hz: +ev.target.value });
 $('#snd-default').onclick = () => cmd({ cmd: 'sound', mode: 'default' });
 $('#set-per-link').onchange = (e) => cmd({ cmd: 'settings', per_link: e.target.checked });
 $('#set-peer-links').onchange = (e) => cmd({ cmd: 'settings', peer_links: e.target.checked });
