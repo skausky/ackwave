@@ -786,6 +786,28 @@ def builds(tmp):
     assert d.slow(30)['hub_board']['build']['ver'] == '08e155c4'
 
 
+def weak_header(tmp):
+    """The top bar always says something: a weak router link that would read STILL
+    reads UNSURE (one board), or STILL with the hub's link called unsure (several)."""
+    d = Dashboard(State(60), settings=os.path.join(tmp, 'weak.json'))
+    for line, *_ in generate(seed=4):
+        d.feed(line)
+    sats = dict(d.sats)
+    d.sats.clear()                                   # one board, nothing moving now
+    d.s.det.motion = False
+    d.house_now = (False, [])
+    d.s.link_health = lambda: ('GOOD', '#3ecf8e', 'Router 1 96/s -60 dBm ch 6')
+    b = d._header()['badge']
+    assert b['word'] == 'STILL', b
+    d.s.link_health = lambda: ('WEAK', '#f0a83a', 'Router 1 31/s -70 dBm ch 6')
+    b = d._header()['badge']
+    assert b['word'] == 'UNSURE' and b['head'] == 'Link weak: unsure' and b['sub'], b
+    d.sats.update(sats)                              # several boards: the house verdict stands, the hub's part is unsure
+    d.sensorlog.cur = {k: dict(v, state='quiet') for k, v in d.sensorlog.cur.items()}
+    b = d._header()['badge']
+    assert b['word'] == 'STILL' and "hub's router link is weak: unsure" in b['sub'], b
+
+
 def device_alerts(tmp):
     """A wire of the hub's that moves (here a device link) makes the hub
     'moving' for the alert rules (light, and the board's LED and buzzer via
@@ -916,6 +938,7 @@ def pages_and_debug(tmp):
     board_controls(tmp)
     board_links_crowd(tmp)
     builds(tmp)
+    weak_header(tmp)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

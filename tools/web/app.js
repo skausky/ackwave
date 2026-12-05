@@ -203,6 +203,7 @@ function renderHomeStatus() {
   let line, sub = '';
   if (word === 'calibrating') { line = 'Getting ready'; sub = 'measuring the quiet level: keep still a moment'; }
   else if (word === 'waiting' || word === 'no data') { line = 'Waiting for the boards'; sub = b.sub || ''; }
+  else if (word === 'unsure' && !motion) { line = 'Link weak: unsure'; sub = b.sub || ''; }
   else if (['offline', 'disconnected', 'input ended'].includes(word) || (fast && fast.header && fast.header.stale)) {
     line = 'No live data'; sub = b.sub || 'the dashboard lost the board or the server: what shows is from before';
   }
@@ -276,14 +277,18 @@ function allBoardsBadge() {
   if (now.length < 2) return false;
   const moving = now.filter((x) => x.state === 'moving');
   const gone = now.filter((x) => x.state === 'gone');
+  const weak = now.filter((x) => x.state === 'weak');
   const e = $('#badge');
-  const word = moving.length ? 'MOVING' : 'STILL';
+  // never blank: a weak router link can't say still, so with every board heard on a weak link it says so
+  const unsure = !moving.length && weak.length && weak.length === now.length - gone.length;
+  const word = moving.length ? 'MOVING' : unsure ? 'UNSURE' : 'STILL';
   e.textContent = word;
-  e.style.color = moving.length ? '#ff5d55' : '#3ecf8e';
+  e.style.color = moving.length ? '#ff5d55' : unsure ? '#f0a83a' : '#3ecf8e';
   e.classList.remove('long');
   const sub = moving.length ? moving.map((x) => `${x.name}${x.grade === 'possible' ? ' (possible)' : ''}`).join(', ')
-    : `${now.length - gone.length} of ${now.length} boards quiet`;
-  $('#badge-sub').textContent = sub + (gone.length ? ` · not heard: ${gone.map((x) => x.name).join(', ')}` : '');
+    : unsure ? 'link weak: unsure' : `${now.length - gone.length - weak.length} of ${now.length} boards quiet`;
+  $('#badge-sub').textContent = sub + (weak.length && !unsure ? ` · weak link (unsure): ${weak.map((x) => x.name).join(', ')}` : '')
+    + (gone.length ? ` · not heard: ${gone.map((x) => x.name).join(', ')}` : '');
   document.title = `${moving.length ? 'Moving: ' + sub : 'Still'} · ackwave`;
   return true;
 }
