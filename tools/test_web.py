@@ -194,6 +194,10 @@ def main():
 
     # Buzzer: validated, saved, and kept applied after a board restart
     path = os.path.join(tmp, 'dashboard.json')
+    # no alert rules here: one firing on the demo's motion sends EXT between the lines checked (flaked on CI)
+    assert dash.command({'cmd': 'rules', 'rules': []})[0]
+    dash.trig_active = []
+    dash.ext_sent = False
     assert dash.command({'cmd': 'sound', 'mode': 'off', 'vol': 15, 'hz': 3500})[0] and sent[-1] == 'SOUND,off,15,3500'
     assert json.load(open(path))['sound'] == ['off', 15, 3500]
     for bad in ({'mode': 'loud', 'vol': 15, 'hz': 3500}, {'mode': 'beep', 'vol': 51, 'hz': 3500},
@@ -216,7 +220,8 @@ def main():
     assert dash.command({'cmd': 'sound', 'mode': 'default'})[0] and sent[-1] == 'SOUND,default'
     assert json.load(open(path))['sound'] is None
     dash.feed('SOUND,beep,15,3500,no-buzzer\n')
-    assert sent[-1] == 'SOUND,default' and dash.slow(30)['sound']['buzzer'] is False
+    # the last SOUND line (an alert firing meanwhile may send EXT: timing, it flaked on CI)
+    assert [x for x in sent if x.startswith('SOUND')][-1] == 'SOUND,default' and dash.slow(30)['sound']['buzzer'] is False
     assert not Dashboard(State(60), settings=path).command({'cmd': 'sound', 'test': True})[0], "needs a board"
     for damaged in ('[]', '"x"', '{', '{"sound": [1, 2], "sens": "high"}'):
         open(path, 'w').write(damaged)

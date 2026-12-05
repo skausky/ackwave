@@ -260,14 +260,17 @@
   }
 
   // ---------------------------------------------------------------- alerts
-  async function addTrip(wire) {                     // from the web of wires: this line becomes a tripwire
+  // from the web of wires: this line becomes a tripwire, in the editor (Settings), no
+  // browser prompt (Home Assistant's phone app may block those)
+  function addTrip(wire) {
     const R = slow && slow.rules, list = (R && R.list) || [];
     const key = [...wire].sort().join('|');
-    if (list.some((r) => r.wire && [...r.wire].sort().join('|') === key)) { alert(`${lineName(wire)} is already a tripwire.`); return; }
-    const name = prompt(`Make ${lineName(wire)} a tripwire. Its name:`, 'Hallway');
-    if (name === null) return;
-    await cmd({ cmd: 'rules', rules: [...list, { id: `t${Date.now() % 1e9}`, name: name.trim().slice(0, 40) || 'Tripwire', wire,
-      notify: false, light: false, buzz: false, on: true }] });
+    const had = list.find((r) => r.wire && [...r.wire].sort().join('|') === key);
+    editing = had ? { ...had, wire: [...had.wire] } : { id: null, name: '', wire: [...wire].sort(), notify: false, light: false, buzz: false, on: true };
+    location.hash = '#/settings';
+    renderEditor((slow && slow.bstates) || [], list);
+    const box = $h('#ov-editor');
+    if (box && box.scrollIntoView) box.scrollIntoView({ block: 'center' });
   }
   // every line the boards report, board-to-board first: the choices for a tripwire
   function lineChoices() {
@@ -315,11 +318,7 @@
       editing = { id: null, name: '', boards: [], need: 'any', where: 'any', sure: 'likely', notify: true, light: false, buzz: false, on: true };
       renderEditor(bs, list);
     } });
-    const addT = el('button', { type: 'button', className: 'ghost', textContent: '+ Add a tripwire', onclick: () => {
-      const c = lineChoices();
-      editing = { id: null, name: '', wire: c.length ? c[0].wire : null, notify: false, light: false, buzz: false, on: true };
-      renderEditor(bs, list);
-    } });
+    const addT = el('button', { type: 'button', className: 'ghost', textContent: '+ Add a tripwire', onclick: () => window.Overview.newTrip() });
     const sig = JSON.stringify([list, R.state, R.notify_ready, R.light_ready, R.light_name, bs.map((b) => [b.key, b.name])]);
     if (box.dataset.sig === sig) return;        // a tap on a button being replaced is lost (phones)
     box.dataset.sig = sig;
@@ -331,15 +330,6 @@
     if (!editing) { box.hidden = true; box.replaceChildren(); return; }
     const r = editing;
     box.hidden = false;
-    const boardsBox = el('div', { className: 'ov-ed-boards' }, ...bs.map((b) => el('label', {},
-      el('input', { type: 'checkbox', checked: r.boards.includes(b.key), onchange: (e) => {
-        r.boards = e.target.checked ? [...new Set([...r.boards, b.key])] : r.boards.filter((k) => k !== b.key);
-      } }), el('span', { textContent: b.name }))));
-    const sel = (opts, cur, on) => {
-      const s = el('select', { onchange: (e) => on(e.target.value) });
-      for (const [v, t] of opts) s.append(el('option', { value: v, textContent: t, selected: String(cur) === String(v) }));
-      return s;
-    };
     if (r.wire !== undefined) {                     // a tripwire: a name, one line, what it does
       const c = lineChoices();
       const cur = r.wire ? [...r.wire].sort().join('|') : '';
@@ -366,6 +356,15 @@
           el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { editing = null; renderEditor(bs, list); } })));
       return;
     }
+    const boardsBox = el('div', { className: 'ov-ed-boards' }, ...bs.map((b) => el('label', {},
+      el('input', { type: 'checkbox', checked: r.boards.includes(b.key), onchange: (e) => {
+        r.boards = e.target.checked ? [...new Set([...r.boards, b.key])] : r.boards.filter((k) => k !== b.key);
+      } }), el('span', { textContent: b.name }))));
+    const sel = (opts, cur, on) => {
+      const s = el('select', { onchange: (e) => on(e.target.value) });
+      for (const [v, t] of opts) s.append(el('option', { value: v, textContent: t, selected: String(cur) === String(v) }));
+      return s;
+    };
     const needOpts = [['any', 'any one of them'], ['all', 'all of them (within 3 s)'], ...[2, 3, 4].filter((n) => n <= Math.max(2, (r.boards && r.boards.length) || bs.length)).map((n) => [n, `at least ${n}`])];   // never more than the boards it watches
     box.replaceChildren(
       el('h3', { textContent: r.id ? 'Edit alert' : 'New alert' }),
@@ -429,6 +428,12 @@
       const svg = $h('#ov-web'), ws = JSON.stringify([w, bs.map((b) => [b.key, b.state, b.near_me])]);
       if (card.open && svg.dataset.sig !== ws) { svg.dataset.sig = ws; renderWeb(w, bs); }
       renderRecent(slow.events);
+    },
+    addTrip,                                           // (the page test opens the tripwire editor with it)
+    newTrip() {                                        // + Add a tripwire, as its button does
+      const c = lineChoices();
+      editing = { id: null, name: '', wire: c.length ? c[0].wire : null, notify: false, light: false, buzz: false, on: true };
+      renderEditor((slow && slow.bstates) || [], (slow && slow.rules && slow.rules.list) || []);
     },
     rules() {                                          // the alert rules live in Settings
       if (!slow) return;
