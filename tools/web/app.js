@@ -2378,7 +2378,7 @@ function renderActNow() {
   const ms = slow.teach && slow.teach.model && slow.teach.model.score;
   let wt = '';
   if (guess && state === 'moving' && guess !== 'moving') {
-    wt = !b.moving ? 'Holding "moving" for 20 s after the last movement, so a pause doesn\'t flip it; the learned model already sees none.'
+    wt = !b.moving ? 'Holding "moving" for 3 s after the last movement, so a step\'s pause doesn\'t flip it; the learned model already sees none.'
       : `Its motion detector sees movement; the learned model doesn't${ms && ms.moving != null && ms.moving < 0.7 ? ` (it is right on moving only ${pct(ms.moving)} of the time: record more Moving and train)` : ''}.`;
   } else if (guess === 'moving' && state !== 'moving' && ['still', 'empty', 'quiet'].includes(state)) {
     wt = 'The learned model sees movement its motion detector doesn\'t: the detector decides the card (the model is a second opinion).';

@@ -63,6 +63,20 @@ def main():
         closed += [e for k, e in feed(b('quiet'), t) if k == 'close']
     assert len(closed) == 1 and closed[0]['state'] == 'moving', closed
     e = closed[0]
+    # it ends END_S after the last movement, not 20 s later
+    log2 = SensorLog(None)
+    t2 = 2_000_000.0
+    for i in range(6):
+        log2.update({'k': b('moving', own=True, level=1.6)}, t2 + i * 0.5)
+    for i in range(6, 6 + 8):                             # 4 s quiet: it is over
+        log2.update({'k': b('quiet')}, t2 + i * 0.5)
+    assert log2.cur['k']['state'] != 'moving', log2.cur['k']
+    log3 = SensorLog(None)
+    for i in range(6):
+        log3.update({'k': b('moving', own=True, level=1.6)}, t2 + i * 0.5)
+    for i in range(6, 6 + 4):                             # a 2 s pause between steps: still one period
+        log3.update({'k': b('quiet')}, t2 + i * 0.5)
+    assert log3.cur['k']['state'] == 'moving'
     assert abs(e['t1'] - e['t0'] - 4.5) < 0.6, e          # from its first to its last moving report
     assert e['grade'] in ('likely', 'sure') and 'own verdict' in e['why'][0], e
     assert ' → ' in SensorLog.text(e) and 'bedroom back: moving' in SensorLog.text(e)
