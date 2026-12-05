@@ -70,7 +70,18 @@ def main():
                   clean_rule(dict(id='b', name='B', sure='possible', notify=True)),
                   clean_rule(dict(id='c', name='C', sure='sure', notify=True))])
     on = {r['id'] for r, _s in t.update({'hub': dict(moving=True, near_me=False, conf=0.4)}, 1000.0)}
-    assert on == {'b'}, on
+    assert on == set(), 'a lone possible blip on one board (one device link at 4 AM) sets nothing off'
+    SX = 'sat:' + mac(9)
+    on = {r['id'] for r, _s in t.update({'hub': dict(moving=True, near_me=False, conf=0.4),
+                                         SX: dict(moving=True, near_me=False, conf=0.35)}, 1000.5)}
+    assert on == {'b'}, on                               # a second board moving too: 'possible' rules go off
+    t = Triggers([clean_rule(dict(id='a', name='A', notify=True)),
+                  clean_rule(dict(id='b', name='B', sure='possible', notify=True)),
+                  clean_rule(dict(id='c', name='C', sure='sure', notify=True))])
+    for k in range(30):                                  # one board blipping 'possible' over and over, nobody else
+        on = {r['id'] for r, _s in t.update({'hub': dict(moving=k % 3 == 0, near_me=False, conf=0.35),
+                                             SX: dict(moving=False, near_me=False)}, 900.0 + k)}
+        assert not on, (k, on)
     on = {r['id'] for r, _s in t.update({'hub': dict(moving=True, near_me=False, conf=0.7)}, 1001.0)}
     assert on == {'a', 'b'}, on
     on = {r['id'] for r, _s in t.update({'hub': dict(moving=True, near_me=False, conf=0.9)}, 1002.0)}

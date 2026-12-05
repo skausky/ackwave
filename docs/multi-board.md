@@ -206,6 +206,32 @@ Needs: the hub and every satellite reflashed (older satellites keep their
 50/s board links and get the old 3-number POLICY; the page shows no
 counters for them).
 
+## Lone blips on one board's device links (2026-12-05)
+
+A 12-hour export: Stairs was in 149 of 192 episodes; of its 102 Stairs-only
+episodes 80 were "possible" (median 8 s), 72 of them on its two device
+links, at a steady rate 4-7 AM with nothing else moving. Episodes it shared
+with another board were 42 of 47 "sure".
+
+Found in the link learner (`tools/linkpick.py`, which keeps links that see
+movement and swaps noisy ones): it only runs while a watched area is drawn,
+and a reaction counted as noise only through its share of all quiet
+seconds (72 blips of 8 s in a night is ~5 % of it). Worse, a link's own
+blip can put a dot "over there" on the Map, and the learner then credited
+the blip as the link seeing over there. So these links were kept.
+
+Now each reaction of a link is followed to its end: a short one (15 s or
+less) that no other board confirmed (no other board's verdict moving
+meanwhile) is a **lone blip**. Its seconds move to the link's noise, and the
+share of its reactions that were lone costs it score; after 6 lone blips its
+record counts as known, so it is swapped for an untried device. A reaction
+another board confirmed counts in its favour. Detector thresholds are
+unchanged.
+
+Alert rules: a board that is only "possible" counts for a rule (even one
+set to "possible") only while another board moves too, so a lone
+"possible" episode from one board's device link never alerts.
+
 ## Measure on hardware
 
 1. Airtime with 1, 2, 3 boards poking (above).
