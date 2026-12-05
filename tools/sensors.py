@@ -21,8 +21,8 @@ tell a sleeper from an empty room on movement alone).
 
 Changes are steadied so the log and the page don't flap: movement starts at
 once when it is likely (or after START_S if only possible: one link's blip
-never opens a period) and ends after END_S without it, so one stretch of
-someone pottering about is one period, not ten; still / empty / quiet must
+never opens a period) and ends END_S (3 s) after the last movement: a step's
+pause doesn't end it, but it never lingers once someone has stopped; still / empty / quiet must
 hold SETTLE_S before the log switches between them; a weak link must last
 WEAK_S (a dip of a few seconds says nothing). Closed periods are kept in memory
 and appended to sensors-YYYY-MM-DD.jsonl (private, next to the other logs).
@@ -36,7 +36,8 @@ STATES = ('moving', 'still', 'empty', 'quiet', 'weak', 'calibrating', 'gone')
 WORD = dict(moving='moving', still='someone still', empty='empty', quiet='quiet', weak='weak link',
             calibrating='calibrating', gone='not heard')
 BREATH_S = 30.0      # a 'possible' breathing reading that holds this long: someone there
-END_S = 20.0         # movement: gaps shorter than this are the same period (held 20 s after the last)
+END_S = 3.0          # movement: gaps shorter than this are the same period (held only 3 s after the last:
+                     # was 20 s, which kept boards 'moving' long after everyone stopped)
 START_S = 3.0        # movement that is only 'possible' (one link alone, a graze): must last this long
 SETTLE_S = 45.0      # still / empty / quiet: must last this long before the log takes it
 WEAK_S = 60.0        # a weak router link: must last this long (a short dip is not a state)
