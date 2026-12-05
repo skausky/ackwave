@@ -54,6 +54,7 @@
     const list = ((R && R.list) || []).filter((r) => r.on);
     box.hidden = !list.length;
     $h('#ov-head').hidden = !!list.length;               // the places say it: no second headline
+    document.body.classList.toggle('home-head', !list.length);   // ...and the top bar's verdict shows instead
     if (!list.length) { box.replaceChildren(); return; }
     const sig = JSON.stringify([list, R.state, plugName, bs.map((b) => [b.key, b.name]), Math.floor(Date.now() / 5000)]);
     if (box.dataset.sig === sig) return;                  // rebuilt only on a change (and every 5 s): hover text stays

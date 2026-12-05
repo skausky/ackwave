@@ -267,7 +267,9 @@ main { align-content: start; }
 button.primary { background: var(--accent); color: #0d1116; border-color: var(--accent); font-weight: 650; padding: 9px 18px; }
 button.primary:hover { background: #7de0dc; }
 button.primary[disabled] { background: var(--card2); color: var(--muted); border-color: var(--line); }
-body[data-page="home"] .top .status { visibility: hidden; }     /* the big status is on the page */
+/* the big status is on the page: hidden up top only while Home's own headline shows
+   (with alert places it hides itself, and the top bar was then left with no verdict at all) */
+body[data-page="home"].home-head .top .status { visibility: hidden; }
 .live-card { display: flex; flex-direction: column; }
 .live-card .chart { flex: 1; min-height: 260px; }
 .live-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: 1px;

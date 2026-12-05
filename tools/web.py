@@ -3978,6 +3978,14 @@ class Dashboard:
                              sub="seen by another board; the hub's own links are still", hub=False)
             if self.sats:                        # several boards: the same steadied states as the board cards
                 badge = self._house_badge(moving) or badge
+            lw = s.link_health()[0]
+            if lw in ('WEAK', 'POOR', 'NO SIGNAL') and badge['word'] == 'STILL':
+                # a weak router link can't say still: it is noisy and its motion isn't counted
+                if self.sats:                    # the other boards still judge: the house verdict stands
+                    badge = dict(badge, sub=' · '.join(filter(None, [badge.get('sub'), "the hub's router link is weak: unsure there"])))
+                else:
+                    badge = dict(badge, word='UNSURE', head='Link weak: unsure', color=BRIEF_C,
+                                 sub="the router link is too weak to say still (what it sees isn't counted)")
         hw, hc, hd = s.link_health()
         tiles = {}
         r = (br or s.br).last
