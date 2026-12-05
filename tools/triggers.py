@@ -10,7 +10,10 @@ and where the movement must be, then what to do:
            'yours' right by the board (most of its wires react together)
   sure     how sure the movement must be: 'possible' | 'likely' (default) | 'sure'
            (sensors.py's confidence: one link alone, or a blip grazing the
-           threshold, is only 'possible' and no longer sets anything off)
+           threshold, is only 'possible' and no longer sets anything off).
+           Even 'possible' needs a second board for a board that is only
+           possible: a lone 'possible' blip on one board (one device link, at
+           4 AM, nobody else moving) never sets anything off (2026-12-05).
   notify / light / buzz: what it does
 
 A board counts while it moves, and for TOL_S after (boards see the same person
@@ -132,6 +135,7 @@ class Triggers:
         from near_me alone). Returns [(rule, started: bool)] for the rules that are on."""
         for k, b in boards.items():
             if b.get('moving'):
+                self.seen[(k, 'moving')] = now
                 where = b['where'] if 'where' in b else ('yours' if b.get('near_me') else 'over')
                 if where == 'yours':
                     self.yours_at = now
@@ -151,7 +155,11 @@ class Triggers:
                 continue
             watch = r['boards'] or sorted(boards)
             live = [k for k in watch if k in boards]
-            hit = [k for k in live if now - self.seen.get((k, r['where'], r.get('sure', 'likely')), -1e9) <= TOL_S]
+            g = r.get('sure', 'likely')
+            hit = [k for k in live if now - self.seen.get((k, r['where'], g), -1e9) <= TOL_S]
+            if g == 'possible':                # only possible on this board: counts if another board moves too
+                hit = [k for k in hit if now - self.seen.get((k, r['where'], 'likely'), -1e9) <= TOL_S
+                       or any(o != k and now - self.seen.get((o, 'moving'), -1e9) <= TOL_S for o in boards)]
             need = len(live) if r['need'] == 'all' else 1 if r['need'] == 'any' else r['need']
             ok = bool(live) and len(hit) >= max(1, need)
             if r['need'] == 'all' and r['boards'] and len(live) < len(r['boards']):

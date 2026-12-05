@@ -8,6 +8,11 @@ it behaves:
     your own house: worth less.
   - quiet: nothing anywhere. A link that reacts then is noise.
   - dead: no replies (the device went to sleep or left).
+  - lone: a short reaction (LONE_MAX_S or less) while no other board saw
+    anything: noise, whatever the verdicts said meanwhile (the link's own
+    blip can put a dot 'over there', which used to count in its favour).
+    Seen 2026-12-05: a device link blipping 'possible' ~20 times an hour
+    from 4 to 7 AM with nothing else moving, kept as a good link.
 Each board keeps its best links and tries a new candidate in one slot at a
 time (EXPLORE_S each), so it keeps finding new paths over there. Scores are
 kept on the Pi across restarts (to_json / from_json).
@@ -23,10 +28,14 @@ PENDING_S = 120                  # a link asked for: counted as there while it c
 REST_S = 1800                    # one that never came: left alone 30 min
 UNHEARD_S = 600                  # a link missing from the board's survey this long in a row: gone
 DROP_REST_S = 1800               # one this learner dropped: not picked straight back (it churned: drop, re-poke, drop)
+LONE_MAX_S = 15.0                # a reaction this short that no other board confirmed: a lone blip
+LONE_SURE = 6                    # lone blips before the link's record says enough to swap it
+LONE_W = 0.6                     # how much a record of lone blips costs (its share of the link's reactions)
 
 
 class Stat:
-    __slots__ = ('n_over', 'hit_over', 'n_mine', 'hit_mine', 'n_quiet', 'hit_quiet', 'alive', 'dead', 'tried')
+    __slots__ = ('n_over', 'hit_over', 'n_mine', 'hit_mine', 'n_quiet', 'hit_quiet', 'alive', 'dead', 'tried',
+                 'lone', 'confirmed')
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -37,10 +46,14 @@ class Stat:
         mine = (self.hit_mine + 0.5) / (self.n_mine + 4)
         noise = (self.hit_quiet + 0.2) / (self.n_quiet + 20)
         alive = (self.alive + 5) / (self.alive + self.dead + 10)
-        return alive * max(0.0, over - 0.6 * mine - 1.5 * noise)
+        return alive * max(0.0, over - 0.6 * mine - 1.5 * noise - LONE_W * self.lone_share())
+
+    def lone_share(self):
+        """Of its reactions, how many were lone blips (never confirmed by another board)."""
+        return self.lone / (self.lone + self.confirmed + 4)
 
     def sure(self):
-        return self.n_over >= MIN_EVIDENCE_S
+        return self.n_over >= MIN_EVIDENCE_S or self.lone >= LONE_SURE
 
     def view(self):
         return {k: round(getattr(self, k), 1) for k in self.__slots__}
@@ -54,6 +67,7 @@ class LinkPicker:
         self.asked = {}               # (board, device) -> when we asked for it (pending until it shows up)
         self.rest = {}                # (board, device) -> until when it is left alone (never answered)
         self.unheard = {}             # (board, linked device) -> since when it is missing from what the board hears
+        self.ep = {}                  # (board, device) -> the reaction going on now: secs, over, mine, confirmed
 
     def _st(self, board, dev):
         st = self.stats.get((board, dev))
@@ -61,11 +75,23 @@ class LinkPicker:
             st = self.stats[(board, dev)] = Stat()
         return st
 
-    def observe(self, links, over, mine, dt=1.0):
+    def observe(self, links, over, mine, dt=1.0, others=None):
         """links: {(board, device): moving (bool) or None when not heard};
-        over/mine: the verdicts right now (movement over there / on your side)."""
+        over/mine: the verdicts right now (movement over there / on your side);
+        others: {board: True when another board sees movement now} (None: not known,
+        no reaction is judged lone)."""
         for (b, d), moving in links.items():
             st = self._st(b, d)
+            ep = self.ep.get((b, d))
+            if moving:
+                if ep is None:
+                    ep = self.ep[(b, d)] = dict(secs=0.0, over=0.0, mine=0.0, conf=others is None)
+                ep['secs'] += dt
+                ep['over'] += dt if over else 0.0
+                ep['mine'] += dt if mine and not over else 0.0
+                ep['conf'] = ep['conf'] or others is None or bool(others.get(b))
+            elif ep is not None:
+                self._ep_end(st, self.ep.pop((b, d)))
             if moving is None:
                 st.dead += dt
                 continue
@@ -79,6 +105,19 @@ class LinkPicker:
             else:
                 st.n_quiet += dt
                 st.hit_quiet += dt * moving
+
+    @staticmethod
+    def _ep_end(st, ep):
+        """A reaction ended: a short one no other board confirmed is a lone blip, and
+        its seconds count as noise, not as seeing over there or your side."""
+        if ep['conf']:
+            st.confirmed += 1
+        elif ep['secs'] <= LONE_MAX_S:
+            st.lone += 1
+            moved = ep['over'] + ep['mine']
+            st.n_over -= ep['over']; st.hit_over -= ep['over']
+            st.n_mine -= ep['mine']; st.hit_mine -= ep['mine']
+            st.n_quiet += moved; st.hit_quiet += moved
 
     def choose(self, board, heard, linked, pinned=()):
         """What this board should do now: ('poke', dev), ('unpoke', dev) or None.

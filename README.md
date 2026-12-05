@@ -59,7 +59,7 @@ Sessions from both `gui` and `record` are saved to `sessions/` in the project fo
 
 | Page | What it shows |
 |---|---|
-| **Home** | One card per board: its state (moving, someone still, empty, quiet, weak link, calibrating, not heard), **how sure** (sure / likely / possible, with the evidence), since when, its router link's quality, and each setting you gave it as applied / waiting / failed. Then the last 12 hours per board, the web of links lit where movement is, and the alert rules (each with how sure the movement must be) |
+| **Home** | One card per board: its state (moving, someone still, empty, quiet, weak link, calibrating, not heard), **how sure** (sure / likely / possible, with the evidence), since when, its router link's quality, and each setting you gave it as applied / waiting / failed. Then the last 12 hours per board, the web of links lit where movement is, and the alert rules (each with how sure the movement must be; a board that is only "possible" needs a second board moving too, so one link's lone blip never sets anything off) |
 | **Log** | What each board saw, from when to when, how long and how sure, for 6 h to 7 days (kept on the PC / Pi in `sensors-<date>.jsonl`); **Where and when**: every link as a row over time, so links that light together show the place; **Routine**: minutes of movement per hour and day for each board |
 | **Graphs** | The motion score with its thresholds, Doppler, breathing rate and the whole session |
 | **Activity** | What you are doing, per board: pick a board at the top, see what it recognises now and teach it by recording short clips. Works out of the box with a starter set from the ESPectre dataset. See *Activity recognition* below |

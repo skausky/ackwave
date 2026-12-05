@@ -1940,7 +1940,11 @@ class Dashboard:
                     continue                             # routers and boards always kept; dropped ones not 'dead'
                 fresh = ln.at is not None and now - ln.at <= SAT_GONE_S
                 links[(sat, dev)] = bool(ln.moving) if fresh else None
-        self.picker.observe(links, over, mine, dt)
+        # who sees movement now, per board: a link's reaction that no other board confirms is a lone blip
+        moving = {sat: bool(d.get('motion')) and now - d['at'] <= SAT_GONE_S for sat, d in self.sats.items()}
+        moving[hub] = bool(self._motion_now())
+        others = {sat: any(v for o, v in moving.items() if o != sat) for sat in self.sat_links}
+        self.picker.observe(links, over, mine, dt, others)
         if lp and now - getattr(self, '_picker_saved', 0.0) > 300:
             self._picker_saved = now
             try:
