@@ -792,6 +792,8 @@ def weak_header(tmp):
     d = Dashboard(State(60), settings=os.path.join(tmp, 'weak.json'))
     for line, *_ in generate(seed=4):
         d.feed(line)
+    # the hub's links-off/on comparison carries its router ACK/s (it was always 0: a fixed slot)
+    assert all(v['acks'] > 20 for v in d._cmp_view('hub').values()), d._cmp_view('hub')
     sats = dict(d.sats)
     d.sats.clear()                                   # one board, nothing moving now
     d.s.det.motion = False

@@ -1527,7 +1527,8 @@ class Dashboard:
                     self._event('network', f"Router channel {self.s.channel[0]} → {p[2]}", 'hub', important=True)
             self.s.feed(line)
             if line.startswith('STATS,') and self.s.rates:   # the hub's own counters: kept for links on / off
-                self._cmp_note('hub', dict(self.s.rates, acks=round(self.s.rate((0, 1))) if self.s.now else 0))
+                acks = [self.s.rate(k) for k in list(self.s.arrivals) if k[0] < MAX_APS and k[1] == 1]
+                self._cmp_note('hub', dict(self.s.rates, acks=round(max(acks, default=0))))   # its best router ACK link, as link_health
             self.version += 1
             if time.monotonic() - getattr(self, '_track_at', 0.0) >= 0.5:   # twice a second, like the page
                 self._track_at = time.monotonic()
