@@ -666,6 +666,46 @@ def other_boards(tmp):
     assert len(d.sats) == 1
 
 
+def board_controls(tmp):
+    """Each satellite's buzzer and LED from the page: validated, sent through the
+    hub (SATCMD) for a board heard only from the air, refused for a board nobody
+    hears; what the board reports (SATC) is shown, and a board with no buzzer says so."""
+    B = _mac(0x24, 0x0a, 0xc4, 0x12, 0x40, 0x01)
+    U = _mac(0x24, 0x0a, 0xc4, 0x12, 0x40, 0x02)
+    sent = []
+    d = Dashboard(State(60), send=sent.append, settings=os.path.join(tmp, 'ctl.json'))
+    d.feed(f'SAT,{B},-41,7,2,20,15,96,-57,2,3600\n')
+    ok, msg = d.command({'cmd': 'sound', 'board': B, 'mode': 'alarm', 'vol': 12, 'hz': 3100})
+    assert ok and sent[-1] == f'SATCMD,{B},SOUND,alarm,12,3100', (msg, sent[-3:])
+    d._satcmd_line(f'SATCMD,{B},done,1')
+    ok, _ = d.command({'cmd': 'led', 'board': B, 'mode': 'motion', 'bright': 90, 'pattern': 'pulse', 'color': '#00FF80'})
+    assert ok and sent[-1] == f'SATCMD,{B},LEDSET,motion,90,pulse,00ff80', sent[-3:]
+    d._satcmd_line(f'SATCMD,{B},done,2')
+    for bad in ({'cmd': 'sound', 'mode': 'loud', 'vol': 5, 'hz': 2000}, {'cmd': 'sound', 'mode': 'beep', 'vol': 51, 'hz': 2000},
+                {'cmd': 'sound', 'mode': 'beep', 'vol': 5, 'hz': 400}, {'cmd': 'sound', 'mode': 'beep', 'vol': 'x', 'hz': 2000},
+                {'cmd': 'led', 'mode': 'disco', 'bright': 9, 'pattern': 'pulse', 'color': '#ffffff'},
+                {'cmd': 'led', 'mode': 'off', 'bright': 0, 'pattern': 'pulse', 'color': '#ffffff'},
+                {'cmd': 'led', 'mode': 'off', 'bright': 9, 'pattern': 'pulse', 'color': 'red;'}):
+        n = len(sent)
+        assert not d.command(dict(bad, board=B))[0] and len(sent) == n, bad
+    n = len(sent)
+    assert not d.command({'cmd': 'sound', 'board': U, 'test': True})[0] and len(sent) == n, 'a board nobody hears'
+    assert not d.command({'cmd': 'led', 'board': 'nope', 'mode': 'default'})[0]
+    for test in ({'cmd': 'sound', 'test': True}, {'cmd': 'sound', 'mode': 'default'}, {'cmd': 'led', 'mode': 'default'}):
+        assert d.command(dict(test, board=B))[0]
+        d._satcmd_line(f'SATCMD,{B},done,9')
+    assert sent[-3:] == [f'SATCMD,{B},SOUND,test', f'SATCMD,{B},SOUND,default', f'SATCMD,{B},LEDSET,default'], sent[-3:]
+    # what the board says it uses, and that it has no buzzer
+    d.feed(f'SATC,{B},1,1,0,200,alarm,12,3100,motion,90,pulse,00ff80,off,60,,no-buzzer\n')
+    v = d.slow(30)['sat_settings'][B]
+    assert v['SOUND']['have'] == 'SOUND,alarm,12,3100' and v['LEDSET']['have'] == 'LEDSET,motion,90,pulse,00ff80', v
+    assert v['HW']['buzzer'] is False
+    ok, msg = d.command({'cmd': 'sound', 'board': B, 'test': True})
+    assert ok and 'no buzzer on this board' in msg, msg
+    d.feed(f'SATC,{B},1,1,0,200,beep,2,2700,status,40,strength,ff0000,off,60,\n')   # older firmware: unknown
+    assert d.slow(30)['sat_settings'][B]['HW']['buzzer'] is None
+
+
 def device_alerts(tmp):
     """A wire of the hub's that moves (here a device link) makes the hub
     'moving' for the alert rules (light, and the board's LED and buzzer via
@@ -793,6 +833,7 @@ def pages_and_debug(tmp):
     routers_named(d, tmp)
     map_merges(tmp)
     other_boards(tmp)
+    board_controls(tmp)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

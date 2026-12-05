@@ -143,6 +143,20 @@ links answered 78-92 % at -40 dBm). Version 3 adds the board's own verdict,
   or not.
 - Pairing: plug each board into the PC once while the dashboard runs.
 
+## Each board's own controls (2026-12-05)
+
+Settings > Your boards: every satellite's row has Recalibrate, Beep and
+Sensitivity, and folds out its **buzzer** (Off / Beeps / Alarm, volume,
+pitch, Test, Use the firmware's) and **LED** (mode, brightness, pattern,
+colour, Use the firmware's). A board on USB here gets them straight; any
+other goes through the hub (`SATCMD`, sealed order). Each shows what the
+board itself reports (`SATC`, every 10 s), not only what was sent. Newer
+firmware also says whether a buzzer works (`SATC` 17th field `buzzer` /
+`no-buzzer`, from two spare bits of the config section's policy byte), so a
+board with none (no wire, or `BUZZER_GPIO` -1) says "no buzzer on this
+board" instead of Beep: done. The Buzzer and LED cards further down are
+the hub's (headed "· hub").
+
 ## Measure on hardware
 
 1. Airtime with 1, 2, 3 boards poking (above).

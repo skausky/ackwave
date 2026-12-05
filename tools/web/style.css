@@ -1054,3 +1054,12 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .map-check { margin: 2px 0 8px; padding: 7px 10px; border-left: 3px solid var(--accent); background: var(--card2); border-radius: 0 6px 6px 0; }
 .map-howto { margin-bottom: 8px; }
 .map-howto > summary { cursor: pointer; }
+
+/* a satellite's buzzer and LED, folded under its row (Settings > Your boards) */
+.board-hw { flex-basis: 100%; }
+.board-hw > summary { cursor: pointer; color: var(--muted); padding: 4px 0; min-height: 32px; display: flex; align-items: center; }
+.board-hw > .snd { display: grid; gap: 8px; margin: 6px 0 10px; }
+.board-hw .seg { flex-wrap: wrap; justify-self: start; }
+.board-hw .seg button { min-height: 36px; }
+.board-hw input[type=range] { min-height: 32px; }
+@media (max-width: 520px) { .board-hw .slider { grid-template-columns: 52px 1fr 56px; } }

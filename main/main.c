@@ -264,7 +264,7 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
         printf("%s\n", line);
     }
     if (x->has_cfg) {                    // SATC,<mac>,<devices>,<boards>,<sens>,<devhz>,<sound>,<vol>,<hz>,
-        const rep_cfg_t *c = &x->cfg;    //   <led mode>,<bright>,<pattern>,<rgb>,<out mode>,<secs>,<slot>|<slot>
+        const rep_cfg_t *c = &x->cfg;    //   <led mode>,<bright>,<pattern>,<rgb>,<out mode>,<secs>,<slot>|<slot>[,buzzer|no-buzzer]
         int k = snprintf(line, sizeof line, "SATC," MACF ",%d,%d,%u,%u,%s,%u,%u,%s,%u,%s,%06" PRIx32 ",%s,%u,", MACA(who),
                          c->pol & POL_DEVICES ? 1 : 0, c->pol & POL_BOARDS ? 1 : 0, c->sens, c->devhz,
                          c->snd_mode <= SND_ALARM ? SND_NAMES[c->snd_mode] : "?", c->snd_vol, c->snd_hz,
@@ -273,6 +273,8 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
                          c->out_mode <= OUT_MODE_ON ? OUT_MODE_NAMES[c->out_mode] : "?", c->out_secs);
         for (int i = 0; i < c->n_slots && k < (int)sizeof line - 20; i++)
             k += snprintf(line + k, sizeof line - (size_t)k, "%s" MACF, i ? "|" : "", MACA(c->slot[i]));
+        if (c->pol & CFG_HW)             // + its buzzer, when it says (newer firmware)
+            snprintf(line + k, sizeof line - (size_t)k, ",%s", c->pol & CFG_BUZZER ? "buzzer" : "no-buzzer");
         printf("%s\n", line);
     }
     if (x->n_seen) {
@@ -1027,7 +1029,7 @@ static void poke_task(void *arg) {
             ext.has_cfg = n_reports % 20 == 10;          // our settings and slots every 10 s (not with the survey: size)
             if (ext.has_cfg) {
                 rep_cfg_t *c = &ext.cfg;
-                c->pol = policy;
+                c->pol = (uint8_t)(policy | CFG_HW | (buzzer_ok ? CFG_BUZZER : 0));
                 c->sens = (uint16_t)sens_x100; c->devhz = (uint16_t)devhz_now();
                 c->snd_mode = (uint8_t)snd_mode; c->snd_vol = (uint8_t)snd_vol; c->snd_hz = (uint16_t)snd_hz;
                 c->led_mode = led_cfg.mode; c->led_pat = led_cfg.pattern; c->led_bright = led_cfg.bright;
