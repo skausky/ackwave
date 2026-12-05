@@ -126,7 +126,7 @@ The Null frame's sender address is **made up**, not the board's own MAC. The ESP
 
 Half the pokes go to access points and half to the devices you chose, so devices never cost the router any ACKs. The access-point half is split over the APs of your network, so a far AP that rarely answers costs the router ACKs: learning a second AP at -82 dBm once dropped the router from 97 to 43 ACK/s. So an AP leaves the rotation when its beacons average below -80 dBm (it rejoins above -77), when it is more than 15 dB weaker than the strongest AP (`far`), or when it answers under 20 % of a 50-poke window. A silent AP still gets 1 poke in 50 so it can come back, and if every AP on the channel is out, the strongest is poked anyway, so a single far router works as before. Each AP's state is printed in the `GATE` line every 5 s.
 
-> Only point this at your own router. The firmware pokes only access points whose network name (SSID) matches the one you chose.
+> Only point this at your own router (or your own outbuildings, e.g. a guest house). The firmware pokes only access points whose network name (SSID) matches the one you chose.
 
 ## Architecture
 
@@ -266,7 +266,7 @@ It finds the board, keeps the PC from sleeping while it runs, and reconnects if 
 
 ### Running unplugged
 
-The detector runs on the board, so it works from any USB charger or power bank. The on-board RGB LED shows its state: **red** = motion (brighter = stronger), **amber fading over 30 s** = motion just ended, a quick dim **purple** flicker = a blip too faint to count (sometimes far-away movement), slow dim **blue pulse** = calibrating, dim **yellow** = looking for the router, **off** = still. It flashes **white** for half a second at power-on. The web dashboard's **Settings → Board LED** changes it without reflashing: brightness, **motion only** (just motion, no other states) or **off**, how motion looks (brighter = stronger, steady, pulse or blink) and its colour. The board saves this, so it also holds on a power bank. With a buzzer, each event has its own sound:
+The detector runs on the board, so it works from any USB charger or power bank. The on-board RGB LED shows its state: **red** = motion (brighter = stronger), **amber fading over 30 s** = motion just ended, a quick dim **purple** flicker = a blip too faint to count (sometimes far-away movement), slow dim **blue pulse** = calibrating, dim **yellow** = looking for the router, **off** = still. It flashes **white** for half a second at power-on. The web dashboard's **Settings → LED · hub** changes it without reflashing (each satellite's LED is in its row under Settings → Your boards): brightness, **motion only** (just motion, no other states) or **off**, how motion looks (brighter = stronger, steady, pulse or blink) and its colour. The board saves this, so it also holds on a power bank. With a buzzer, each event has its own sound:
 
 High and loud = something is happening, soft and falling = settling down, low = a problem.
 
@@ -293,7 +293,9 @@ Wire a **passive piezo** between a free GPIO (GPIO 4 is a good choice; avoid str
 
 A piezo can't be detected electrically, so the buzzer is opt-in. If the pin can't be set up, the board prints `BUZZER,error,...` and carries on sensing.
 
-**Changing it without reflashing:** the web dashboard's Settings page has a Buzzer section: off, beeps or alarm, volume, pitch and a test button. The board saves the choice, so it keeps it after RST or unplugging, also on a charger or power bank away from the PC (the dashboard keeps its own copy too and re-applies it when connected). **Holding BOOT for 5 s** puts the board's saved settings (buzzer, sensitivity, LED, light output, poked devices) back to the firmware's, with three white flashes; a short press still recalibrates. The network it watches is kept.
+**Satellites can have one too:** the same wiring (GPIO 4 and GND, built with `BUZZER_GPIO 4`); GPIO 5 is the light output (`OUT_GPIO`), so keep the buzzer off it. Each satellite's buzzer is set from **Settings → Your boards**: open the board's row (the "Buzzer … · LED …" line under it) for off / beeps / alarm, volume, pitch, Test and "Use the firmware's", sent through the hub and shown as the board reports it. A board with no buzzer wired (or built with `BUZZER_GPIO -1`) says "no buzzer on this board" there, and after Beep.
+
+**Changing it without reflashing:** the web dashboard's Settings page has a Buzzer section (headed "Buzzer · hub": the hub's own): off, beeps or alarm, volume, pitch and a test button. The board saves the choice, so it keeps it after RST or unplugging, also on a charger or power bank away from the PC (the dashboard keeps its own copy too and re-applies it when connected). **Holding BOOT for 5 s** puts the board's saved settings (buzzer, sensitivity, LED, light output, poked devices) back to the firmware's, with three white flashes; a short press still recalibrates. The network it watches is kept.
 
 ### Bring-up: probe mode
 
@@ -399,7 +401,14 @@ POLICY,<d>,<b>[,<hz>]   what the board may poke (saved): devices, other boards, 
                 every board link, so more crowds the routers' links); POLICY,default; POLICY reports it
 ```
 
-Commands and keys travel only over USB, never over the air.
+Keys (`KEY`, `PEERKEY`), the hub address (`HUB`) and the settings reset (holding BOOT) are USB only:
+a board never takes them from the air. Settings orders do travel over the air, sealed (AES-CCM under
+that board's own key) and only through the hub: the dashboard sends `SATCMD,<board>,<command>` to the
+hub, which hands the command to that board right after its next report. A board carries out an order
+only if it is newer than the last one it carried out (a recording replayed later does nothing), and
+only these commands (`order_allowed` in `main/csi_core.h`): `USE`, `USE_DEFAULT`, `APS`, `CAL`, `SENS`,
+`SOUND`, `LEDSET`, `BEEP`, `GLIDE`, `OUT`, `MLW` (its learned model), `POKE` / `UNPOKE` (a device or
+board it already hears), `DEVHZ`, `POLICY` and `RESTART`.
 
 ## Project layout
 
