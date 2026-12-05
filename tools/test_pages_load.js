@@ -29,7 +29,9 @@ if (typeof ctx.Sensors !== 'object') { console.error('sensors.js loaded but set 
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {
   ctx.__slow = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  try { vm.runInContext('slow = __slow; Overview.render(); Overview.rules(); Sensors.logPage(slow);', ctx); }
+  try { vm.runInContext('slow = __slow; Overview.render(); Overview.rules(); Sensors.logPage(slow);', ctx);
+  // the tripwire editor opens, both ways (it once threw: a new tripwire has no board list)
+  vm.runInContext('Overview.newTrip(); if (slow.wires && slow.wires.wires.length) Overview.addTrip([slow.wires.wires[0].a, slow.wires.wires[0].b]);', ctx); }
   catch (e) { console.error(`home.js fails to render: ${e.stack}`); process.exit(1); }
 }
 console.log('PAGES LOAD TESTS PASSED');
