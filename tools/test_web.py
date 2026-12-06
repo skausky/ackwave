@@ -10,6 +10,7 @@ import time
 
 from fake_csi import generate
 from gui import State
+import triggers
 from web import Dashboard, serve
 
 
@@ -39,7 +40,7 @@ def main():
     assert len(blob) < 400_000, len(blob)
     assert f['header']['badge']['word'] in ('STILL', 'MOTION', 'CALIBRATING')
     assert f['score']['series'] and f['window'][1] > f['window'][0]
-    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20}
+    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20}
     r0 = sl['settings']['rules'][0]                 # the old settings became the first alert rule
     assert r0['boards'] == [] and r0['need'] == 'any' and r0['where'] == 'any' and r0['buzz'], r0
     assert sent[:2] == ['SOUND', 'SENS'], "asks the board for its buzzer and threshold settings"
@@ -158,7 +159,7 @@ def main():
     saved = json.load(open(os.path.join(tmp, 'dashboard.json')))
     assert len(saved.pop('board_secret') or '0' * 64) == 64, "the boards' secret, if a board was seen"
     assert dict(saved, hub=None, rules=None) == {
-        'per_link': True, 'peer_links': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20,
+        'per_link': True, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20,
         'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'},
         'notify': {'enabled': False, 'token': '', 'user': '', 'quiet_min': 10, 'max_day': 50, 'hours': None,
                    'urgent': False, 'offline': True, 'zones_only': False}}
@@ -730,6 +731,7 @@ def board_links_crowd(tmp):
     O = _mac(0x24, 0x0a, 0xc4, 0x12, 0x50, 0x02)          # an older board: no SATS
     sent = []
     d = Dashboard(State(60), send=sent.append, settings=os.path.join(tmp, 'crowd.json'))
+    d.cfg['peer_auto'] = False                               # links between boards set by hand here
     assert parse_line('POLICY,1,1,20')[1] == dict(devices=True, boards=True, peer_hz=20)
     assert parse_line('POLICY,1,0')[1]['peer_hz'] is None and parse_line('POLICY,1,1,x') is None
     assert parse_line(f'SATS,{B},1,2,3') is None and parse_line(f'SATS,{B},1,2,3,4,5,6,-7') is None
@@ -823,23 +825,40 @@ def weak_header(tmp):
 
 
 def tripwire_lines(tmp):
-    """A tripwire is saved like any alert, and judged on its line's state from the wires."""
+    """Alerts on lines: saved like any alert, judged on the picked lines and where on them;
+    links between boards switch on by themselves while an alert uses a line between two
+    boards (automatic), and a board's own alerts ignore its lines to other boards."""
     A = _mac(0x24, 0x0a, 0xc4, 0x12, 0x61, 0x01)
     B = _mac(0x24, 0x0a, 0xc4, 0x12, 0x61, 0x02)
     d = Dashboard(State(60), settings=os.path.join(tmp, 'trip.json'))
-    ok, msg = d.command({'cmd': 'rules', 'rules': [dict(id='t1', name='Hallway', wire=['sat:' + B, 'sat:' + A], buzz=True)]})
+    assert d.cfg['peer_auto'] and not d._peer_on(), 'automatic, and no alert uses a board line: off'
+    ok, msg = d.command({'cmd': 'rules', 'rules': [dict(id='t1', name='Hallway', lines=[['sat:' + B, 'sat:' + A]], buzz=True)]})
     assert ok, msg
     r = d.cfg['rules'][0]
-    assert r['wire'] == sorted(['sat:' + A, 'sat:' + B]) and r['name'] == 'Hallway' and r['buzz'], r
-    assert not d.command({'cmd': 'rules', 'rules': [dict(name='x', wire=['sat:' + A, '<b>'])]})[0], 'junk line refused'
-    d.wv = dict(wires=[dict(a='sat:' + A, b='sat:' + B, state='moving'), dict(a='hub', b='r:' + A, state='off'),
-                       dict(a='hub', b='sat:' + A, state='recent')],
-                ends={'sat:' + A: dict(name='Bedroom back'), 'sat:' + B: dict(name='Stairs')})
+    assert r['lines'] == [sorted(['sat:' + A, 'sat:' + B])] and r['name'] == 'Hallway' and r['buzz'], r
+    assert d._peer_on() and d.slow(30)['peer_on'], 'a line between two boards picked: the boards link up'
+    assert not d.command({'cmd': 'rules', 'rules': [dict(name='x', lines=[['sat:' + A, '<b>']])]})[0], 'junk line refused'
+    assert d.command({'cmd': 'rules', 'rules': [dict(id='t2', name='Router', lines=[['sat:' + A, 'r:' + B]], near='sat:' + A)]})[0]
+    assert not d._peer_on(), 'only a router line: the board links stop'
+    assert d.command({'cmd': 'settings', 'peer_links': True})[0] and d._peer_on() and not d.cfg['peer_auto'], 'by hand'
+    assert d.command({'cmd': 'settings', 'peer_auto': True})[0] and not d._peer_on(), 'back to automatic'
+    d.wv = dict(wires=[dict(a='sat:' + A, b='sat:' + B, state='moving', where='a'), dict(a='hub', b='r:' + A, state='off', where=None),
+                       dict(a='hub', b='sat:' + A, state='recent', where=None)],
+                ends={'sat:' + A: dict(name='Bedroom back', kind='board'), 'sat:' + B: dict(name='Stairs', kind='board')})
     ws = d._wire_states()
-    assert ws['sat:' + A + '|sat:' + B] is True and ws['hub|r:' + A] is None and ws['hub|sat:' + A] is False, ws
-    assert d._wire_name(r['wire']) in ('Bedroom back – Stairs', 'Stairs – Bedroom back')
-    d.trig.rules = d.cfg['rules']
+    assert ws['sat:' + A + '|sat:' + B] == dict(on=True, near='sat:' + A) and ws['hub|r:' + A]['on'] is None \
+        and ws['hub|sat:' + A]['on'] is False, ws
+    assert d._wire_name(r['lines'][0]) in ('Bedroom back – Stairs', 'Stairs – Bedroom back')
+    d.trig.rules = [triggers.clean_rule(dict(id='t1', lines=[['sat:' + A, 'sat:' + B]]))]
     assert [x['id'] for x, _s in d.trig.update({}, 100.0, ws)] == ['t1']
+    # a board's own alerts: its line to another board moving doesn't make it 'moving' for them
+    d.sats[A] = dict(at=time.time(), motion=False, calibrated=True, acks=90, router_rssi=-60, weak=False, k_short=0, k_long=0)
+    bst = d._board_states(dict(wires=[dict(a='sat:' + A, b='sat:' + B, state='moving', level=1.2)],
+                               ends={'sat:' + A: dict(kind='board', name='A'), 'sat:' + B: dict(kind='board', name='B')}), time.time())
+    assert bst['sat:' + A]['moving'] and not bst['sat:' + A]['moving_alert'], bst['sat:' + A]
+    bst = d._board_states(dict(wires=[dict(a='sat:' + A, b='r:' + B, state='moving', level=1.2)],
+                               ends={'sat:' + A: dict(kind='board', name='A'), 'r:' + B: dict(kind='router', name='R')}), time.time())
+    assert bst['sat:' + A]['moving_alert'], 'its router line counts'
 
 
 def device_alerts(tmp):

@@ -77,7 +77,7 @@ MAP_UNITS, MAP_ENVS = ('ft', 'm'), ('outdoor', 'open', 'home', 'cluttered')
 FAST_S, SLOW_S, DEBUG_S = 0.25, 1.0, 2.0     # update periods of the three event types
 TAIL_N = 250                                # board lines kept for the Debug page (not CSI)
 TODAY_S = 10.0                              # today's totals: recomputed this often
-SETTINGS = {'per_link': False, 'peer_links': True, 'hub_devices': False, 'act_prior': True}   # dashboard settings (sessions/dashboard.json)
+SETTINGS = {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True}   # dashboard settings (sessions/dashboard.json)
 # hub_devices: the hub pokes devices too. Off (recommended): its 100 pokes/s, shared with its USB
 # stream, go to the routers and boards only; the satellites (200 device pokes/s) poke the devices.
 # Measured 11-26/27: with the hub on devices its own router links read ~50 % busier at night.
@@ -485,7 +485,8 @@ class Dashboard:
             self.cfg['board_cfg'] = {m.lower(): {k: v for k, v in d.items() if k in BOARD_CFG_KINDS and isinstance(v, str)
                                                  and v.startswith(k) and len(v) < 80}
                                      for m, d in bc.items() if isinstance(m, str) and MAC_RE.fullmatch(m) and isinstance(d, dict)}
-        state.devices.allow_boards = self.cfg['peer_links']   # the hub's own board links follow it too
+        self.cfg['peer_auto'] = bool(self.cfg.get('peer_auto', True))
+        state.devices.allow_boards = self._peer_on()   # the hub's own board links follow it too
         self.cfg['hub_devices'] = bool(self.cfg.get('hub_devices', False))
         state.devices.allow_devices = self.cfg['hub_devices']
         self.cfg['tz'] = got.get('tz') if tz_ok(got.get('tz')) else ''   # your time zone ('' = the system's)
@@ -1216,7 +1217,7 @@ class Dashboard:
     def _cmp_note(self, key, sample):
         """One sample of a board's router ACK/s and counters, filed under whether
         links between boards are on now: Diagnostics compares the two."""
-        on = bool(self.cfg.get('peer_links', True))
+        on = self._peer_on()
         self.link_cmp.setdefault(key, {}).setdefault(on, deque(maxlen=CMP_KEEP)).append(dict(sample, t=time.time()))
 
     def _cmp_view(self, key):
@@ -1231,7 +1232,7 @@ class Dashboard:
     def _crowded(self, weak, acks, rssi):
         """A router link gone weak while links between boards are on: likely the
         boards crowding the channel (every board hears every board link)."""
-        return bool(self.cfg.get('peer_links', True)) and (bool(weak) or acks < 50) and rssi >= -85
+        return self._peer_on() and (bool(weak) or acks < 50) and rssi >= -85
 
     def _sats_gone(self):
         """A board that went quiet: its open motion period ends when it was last heard."""
@@ -2053,7 +2054,7 @@ class Dashboard:
                    Devices mode: they are the lines that tell where, and cost the house nothing)
           manual   the devices you ticked, when the mode is Manual (else None)"""
         mode = self.s.devices.mode
-        return dict(devices=mode != 'off', boards=bool(self.cfg.get('peer_links', True)),
+        return dict(devices=mode != 'off', boards=self._peer_on(),
                     manual=set(self.s.devices.manual) if mode == 'manual' else None)
 
     def _sat_unwanted(self, sat, pol, boards, n_dev, links, now):
@@ -2558,9 +2559,11 @@ class Dashboard:
             elif kind == 'open' and e['state'] == 'gone':
                 self._event('sensor', sensors.SensorLog.text(e), e['key'], important=True)
         conf = {k: (c['peak'] if c['state'] == 'moving' else c['conf']) for k, c in self.sensorlog.cur.items()}
-        self.trig_active = self.trig.update({k: dict(moving=b['moving'], near_me=b['near_me'], where=b['where'], conf=conf.get(k, 0.0))
+        self.trig_active = self.trig.update({k: dict(moving=b['moving_alert'], near_me=b['near_me'] and b['moving_alert'],
+                                                     where=b['where'] if b['moving_alert'] else None, conf=conf.get(k, 0.0))
                                              for k, b in self.bstates.items() if b['state'] not in ('gone', 'calibrating')}, now,
-                                            self._wire_states())
+                                            self._wire_states(),
+                                            [e for e, x in (self.wv or {}).get('ends', {}).items() if x.get('kind') == 'board' and x.get('hot')])
         if self.trig.changed:
             self.trig.changed = False
             if self.send and self.alerts_path:       # a live board: a file or demo input writes nothing
@@ -2583,9 +2586,11 @@ class Dashboard:
             where = next((w['text'] for w in (self.wv or {}).get('words', [])), '')
             ws = ', '.join(f"{self.bstates[k]['name']} {self.bstates[k].get('where') or 'unclear'}"
                            for k in self.trig.state[r['id']]['boards'] if k in self.bstates)
-            if r.get('wire'):                            # a tripwire: crossed, on that line
-                names, where = 'crossed', self._wire_name(r['wire'])
-                ws = 'tripwire ' + where
+            if r.get('lines'):                           # a line alert: which of its lines, and near what
+                lit = [ln for ln in r['lines'] if (self._wire_states().get(triggers.wire_key(*ln)) or {}).get('on')]
+                names = ', '.join(self._wire_name(ln) for ln in (lit or r['lines'])[:3])
+                where = f"near {self._end_name(r['near'])}" if r.get('near') else ''
+                ws = f"lines {names}" + (f" · {where}" if where else '')
             self._event('automation', f"Alert '{r['name']}': {names}" + (f" · {where}" if where else ''), 'rule:' + r['id'],
                         important=True)
             if self.send:                                # the add-on's log: which alerts fired, and why
@@ -2596,16 +2601,47 @@ class Dashboard:
                     self._event('automation', f"Phone notified · {r['name']}", 'notify')
                     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  Phone notified: {r['name']}", flush=True)
 
+    @staticmethod
+    def _is_board(e):
+        return e == 'hub' or e.startswith('sat:')
+
+    def board_lines_wanted(self):
+        """An alert that is on uses a line between two boards."""
+        return any(r.get('on') and any(self._is_board(a) and self._is_board(b) for a, b in r.get('lines') or [])
+                   for r in self.cfg.get('rules') or [])
+
+    def _peer_on(self):
+        """Links between boards: automatic (on only while an alert uses a line between two
+        boards: they cost the router links some airtime, ~10-20 % measured 12-05), or by hand."""
+        if self.cfg.get('peer_auto', True):
+            return self.board_lines_wanted()
+        return bool(self.cfg.get('peer_links', True))
+
+    def _peer_apply(self):
+        """The hub's own board links follow, and the other boards at the next tick."""
+        on = self._peer_on()
+        if on != self.s.devices.allow_boards:
+            self.s.outbox += self.s.devices.set_boards(on)
+        self._peer_at = 0.0
+
     def _wire_states(self):
-        """Each line now, for the tripwires: True moving, False quiet, None not answering."""
-        return {triggers.wire_key(w['a'], w['b']): (None if w['state'] == 'off' else w['state'] == 'moving')
-                for w in (self.wv or {}).get('wires', [])}
+        """Each line now, for the line alerts: on (True moving, False quiet, None not
+        answering) and the end it's near (wires.py: that end's other lines react too,
+        the other end's don't; None: between, both, or can't tell)."""
+        out = {}
+        for w in (self.wv or {}).get('wires', []):
+            near = w['a'] if w.get('where') == 'a' else w['b'] if w.get('where') == 'b' else None
+            out[triggers.wire_key(w['a'], w['b'])] = dict(on=None if w['state'] == 'off' else w['state'] == 'moving', near=near)
+        return out
+
+    def _end_name(self, e):
+        ends = (self.wv or {}).get('ends', {})
+        return (ends.get(e) or {}).get('name') or ('Hub' if e == 'hub' else self.board_label(e[4:]) if e.startswith('sat:')
+                                                   else self._router_label(e[2:]) if e.startswith('r:') else e[-5:])
 
     def _wire_name(self, wire):
         """'Bedroom back – Stairs': a line's two ends by name."""
-        ends = (self.wv or {}).get('ends', {})
-        nm = lambda e: (ends.get(e) or {}).get('name') or ('Hub' if e == 'hub' else self.board_label(e[4:]) if e.startswith('sat:') else e[-5:])
-        return ' – '.join(nm(e) for e in wire)
+        return ' – '.join(self._end_name(e) for e in wire)
 
     def _board_states(self, wv, now):
         """One state per board, from everything it has: its own verdict, every
@@ -2650,7 +2686,11 @@ class Dashboard:
             away = any((wv['ends'].get(far(w)) or {}).get('hot') and (wv['ends'].get(far(w)) or {}).get('kind') != 'board'
                        for w in moving_w)
             near = bool(end.get('hot')) and moving
+            # for a board's alerts: its own verdict and its lines to routers and devices, never its lines
+            # to the other boards (those belong to the line alerts that pick them: one walk, one message)
+            moving_alert = online and cal and (own or any((wv['ends'].get(far(w)) or {}).get('kind') != 'board' for w in moving_w))
             out[k] = dict(key=k, name=name, state=state, since=r2(self.board_since[k][1]), moving=moving, agree=agree,
+                          moving_alert=bool(moving_alert),
                           own=bool(own) and online, near_me=near,
                           where='yours' if near else 'over' if moving and away else None,
                           by=[names.get(far(w), far(w)) for w in moving_w],
@@ -2962,6 +3002,7 @@ class Dashboard:
                 self.cfg['rules'] = rules
                 self.trig.rules = rules
                 self._save_settings()
+                self._peer_apply()                       # a line between two boards picked: the boards link up
                 msg = f"Alerts saved ({len(rules)} rule{'s' if len(rules) != 1 else ''})"
             elif what == 'house_rule':
                 if c.get('rule') not in HOUSE_RULES:
@@ -2997,8 +3038,9 @@ class Dashboard:
                 if not changed:
                     return False, 'nothing to change'
                 self.cfg.update(changed)
-                if 'peer_links' in changed:          # the hub's own board links too
-                    self.s.outbox += self.s.devices.set_boards(self.cfg['peer_links'])
+                if 'peer_links' in changed:          # switching it by hand: no longer automatic
+                    self.cfg['peer_auto'] = False
+                self._peer_apply()                   # the hub's own board links too
                 if 'hub_devices' in changed:
                     self.s.outbox += self.s.devices.set_devices(self.cfg['hub_devices'])
                 if not self.cfg['per_link']:
@@ -3007,6 +3049,8 @@ class Dashboard:
                 self._peer_at = 0.0                  # the boards are brought in line at the next tick
                 words = {'per_link': ('Per-link analysis on (experimental)', 'Per-link analysis off'),
                          'peer_links': ('Links between boards on', 'Links between boards off: the boards stop poking each other'),
+                         'peer_auto': ('Links between boards: automatic (on while an alert uses a line between two boards)',
+                                       'Links between boards: set by hand'),
                          'hub_devices': ('The hub pokes devices too', 'The hub pokes only routers and boards (recommended)')}
                 msg = ' · '.join(words[k][0 if v else 1] for k, v in changed.items())
             elif what == 'sound':
@@ -3496,7 +3540,7 @@ class Dashboard:
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],
                        board_settings=self._board_settings(), primary=self.primary or self.s.me,
                        pairing=self.pair.status(self.pair.me == self.cfg['hub'], self._hub_boards()),
-                       settings=self.cfg, sound=s.sound, sens=s.sens, led=s.led, gates=self._gates(),
+                       settings=self.cfg, peer_on=self._peer_on(), sound=s.sound, sens=s.sens, led=s.led, gates=self._gates(),
                        thresholds=self._thresholds(), today=self._today_totals(),
                        radio=self._radio(), channel=s.channel[0] if s.channel else None,
                        act=self._activity_slow(abo))

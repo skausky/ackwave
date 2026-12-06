@@ -171,8 +171,9 @@ class SensorLog:
                 hold = END_S                               # one stretch of movement is one period
             elif st == 'moving':
                 hold = 0.0 if c >= 0.55 else START_S       # likely: at once; a lone 'possible' blip must last
-            elif st in ('gone', 'calibrating'):
-                hold = 0.0                                 # said at once
+            elif st in ('gone', 'calibrating') or cur['state'] in ('gone', 'calibrating'):
+                hold = 0.0                                 # said at once, and left at once (a card said
+                                                           # 'calibrating' 45 s after the board was ready)
             elif st == 'weak':
                 hold = WEAK_S
             else:

@@ -12,6 +12,10 @@ from fake_csi import OTHER_BOARDS, generate_boards
 from gui import State
 from timeline import Timeline
 from web import Dashboard, LagQueue, pump
+import web
+# these tests predate automatic links between boards (on only while an alert uses a line
+# between two boards, test_web): here they are on by hand, as they were
+web.SETTINGS['peer_auto'] = False
 import queue
 
 

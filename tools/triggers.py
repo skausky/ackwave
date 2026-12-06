@@ -15,11 +15,19 @@ and where the movement must be, then what to do:
            possible: a lone 'possible' blip on one board (one device link, at
            4 AM, nobody else moving) never sets anything off (2026-12-05).
   notify / light / buzz: what it does
-  wire     a tripwire instead of boards: [end a, end b], one line (a board link,
-           or a board's link to a router or device). It goes on when that line
-           sees movement (its own confirmed verdict) and each start is one
-           crossing; boards / need / where / sure don't apply. Many tripwires
-           can run at once, each with its own history (times: today's crossings).
+  lines    instead of boards: the lines you picked, [[end a, end b], ...] (a board's
+           line to a router or device, or between two boards: Hub - Stairs). It goes on
+           when any of them sees movement (its own confirmed verdict); each start is one
+           crossing (times: today's, Home's strip); boards / need / where / sure don't
+           apply. (An older 'wire': [a, b] is read as one line.)
+  near     with lines: None = anywhere along them, or one end every picked line shares:
+           only movement near that end counts. Judged from the lines sharing that end
+           (wires.py: most of its lines react), and made reliable three ways:
+             - the moving line must say 'near that end' and not 'near both'
+             - it must hold NEAR_S before it counts (one flicker never does)
+             - near a router or device never counts while someone is right by one of
+               your boards (TOL_S): walking up to a board lights its lines one by one,
+               and 'near the router' used to fire along with 'near the board'
 
 A board counts while it moves, and for TOL_S after (boards see the same person
 a moment apart, so 'all 3' works when they fire 2 s apart). A rule stays on
@@ -48,7 +56,9 @@ WHERE = ('any', 'over', 'yours')
 SURE = {'possible': 0.0, 'likely': 0.55, 'sure': 0.8}   # the confidence each needs (sensors.grade)
 KEY_RE = re.compile(r'^(hub|sat:[0-9a-f]{2}(:[0-9a-f]{2}){5})$')
 END_RE = re.compile(r'^(hub|(sat:|r:)?[0-9a-f]{2}(:[0-9a-f]{2}){5})$')   # a line's end: board, router or device
-MAX_TIMES = 300             # a tripwire's crossings kept per day (Home's strip)
+MAX_TIMES = 300             # a line alert's crossings kept per day (Home's strip)
+MAX_LINES = 16
+NEAR_S = 2.0                # 'near an end' must hold this long
 
 
 def wire_key(a, b):
@@ -78,13 +88,25 @@ def clean_rule(r, n=0):
     rid = r.get('id') or f'r{n}{int(time.time() * 1000) % 100000}'
     if not isinstance(rid, str) or not re.fullmatch(r'[a-z0-9]{1,16}', rid):
         raise ValueError('bad id')
-    wire = r.get('wire')
-    if wire is not None:
-        if not (isinstance(wire, list) and len(wire) == 2 and all(isinstance(e, str) and END_RE.match(e.lower()) for e in wire)
-                and wire[0].lower() != wire[1].lower()):
-            raise ValueError('bad line')
-        return dict(id=rid, name=name.strip() or 'Tripwire', wire=sorted(e.lower() for e in wire), boards=[], need='any',
-                    where='any', sure='likely', notify=bool(r.get('notify')), light=bool(r.get('light')),
+    lines = r.get('lines')
+    if lines is None and r.get('wire') is not None:      # an older single-line alert
+        lines = [r.get('wire')]
+    if lines is not None:
+        if not isinstance(lines, list) or not 1 <= len(lines) <= MAX_LINES:
+            raise ValueError('bad lines')
+        out = set()
+        for ln in lines:
+            if not (isinstance(ln, list) and len(ln) == 2 and all(isinstance(e, str) and END_RE.match(e.lower()) for e in ln)
+                    and ln[0].lower() != ln[1].lower()):
+                raise ValueError('bad line')
+            out.add(tuple(sorted(e.lower() for e in ln)))
+        near = r.get('near')
+        if near is not None:
+            if not isinstance(near, str) or not all(near.lower() in ln for ln in out):
+                raise ValueError('near must be an end of every line')
+            near = near.lower()
+        return dict(id=rid, name=name.strip() or 'Line alert', lines=sorted(list(x) for x in out), near=near, boards=[],
+                    need='any', where='any', sure='likely', notify=bool(r.get('notify')), light=bool(r.get('light')),
                     buzz=bool(r.get('buzz')), on=bool(r.get('on', True)))
     return dict(id=rid, name=name.strip() or 'Alert', boards=sorted({b.lower() for b in boards}), need=need,
                 where=where, sure=sure, notify=bool(r.get('notify')), light=bool(r.get('light')), buzz=bool(r.get('buzz')),
@@ -114,6 +136,7 @@ class Triggers:
         self.yours_at = -1e9           # the last time any board saw movement right by it
         self.hist = {}                 # rule id -> dict(day, n, secs, last_start, last_end): Home's places
         self.changed = False           # a rule started or ended since the caller last looked (to save hist)
+        self.board_hot_at = -1e9       # the last time one of your boards was 'hot' (most of its lines reacting)
 
     @staticmethod
     def _date(t):
@@ -150,12 +173,16 @@ class Triggers:
             except (KeyError, TypeError, ValueError):
                 continue
 
-    def update(self, boards, now, wires=None):
+    def update(self, boards, now, wires=None, hot=None):
         """boards: {key: dict(moving, near_me, where, conf)} for every board heard now (conf 0..1,
         how sure its movement is; missing = sure; where 'yours' / 'over' / None = unclear; missing:
-        from near_me alone). wires: {wire_key(a, b): True (moving) / False / None (not answering)}
-        for the tripwires. Returns [(rule, started: bool)] for the rules that are on."""
-        wires = wires or {}
+        from near_me alone). wires: {wire_key(a, b): dict(on: True moving / False / None not
+        answering, near: the end it's near or None)} (or just the bool) for the line alerts;
+        hot: the board ends hot now (most of their lines reacting).
+        Returns [(rule, started: bool)] for the rules that are on."""
+        wires = {k: (v if isinstance(v, dict) else dict(on=v, near=None)) for k, v in (wires or {}).items()}
+        if hot:
+            self.board_hot_at = now
         for k, b in boards.items():
             if b.get('moving'):
                 self.seen[(k, 'moving')] = now
@@ -176,9 +203,20 @@ class Triggers:
                     self._ended(r['id'], st, now)
                 st.update(on=False, boards=[])
                 continue
-            if r.get('wire'):                  # a tripwire: its one line
-                ok = wires.get(wire_key(*r['wire'])) is True
-                hit = [e for e in r['wire'] if e == 'hub' or e.startswith('sat:')]
+            if r.get('lines'):                 # a line alert: the lines picked
+                moving = [ln for ln in r['lines'] if (wires.get(wire_key(*ln)) or {}).get('on') is True]
+                ok = bool(moving)
+                if ok and r.get('near'):
+                    e = r['near']
+                    ok = any((wires.get(wire_key(*ln)) or {}).get('near') == e for ln in moving)
+                    if not (e == 'hub' or e.startswith('sat:')) and now - self.board_hot_at <= TOL_S:
+                        ok = False             # someone right by one of your boards: not 'near the router'
+                    if ok and not st['on']:    # held NEAR_S first
+                        st['pend'] = st.get('pend') if st.get('pend') is not None else now
+                        ok = now - st['pend'] >= NEAR_S
+                    elif not ok:
+                        st['pend'] = None
+                hit = sorted({e for ln in moving for e in ln if e == 'hub' or e.startswith('sat:')})
                 self._step(r, st, ok, hit, now, out)
                 continue
             watch = r['boards'] or sorted(boards)
@@ -235,5 +273,5 @@ class Triggers:
                 secs += max(0.0, now - max(s['since'], day0))
             out[r['id']] = dict(on=s['on'], since=s['since'], boards=s['boards'], n_today=h['n'],
                                 secs_today=round(secs, 1), last_start=h['last_start'], last_end=h['last_end'],
-                                times=list(h.get('times') or []) if r.get('wire') else None)
+                                times=list(h.get('times') or []) if r.get('lines') else None)
         return out
