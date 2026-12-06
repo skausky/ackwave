@@ -3884,6 +3884,7 @@ class Dashboard:
             while t <= now + 3600:
                 days.add(time.strftime('%Y-%m-%d', time.localtime(t)))
                 t += 6 * 3600
+            days.add(time.strftime('%Y-%m-%d', time.localtime(now)))   # today, always: 6 h steps skipped it just after midnight
             for day in sorted(days):
                 try:
                     with open(os.path.join(self.sessions_dir, f'wires-{day}.jsonl')) as f:
