@@ -740,6 +740,8 @@ body.simple .map-link > div.muted.small { display: none; }       /* per-link tec
 .ov-strip .now { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; }
 .ov-strip text { font-size: 9px; fill: var(--muted); }
 @media (max-width: 700px) { .ov-trip { grid-template-columns: 14px 1fr; } .ov-trip > :nth-child(n+3) { grid-column: 2; } }
+.ov-ed-lines { display: grid; gap: 4px; max-height: 280px; overflow-y: auto; padding: 4px 0; }
+.ov-ed-lines label { display: flex; gap: 8px; align-items: center; }
 .ov-wire-hit { stroke: transparent; stroke-width: 16; fill: none; cursor: pointer; }
 
 .ov-boards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--gap); }

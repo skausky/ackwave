@@ -1608,13 +1608,16 @@ function renderHouse() {
   for (const b of seg.children) b.classList.toggle('on', b.dataset.r === h.rule);
   $('#house-state').textContent = `${h.boards} boards`;
   const devOff = !!(slow.devices && slow.devices.mode === 'off'), pl = $('#set-peer-links');
-  if (document.activeElement !== pl) pl.checked = !!(slow.settings && slow.settings.peer_links !== false);
+  const pa = $('#set-peer-auto'), auto = !!(slow.settings && slow.settings.peer_auto !== false);
+  if (document.activeElement !== pa) pa.checked = auto;
+  if (document.activeElement !== pl) pl.checked = !!slow.peer_on;   // what the boards do now (automatic or by hand)
   const phz = $('#set-peer-hz');
   if (document.activeElement !== phz) phz.value = String((slow.settings && slow.settings.peer_hz) || 20);
   const hd = $('#set-hub-devices');
   if (document.activeElement !== hd) hd.checked = !!(slow.settings && slow.settings.hub_devices);
   hd.disabled = devOff;
-  $('#peer-links-note').textContent = pl.checked ? (devOff ? 'Devices is Off: no phones or speakers are poked, but the boards still link to each other (the lines that tell where).' : '')
+  $('#peer-links-note').textContent = auto ? (slow.peer_on ? 'On: an alert watches a line between two boards.' : 'Off: no alert watches a line between two boards (pick one in an alert and they link up).')
+    : pl.checked ? (devOff ? 'Devices is Off: no phones or speakers are poked, but the boards still link to each other (the lines that tell where).' : '')
     : 'Off: the boards are told to stop poking each other, and are checked again whenever they report (after a restart too). Without them, "where" has only each board\'s router line.';
   // which boards count (their motion still shows on their tiles and the timeline)
   const box = $('#house-cmds');
@@ -2613,6 +2616,7 @@ $('#set-peer-hz').onchange = (ev) => cmd({ cmd: 'peer_hz', hz: +ev.target.value 
 $('#snd-default').onclick = () => cmd({ cmd: 'sound', mode: 'default' });
 $('#set-per-link').onchange = (e) => cmd({ cmd: 'settings', per_link: e.target.checked });
 $('#set-peer-links').onchange = (e) => cmd({ cmd: 'settings', peer_links: e.target.checked });
+$('#set-peer-auto').onchange = (e) => cmd({ cmd: 'settings', peer_auto: e.target.checked });
 $('#set-hub-devices').onchange = (e) => cmd({ cmd: 'settings', hub_devices: e.target.checked });
 $('#rec-all').onclick = () => { if (confirm('Every board back to the recommended settings? Your own sensitivity and wired-light choices are forgotten (the buzzer and LED stay as they are).')) cmd({ cmd: 'recommend', board: 'all' }); };
 $('#net-scan').onclick = () => { netScanned = true; cmd({ cmd: 'scan' }); };

@@ -63,6 +63,12 @@ def main():
         closed += [e for k, e in feed(b('quiet'), t) if k == 'close']
     assert len(closed) == 1 and closed[0]['state'] == 'moving', closed
     e = closed[0]
+    # calibrating: left at once when the board is ready (not after SETTLE_S)
+    lc = SensorLog(None)
+    lc.update({'k': b('calibrating')}, 3_000_000.0)
+    st0 = lc.cur['k']['state']
+    lc.update({'k': b('quiet')}, 3_000_001.0)
+    assert st0 == 'calibrating' and lc.cur['k']['state'] == 'quiet', (st0, lc.cur['k'])
     # it ends END_S after the last movement, not 20 s later
     log2 = SensorLog(None)
     t2 = 2_000_000.0

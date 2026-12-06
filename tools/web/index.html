@@ -551,7 +551,9 @@
       <div class="house-uses" id="house-cmds"></div>
       <div class="field-row" data-adv><span><b>Hub pokes devices too</b> <span class="muted small">off (recommended): the hub's pokes go to the routers and boards, the satellites poke the devices</span></span>
         <label class="switch inline"><input type="checkbox" id="set-hub-devices"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label></div>
-      <div class="field-row" data-adv><span><b>Links between boards</b> <span class="muted small">each satellite pokes boards it hears well (a sensing path with both ends where you placed them)</span></span>
+      <div class="field-row"><span><b>Links between boards: automatic</b> <span class="muted small">on only while an alert watches a line between two boards (they cost the router lines some airtime)</span></span>
+        <label class="switch inline"><input type="checkbox" id="set-peer-auto"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label></div>
+      <div class="field-row" data-adv><span><b>Links between boards</b> <span class="muted small">by hand (switches automatic off): each satellite pokes boards it hears well</span></span>
         <label class="switch inline"><input type="checkbox" id="set-peer-links"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label></div>
       <div class="field-row" data-adv><span><b>Pokes per board link</b> <span class="muted small">each board pokes each other board at most this often; every board on the channel hears all of them, so more crowds the routers' links</span></span>
         <select id="set-peer-hz" class="small" aria-label="Pokes per board link"><option value="10">10/s</option><option value="20">20/s (recommended)</option><option value="40">40/s</option><option value="100">100/s</option></select></div>

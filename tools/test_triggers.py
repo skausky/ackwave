@@ -115,48 +115,82 @@ def main():
 
 
 def tripwires():
-    """Several tripwires at once: each is one line, each start is one crossing, a
-    line that isn't answering never fires, and a board's movement elsewhere doesn't count."""
+    """Alerts on lines: any set of lines (a board's to its router, or between two boards),
+    each start one crossing; a line that isn't answering never fires; near an end must hold
+    NEAR_S, never 'both', and near a router never while someone is right by a board."""
     R = 'r:' + mac(9)
-    hall = clean_rule(dict(id='h', name='Hallway', wire=[S2, S1], buzz=True))
-    door = clean_rule(dict(id='g', name='Door', wire=[S3, R]))
-    assert hall['wire'] == sorted([S1, S2]) and hall['boards'] == [] and hall['buzz'] and not hall['notify']
-    for bad in ([S1], [S1, S1], [S1, 'nope'], 'x', [S1, 'sat:zz']):
+    hall = clean_rule(dict(id='h', name='Hallway', lines=[[S2, S1]], buzz=True))
+    door = clean_rule(dict(id='g', name='Door', wire=[S3, R]))            # an older single-line alert
+    assert hall['lines'] == [sorted([S1, S2])] and hall['near'] is None and hall['boards'] == [] and hall['buzz']
+    assert door['lines'] == [sorted([S3, R])]
+    for bad in ([[S1]], [[S1, S1]], [[S1, 'nope']], 'x', [[S1, 'sat:zz']], [], [[S1, S2]] * 0):
         try:
-            clean_rule(dict(name='x', wire=bad))
-            raise AssertionError(f'bad line taken: {bad}')
+            clean_rule(dict(name='x', lines=bad))
+            raise AssertionError(f'bad lines taken: {bad}')
         except ValueError:
             pass
-    assert clean_rule(dict(name='', wire=[S1, mac(7)]))['name'] == 'Tripwire', 'a device end is fine'
+    try:
+        clean_rule(dict(name='x', lines=[[S1, R], [S2, R]], near=S1))
+        raise AssertionError('near must be an end of every line')
+    except ValueError:
+        pass
+    assert clean_rule(dict(name='x', lines=[[S1, R], [S2, R]], near=R))['near'] == R
+    assert clean_rule(dict(name='', lines=[[S1, mac(7)]]))['name'] == 'Line alert', 'a device end is fine'
     board = clean_rule(dict(id='b', boards=[S1]))
     t = Triggers([hall, door, board])
     on = lambda res: sorted(r['id'] for r, _s in res)
     HW, DW = wire_key(S1, S2), wire_key(S3, R)
     assert HW == wire_key(S2, S1)
     quiet = {HW: False, DW: False}
-    assert on(t.update(mv(S1), 0, quiet)) == ['b'], "board 1 moving elsewhere: not a crossing"
+    assert on(t.update(mv(S1), 0, quiet)) == ['b'], "board 1 moving elsewhere: not on the hallway line"
     res = t.update(mv(), 10, dict(quiet, **{HW: True}))
     assert on(res) == ['h'] and res[0][1] and t.state['h']['boards'] == sorted([S1, S2]), res
     t.update(mv(), 10.5, dict(quiet, **{HW: True}))
     t.update(mv(), 11, quiet)
     assert on(t.update(mv(), 11 + HOLD_S - 0.5, dict(quiet, **{HW: True}))) == ['h'], 'back within HOLD_S: one crossing'
     t.update(mv(), 20, quiet)
-    assert on(t.update(mv(), 30, {HW: True, DW: True})) == ['g', 'h'], 'two tripwires at once'
+    assert on(t.update(mv(), 30, {HW: True, DW: True})) == ['g', 'h'], 'two at once'
     t.update(mv(), 40, quiet)
     assert on(t.update(mv(), 50, {HW: None, DW: None})) == [], "a line that isn't answering never fires"
     assert on(t.update(mv(), 60, {})) == [], 'a line not reported at all: nothing'
     v = t.view(61)
     assert v['h']['n_today'] == 2 and v['h']['times'] == [10, 30] and v['g']['n_today'] == 1, v
-    assert v['b']['times'] is None, 'boards alerts carry no crossing list'
+    assert v['b']['times'] is None, 'board alerts carry no list'
     t2 = Triggers([hall])
     t2.load_history(t.history())
-    assert t2.view(61)['h']['times'] == [10, 30], 'the crossings survive a restart'
+    assert t2.view(61)['h']['times'] == [10, 30], 'the times survive a restart'
     t3 = Triggers([hall])
     for i in range(MAX_TIMES + 20):
         t3.update(mv(), i * 10, {HW: True})
         t3.update(mv(), i * 10 + 5, {HW: False})
     assert t3.view(0)['h']['n_today'] == MAX_TIMES + 20 and len(t3.view(0)['h']['times']) == MAX_TIMES
 
+    # near an end: Stairs - router, near Stairs vs near the router (the old double alert)
+    L1, L2 = wire_key(S1, R), wire_key(S2, R)
+    by_board = clean_rule(dict(id='nb', lines=[[S1, R]], near=S1))
+    by_router = clean_rule(dict(id='nr', lines=[[S1, R], [S2, R]], near=R))
+    anywhere = clean_rule(dict(id='na', lines=[[S1, R]]))
+    t = Triggers([by_board, by_router, anywhere])
+    near = lambda e, on_=True: dict(on=on_, near=e)
+    assert on(t.update(mv(), 100, {L1: near(S1)}, [S1])) == ['na'], 'near the board: waits NEAR_S'
+    assert on(t.update(mv(), 101, {L1: near(S1)}, [S1])) == ['na']
+    assert on(t.update(mv(), 102.1, {L1: near(S1)}, [S1])) == ['na', 'nb'], 'held 2 s: near Stairs'
+    # walking on to the router right after: the router's lines light, but the board was hot moments ago
+    assert 'nr' not in on(t.update(mv(), 103, {L1: near(R), L2: near(R)}, [])), 'never right after someone by a board'
+    for k in range(10):
+        t.update(mv(), 104 + k, {L1: False, L2: False})
+    t.update(mv(), 120, {L1: near(R), L2: near(R)}, [])
+    assert 'nr' not in on(t.update(mv(), 121, {L1: near(R), L2: near(R)}, []))
+    assert 'nr' in on(t.update(mv(), 122.1, {L1: near(R), L2: near(R)}, [])), 'near the router, alone, held 2 s'
+    t = Triggers([by_board, by_router])
+    for k in range(6):                                   # 'both' ends lit: near nothing (no near label)
+        assert on(t.update(mv(), 200 + k, {L1: near(None), L2: near(None)}, [S1])) == [], 'both ends: neither fires'
+    t = Triggers([by_board])
+    t.update(mv(), 300, {L1: near(S1)}, [S1])
+    t.update(mv(), 301, {L1: near(None)}, [])            # a flicker: the 2 s start over
+    t.update(mv(), 302, {L1: near(S1)}, [S1])
+    assert on(t.update(mv(), 303, {L1: near(S1)}, [S1])) == [], 'a flicker restarts the 2 s'
+    assert on(t.update(mv(), 304.1, {L1: near(S1)}, [S1])) == ['nb']
 
 if __name__ == '__main__':
     main()
