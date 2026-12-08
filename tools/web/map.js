@@ -47,7 +47,6 @@ window.AckMap = (() => {
   let readOnly = false;                     // on Home: look, pan and zoom; nothing is moved or saved
   let stageMark = null;                     // where the map lives on the Map page (it visits Home)
   let pageView = null, homeFit = false, homeTouched = false;   // homeTouched: you moved Home's view     // the Map page's view, kept while Home shows its own
-  let homeView = null;                      // Home's view: fitted once, then yours (this visit)
   let radio = [], channel = 6, boardMotion = false, hubAct = null;   // hubAct: the hub's activity, 1 = its threshold
   let others = [];                          // the other boards (slow.map_boards): each a point with its router
   let demoPeople = [];                      // demo only: the simulated people's real spots
@@ -519,6 +518,12 @@ window.AckMap = (() => {
   let zoneIn = {};                                  // zone id -> people inside, from the Pi's tracking
   let yourSide = false, unclear = false;            // unclear: one board alone (which end of its wire, unknown)                             // the Pi: this movement is on your side (near the boards), not over there
   let breathing = {};                               // 'hub' / 'sat:<mac>' -> breathing near that board
+  // Home's 'someone still': a board whose own verdict (what its buzzer follows) saw motion and has been
+  // quiet since: people don't vanish, so they are likely still there. Fades over STILL_MS. Breathing
+  // and the learned model alone don't light it: tested 2026-12-08, someone sitting still at a desk
+  // read 75-90 % empty on the learned model, and breathing read 'clear' on an empty room's board.
+  const lastMv = new Map();                         // board key -> when its own verdict last said motion (Date.now)
+  const STILL_MS = 15 * 60000;
   let learned = {};                                 // 'hub' / 'sat:<mac>' -> its learned model now: {motion, p: [empty, still, moving] %}
   let todayMap = null;                              // where people were today (the Pi's tracking): {cs, cells}
   let homeDetails = false, showToday = false;       // Home: the technical layers; today's heat (the page remembers them)
@@ -592,6 +597,18 @@ window.AckMap = (() => {
       const sx = (Math.max(W, 200) - 90) / Math.max(x1 - x0, 2), sy = (Math.max(H, 200) - 110) / Math.max(y1 - y0, 2);
       M.view = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, s: Math.min(2000, Math.max(2, Math.min(sx, sy))) };
       dirty = true; return;
+    }
+    if (readOnly) {                                  // Home: your boards, and what stands near them
+      const bs = [HUB, ...others.map((b) => M.nodes.get(b.key))].filter((n) => n && !offMap(n));
+      if (bs.length) {
+        const pw = bs.map((n) => [n.x, n.y]);
+        for (const { n } of links()) if (!n.board && n !== HUB && bs.some((b) => Math.hypot(b.x - n.x, b.y - n.y) < 6)) pw.push([n.x, n.y]);
+        const x0 = Math.min(...pw.map((q) => q[0])) - 1, x1 = Math.max(...pw.map((q) => q[0])) + 1;
+        const y0 = Math.min(...pw.map((q) => q[1])) - 1, y1 = Math.max(...pw.map((q) => q[1])) + 1;
+        const sx = (Math.max(W, 200) - 80) / Math.max(x1 - x0, 4), sy = (Math.max(H, 200) - 120) / Math.max(y1 - y0, 4);
+        M.view = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 + 0.2, s: Math.min(400, Math.max(2, Math.min(sx, sy))) };
+        dirty = true; return;
+      }
     }
     const sure = (n) => n === HUB || n.board || n.placed || (n.auto && n.auto.a < 6);
     const pts = [[0, 0], ...links().flatMap(({ a, n }) => [a, n]).filter(sure).map((n) => [n.x, n.y])];
@@ -854,7 +871,7 @@ window.AckMap = (() => {
     drawToday();
     drawAcc();
     drawZones();
-    if (!simple()) { grid(); drawLikely(); drawHints(); }
+    if (!simple()) { grid(); drawLikely(); drawHints(); } else softGrid();
     // The Watch view (Home, with a watched area): beams from your boards into the
     // watched house that glow when they see motion, a cloud where they agree, and
     // nothing drawn for your own house. No pinpoint the data can't back.
@@ -901,8 +918,12 @@ window.AckMap = (() => {
     }
     if (!wv && !tw) particles(L, t, motionC);
     if (!simple()) drawTrack(t);
-    else drawWireHeadline(t);
-    drawBreathing(t);
+    else {                                         // Home: cones under the people, people under the boards
+      drawCone(HUB, t);
+      for (const b of others) { const n = M.nodes.get(b.key); if (n) drawCone(n, t); }
+      drawWireHeadline(t);                         // first: the labels below keep clear of it
+    }
+    if (!simple()) drawBreathing(t);                 // Home: the board chips breathe instead
     drawNear(t);
     drawWalkCheck();
     for (const dp of demoPeople) {                 // demo: the truth, to see how close the estimates are
@@ -914,15 +935,18 @@ window.AckMap = (() => {
     }
     // the board
     const bx = X(0), by = Y(0);
+    const fl = floorsUsed(), ft = (n) => (fl ? ` · F${floorOf(n)}` : '');
+    if (!(simple() && offMap(HUB))) {
     ctx.fillStyle = css('--card'); ctx.strokeStyle = css('--accent'); ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx - 9, by - 9, 18, 18, 4) : ctx.rect(bx - 9, by - 9, 18, 18);
     ctx.fill(); ctx.stroke();
-    const fl = floorsUsed(), ft = (n) => (fl ? ` · F${floorOf(n)}` : '');
     label(bx, by + 14, (others.length ? 'hub' : 'board') + ft(HUB), null, css('--accent'));
+    }
     for (const b of others) {                      // the other boards: squares too, in their state's colour
       const n = M.nodes.get(b.key);
       if (!n) continue;
       const x = X(n.x), y = Y(n.y), mv = b.state === 'motion';
+      if (simple()) { boardChip(x, y, b, n, mv, t); continue; }
       ctx.fillStyle = css('--card'); ctx.strokeStyle = mv ? motionC : b.state === 'gone' ? css('--muted') : css('--accent');
       ctx.lineWidth = mv ? 3.5 : 2.5;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - 9, y - 9, 18, 18, 4) : ctx.rect(x - 9, y - 9, 18, 18);
@@ -931,8 +955,11 @@ window.AckMap = (() => {
         ctx.strokeRect(x - 14, y - 14, 28, 28); ctx.setLineDash([]); }
       label(x, y + 14, b.label + ft(n), { motion: 'MOTION', still: 'still', calibrating: 'calibrating', gone: 'not heard' }[b.state] || b.state, mv ? motionC : css('--fg'));
     }
-    drawFacing(HUB);
-    for (const b of others) { const n = M.nodes.get(b.key); if (n) drawFacing(n); }
+    if (simple()) drawPresence(t);                 // Home: the person over the boards (the dot is what you trust)
+    if (!simple()) {                               // (Home drew its cones under everything)
+      drawFacing(HUB);
+      for (const b of others) { const n = M.nodes.get(b.key); if (n) drawFacing(n); }
+    }
     const drawn = new Set();                      // a router two boards share: one dot, its own name
     for (const { r, n, color } of L) {
       if (n === HUB || n.board || drawn.has(n.key)) continue;   // boards are squares, drawn above
@@ -1131,7 +1158,8 @@ window.AckMap = (() => {
   // The dot is the Pi's (track.py, all the time, every line, checked by itself: tools/selfcheck.py),
   // so the page shows what the house measures; the browser no longer tracks on its own.
   let piPeople = null;                              // slow.tracked.people, once a second
-  const GLOW_MS = 3000;                             // a dot no longer seen fades out over this, where it was last (like the boards: 3 s)
+  const GLOW_MS = 3000;
+  const holdMs = () => (simple() ? 8000 : GLOW_MS);  // Home: a dot the Pi drops for a moment fades slowly (no blinking)                             // a dot no longer seen fades out over this, where it was last (like the boards: 3 s)
   function syncPi(t) {
     if (!track.grid) track.grid = { x0: 0, y0: 0, gw: 1, gh: 1, cs: 1 };
     const before = track.people.slice();
@@ -1147,7 +1175,7 @@ window.AckMap = (() => {
       while (p.trail.length && t - p.trail[0].t > TRAIL_MS) p.trail.shift();
     }
     const ids = new Set((piPeople || []).map((q) => q.id));
-    track.people = track.people.filter((p) => ids.has(p.id) || t - p.seen < GLOW_MS);   // gone: fades out where last seen
+    track.people = track.people.filter((p) => ids.has(p.id) || t - p.seen < holdMs());   // gone: fades out where last seen
     keepGhosts(before, track.people, t);
     track.people.forEach((p, i) => { p.color = PERSON_C[i % PERSON_C.length]; });
     track.est = track.people[0] ? track.people[0].est : null;
@@ -1483,6 +1511,164 @@ window.AckMap = (() => {
     ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText('Your boards', X(x0) + 4, Y(y1) + 4);
     ctx.restore();
   }
+  // ---------- Home's polished view ----------
+  // A quiet backdrop (dots every metre/foot, a vignette), each board as a chip with a
+  // soft cone where its antenna listens, and each person the Pi tracks as a glowing
+  // spot: a haze as wide as the Pi is unsure, a comet tail of where they walked, a
+  // chevron for their heading and a label in words ("near My bedroom · walking").
+  function softGrid() {
+    const unitM = M.unit === 'ft' ? FT : 1;
+    let step = unitM;
+    for (const k of [1, 2, 5, 10, 50]) { step = unitM * k; if (step * M.view.s >= 22) break; }
+    const [wx0, wy0] = toWorld(0, 0), [wx1, wy1] = toWorld(W, H);
+    ctx.save();
+    ctx.fillStyle = 'rgba(160,190,220,0.13)';
+    for (let x = Math.floor(wx0 / step) * step; x <= wx1; x += step)
+      for (let y = Math.floor(wy0 / step) * step; y <= wy1; y += step) ctx.fillRect(Math.round(X(x)) - 1, Math.round(Y(y)) - 1, 2, 2);
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.75);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.35)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+  // where a board listens: a soft cone ahead (its antenna faces that way), nothing if unset
+  // A board that sees motion: its cone turns red and breathes, the honest "someone in front of
+  // this board" (one board alone can't place a dot; its own verdict is what its buzzer follows)
+  function drawCone(m, t) {
+    if (offMap(m)) return;
+    const b = m === HUB ? null : others.find((o) => o.key === m.key);
+    const mv = m === HUB ? boardMotion : !!(b && b.state === 'motion');
+    const f = facingOf(m), aimed = typeof f === 'number';
+    if (!aimed && !mv) return;
+    const x = X(m.x), y = Y(m.y), R = Math.max(60, Math.min(3 * M.view.s, 240));
+    const col = mv ? css('--motion') : css('--accent');
+    const k = mv ? (reduced.matches ? 1 : 0.75 + 0.25 * Math.sin((t || 0) / 300)) : 1;
+    if (mv) dirty = true;
+    ctx.save();
+    const g = ctx.createRadialGradient(x, y, 6, x, y, R);
+    g.addColorStop(0, alpha(col, (mv ? 0.42 : 0.22) * k)); g.addColorStop(0.6, alpha(col, (mv ? 0.16 : 0.07) * k)); g.addColorStop(1, alpha(col, 0));
+    if (!aimed) {                                    // no facing set: motion all round it
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R * 0.7, 0, Math.PI * 2); ctx.fill(); ctx.restore(); return;
+    }
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, R, f - 0.85, f + 0.85); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  // a board on Home: a rounded chip, ringed in red while it sees motion, its name under it
+  function boardChip(x, y, b, n, mv, t) {
+    const motionC = css('--motion'), gone = b.state === 'gone', col = mv ? motionC : gone ? css('--muted') : css('--accent');
+    const br = breathing[b.key], ago = stillAgo(b.key), here = !mv && !gone && ago !== null;
+    const fadeS = here ? 1 - 0.7 * ago / STILL_MS : 0;   // fainter as the minutes pass
+    ctx.save();
+    if (here) {                                      // likely still there: a slow blue swell, one breath every 4 s
+      const ph = reduced.matches ? 0.5 : 0.5 - 0.5 * Math.cos((t % 4000) / 4000 * 2 * Math.PI), R = 20 + 18 * ph;
+      const g = ctx.createRadialGradient(x, y, 8, x, y, R + 10);
+      g.addColorStop(0, alpha(STILL_C, (0.35 + 0.2 * ph) * fadeS)); g.addColorStop(1, alpha(STILL_C, 0));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R + 10, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = alpha(STILL_C, (0.5 + 0.3 * ph) * fadeS); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(x, y, R, 0, Math.PI * 2); ctx.stroke();
+      dirty = true;
+    }
+    if (mv && !reduced.matches) {                    // a ring going out, like the buzzer's beep
+      const ph = (t % 1400) / 1400;
+      ctx.strokeStyle = alpha(motionC, 0.6 * (1 - ph)); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 14 + 22 * ph, 0, Math.PI * 2); ctx.stroke();
+      dirty = true;
+    }
+    if (fx.quality > 0) { ctx.shadowColor = col; ctx.shadowBlur = mv ? 18 : 8; }
+    ctx.fillStyle = css('--card2') || '#18202b'; ctx.strokeStyle = col; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - 11, y - 11, 22, 22, 7) : ctx.rect(x - 11, y - 11, 22, 22);
+    ctx.fill(); ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+    const sub = mv ? 'motion' : gone ? 'not heard' : here ? `moved ${agoWords(ago)}${br ? ` · breathing ${Math.round(br.rate)}/min` : ''}` : null;
+    label(x, y + 16, b.label, sub, mv ? motionC : here ? STILL_C : css('--fg'), true);
+  }
+  const STILL_C = '#6aa8ff';
+  const stillAgo = (k) => { const a = lastMv.get(k); return a && Date.now() - a < STILL_MS ? Date.now() - a : null; };
+  const agoWords = (ms) => (ms < 60000 ? 'just now' : `${Math.round(ms / 60000)} min ago`);
+  // a smooth line through the points (midpoint curves), drawn by the caller's stroke
+  function smoothPath(pts) {
+    ctx.beginPath(); ctx.moveTo(X(pts[0].x), Y(pts[0].y));
+    for (let k = 1; k < pts.length - 1; k++) {
+      const mx = (pts[k].x + pts[k + 1].x) / 2, my = (pts[k].y + pts[k + 1].y) / 2;
+      ctx.quadraticCurveTo(X(pts[k].x), Y(pts[k].y), X(mx), Y(my));
+    }
+    const l = pts[pts.length - 1]; ctx.lineTo(X(l.x), Y(l.y));
+  }
+  const HOME_TAIL_MS = 15000;                       // Home: the last 15 s of a walk
+  function drawPresence(t) {
+    const many = track.people.length > 1;
+    track.people.forEach((p, i) => {
+      if (!p.est) return;
+      const k = p.showAt ? 1 - Math.exp(-Math.min(1000, Math.max(0, t - p.showAt)) / 350) : 1;   // glide, never jump
+      p.show = p.show ? { x: p.show.x + (p.est.x - p.show.x) * k, y: p.show.y + (p.est.y - p.show.y) * k } : { x: p.est.x, y: p.est.y };
+      p.showAt = t;
+      if (Math.hypot(p.est.x - p.show.x, p.est.y - p.show.y) > 0.02) dirty = true;
+      const col = p.color.startsWith('--') ? css(p.color) : p.color;
+      const gone = p.fromPi && t - p.seen > 1200;
+      const fade = gone ? Math.max(0.1, 1 - (t - p.seen) / holdMs()) : 1;
+      if (gone) dirty = true;
+      const still = t - (p.walked || t) > 1500, vague = (p.est.r || 0) > RING_MAX;   // a wide guess: a haze, no pinpoint
+      const x = X(p.show.x), y = Y(p.show.y);
+      ctx.save();
+      ctx.globalAlpha = fade;
+      // the haze: as wide as the Pi is unsure (at least a step, at most RING_MAX)
+      const hr = Math.max(18, Math.min(Math.max(p.est.r || 0.6, 0.4), RING_MAX) * M.view.s);
+      const hg = ctx.createRadialGradient(x, y, 0, x, y, hr);
+      if (vague) {
+        hg.addColorStop(0, alpha(col, 0.22)); hg.addColorStop(1, alpha(col, 0));
+        ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(x, y, hr, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+        personLabels.push([x, y + 8, 'Someone', 'roughly here', col, true]);
+        return;
+      }
+      hg.addColorStop(0, alpha(col, 0.38)); hg.addColorStop(0.5, alpha(col, 0.14)); hg.addColorStop(1, alpha(col, 0));
+      ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(x, y, hr, 0, Math.PI * 2); ctx.fill();
+      // the comet tail: newest bright and wide, fading back along the walk (breaks at jumps)
+      const tr = p.trail.filter((q) => t - q.t < HOME_TAIL_MS).concat([{ x: p.show.x, y: p.show.y, t }]);
+      const runs = [[]];
+      for (const q of tr) {
+        const run = runs[runs.length - 1], last = run[run.length - 1];
+        if (last && Math.hypot(q.x - last.x, q.y - last.y) > TRAIL_JUMP) runs.push([q]); else run.push(q);
+      }
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const run of runs) {
+        for (let a = 1; a < run.length; a++) {
+          const keep = (1 - Math.min(1, (t - run[a].t) / HOME_TAIL_MS)) ** 1.3;
+          if (keep <= 0.02) continue;
+          ctx.strokeStyle = alpha(col, 0.15 * keep); ctx.lineWidth = 10 * keep + 2;
+          smoothPath(run.slice(Math.max(0, a - 2), a + 1)); ctx.stroke();
+          ctx.strokeStyle = alpha(col, 0.85 * keep); ctx.lineWidth = 1 + 2.5 * keep;
+          smoothPath(run.slice(Math.max(0, a - 2), a + 1)); ctx.stroke();
+        }
+      }
+      // the spot: a pulse while walking, calm when still
+      const pulse = reduced.matches || still ? 0 : (t % 1600) / 1600;
+      if (pulse) {
+        ctx.strokeStyle = alpha(col, 0.55 * (1 - pulse)); ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x, y, 9 + 18 * pulse, 0, Math.PI * 2); ctx.stroke();
+        dirty = true;
+      }
+      if (fx.quality > 0) { ctx.shadowColor = col; ctx.shadowBlur = 16; }
+      ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineWidth = 2.2; ctx.stroke();
+      // heading: a chevron just ahead of the spot
+      if (!still && p.heading !== null && p.heading !== undefined && p.speed > 0.25) {
+        const a = p.heading, d = 17;
+        ctx.strokeStyle = col; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(x + d * Math.cos(a) + 7 * Math.cos(a + 2.4), y + d * Math.sin(a) + 7 * Math.sin(a + 2.4));
+        ctx.lineTo(x + (d + 5) * Math.cos(a), y + (d + 5) * Math.sin(a));
+        ctx.lineTo(x + d * Math.cos(a) + 7 * Math.cos(a - 2.4), y + d * Math.sin(a) + 7 * Math.sin(a - 2.4));
+        ctx.stroke();
+      }
+      ctx.restore();
+      const who = gone ? `${Math.round((t - p.seen) / 1000)} s ago` : many ? `Person ${i + 1}` : still ? 'still' : 'walking';
+      personLabels.push([x, y + 15, who, null, col, true]);
+    });
+  }
   // ---------- the tripwire view (Home) ----------
   // Each link is a wire: over there (a board to a router or device in the watched
   // house) or your side (between two of your boards). Crossed: it lights up, then
@@ -1507,32 +1693,47 @@ window.AckMap = (() => {
     ctx.setLineDash([]);
     if (glow > 0.01) {
       const pl = mv ? 0.75 + 0.25 * Math.sin(t / 180) : 1;
-      if (fx.quality > 0) { ctx.shadowColor = hot; ctx.shadowBlur = 14 * glow; }
-      ctx.strokeStyle = alpha(hot, Math.min(1, 0.25 + 0.75 * glow) * pl); ctx.lineWidth = 1.5 + 3.5 * glow;
+      if (fx.quality > 0) { ctx.shadowColor = hot; ctx.shadowBlur = 8 * glow; }
+      ctx.strokeStyle = alpha(hot, Math.min(1, 0.2 + 0.5 * glow) * pl); ctx.lineWidth = 1 + 1.5 * glow;
       ctx.beginPath(); ctx.moveTo(X(e.x), Y(e.y)); ctx.lineTo(X(n.x), Y(n.y)); ctx.stroke();
     }
     ctx.restore();
   }
   // What was crossed last, in words, top left
+  // Home: one plain sentence top left (what the boards see now), in a pill
   function drawWireHeadline(t) {
-    const now = Date.now();
-    const recent = [...wireAt.values()].filter((w) => now - w.at < 120000).sort((a, b) => b.at - a.at);
-    const over = recent.filter((w) => w.side === 'over'), yours = recent.filter((w) => w.side === 'yours');
-    const age = (ms) => (ms < 1500 ? 'now' : ms < 60000 ? `${Math.round(ms / 1000)} s ago` : `${Math.round(ms / 60000)} min ago`);
     const lines = [];
-    if (over.length) lines.push([`Crossed · ${over.slice(0, 3).map((w) => w.label).join(', ')} · ${age(now - over[0].at)}`, css('--motion')]);
-    if (yours.length) lines.push([`Your side tripwire · ${yours[0].label} · ${age(now - yours[0].at)}`, WIRE_SIDE]);
-    if (!lines.length) lines.push(['All wires quiet', 'rgba(255,255,255,0.7)']);
+    const mvB = others.filter((b) => b.state === 'motion' && !offMap(M.nodes.get(b.key))).map((b) => b.label);
+    const stB = others.filter((b) => b.state !== 'motion' && stillAgo(b.key) !== null).sort((p, q) => stillAgo(p.key) - stillAgo(q.key));
+    const seen = track.people.filter((p) => p.est && (p.est.r || 0) <= RING_MAX && !(p.fromPi && t - p.seen > 1200));
+    if (seen.length) {
+      const p = seen[0], still = t - (p.walked || t) > 1500;
+      lines.push([`${seen.length > 1 ? `${seen.length} people` : 'Someone'} ${placeWords(p.show || p.est)} · ${still ? 'still' : 'walking'}`, css('--motion')]);
+    } else if (mvB.length) lines.push([`Motion · ${mvB.join(', ')}`, css('--motion')]);
+    else if (stB.length) lines.push([`Probably still by ${stB[0].label} · moved ${agoWords(stillAgo(stB[0].key))}`, STILL_C]);
+    else lines.push(['All quiet', 'rgba(255,255,255,0.75)']);
     ctx.save();
-    ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
-    let y = 10;
+    ctx.font = '600 13px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    let y = 12;
     for (const [txt, c] of lines) {
       const wd = ctx.measureText(txt).width;
-      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(8, y - 3, wd + 12, 21);
-      ctx.fillStyle = c; ctx.fillText(txt, 14, y);
-      y += 24;
+      ctx.fillStyle = 'rgba(7,10,15,0.82)'; ctx.strokeStyle = alpha(c.startsWith('#') ? c : '#ffffff', 0.35); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(12, y, wd + 32, 26, 13) : ctx.rect(12, y, wd + 32, 26); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(25, y + 13, 4.5, 0, Math.PI * 2); ctx.fill();
+      ctx.fillText(txt, 35, y + 13.5);
+      labelBoxes.push({ x0: 8, x1: wd + 48, y0: y - 2, y1: y + 28 });
+      y += 32;
     }
     ctx.restore();
+  }
+  // where someone is, in words: by a board (within 1.5 m), else between the two nearest
+  function placeWords(e) {
+    const bs = [[HUB, 'the hub'], ...others.map((b) => [M.nodes.get(b.key), String(b.label)])].filter(([m]) => m && !offMap(m));
+    if (!bs.length || !e) return 'here';
+    bs.sort((p, q) => Math.hypot(p[0].x - e.x, p[0].y - e.y) - Math.hypot(q[0].x - e.x, q[0].y - e.y));
+    const d0 = Math.hypot(bs[0][0].x - e.x, bs[0][0].y - e.y);
+    if (d0 < 1.5 || bs.length < 2) return `by ${bs[0][1]}`;
+    return `between ${bs[0][1]} and ${bs[1][1]}`;
   }
   // The watched house: a soft outline and its name
   function drawWatchArea(z, t) {
@@ -1648,7 +1849,7 @@ window.AckMap = (() => {
     track.people.forEach((p, i) => {
       if (!p.est) return;
       // glide: the dot eases towards each new estimate (about a quarter second) instead of jumping
-      const k = p.showAt ? 1 - Math.exp(-Math.min(1000, t - p.showAt) / 250) : 1;
+      const k = p.showAt ? 1 - Math.exp(-Math.min(1000, Math.max(0, t - p.showAt)) / 250) : 1;
       p.show = p.show ? { x: p.show.x + (p.est.x - p.show.x) * k, y: p.show.y + (p.est.y - p.show.y) * k } : { x: p.est.x, y: p.est.y };
       p.showAt = t;
       const e = { ...p.est, x: p.show.x, y: p.show.y };
@@ -2044,17 +2245,13 @@ window.AckMap = (() => {
   }
   function pos(e) { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }
   function down(e) {
+    if (readOnly) return;                          // Home: locked (nothing moves; the page scrolls). Edit on the Map page
     try { cv.setPointerCapture(e.pointerId); } catch (err) { /* a synthetic or ended pointer: fine without */ }
     const [x, y] = pos(e);
     ptrs.set(e.pointerId, { x, y });
     if (ptrs.size === 2) {                         // pinch
       const [a, b] = [...ptrs.values()];
       drag = { pinch: true, dist: Math.hypot(a.x - b.x, a.y - b.y) };
-      return;
-    }
-    if (readOnly) {                                // Home: pan only
-      autoFit = false; homeTouched = true;
-      drag = { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y };
       return;
     }
     if (zoneDraw) {                                  // drawing a zone: this drag is its rectangle
@@ -2092,7 +2289,7 @@ window.AckMap = (() => {
     return null;
   }
   function move(e) {
-    if (!ptrs.has(e.pointerId)) return;
+    if (readOnly || !ptrs.has(e.pointerId)) return;
     const [x, y] = pos(e);
     ptrs.set(e.pointerId, { x, y });
     if (!drag) return;
@@ -2811,7 +3008,7 @@ window.AckMap = (() => {
     cv.addEventListener('pointermove', move);
     cv.addEventListener('pointerup', up);
     cv.addEventListener('pointercancel', up);
-    cv.addEventListener('wheel', (e) => { e.preventDefault(); const [x, y] = pos(e); zoomAt(x, y, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    cv.addEventListener('wheel', (e) => { if (readOnly) return; e.preventDefault(); const [x, y] = pos(e); zoomAt(x, y, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
     window.addEventListener('resize', () => { if (visible) resize(); });
     // the map moves between Home and the Map page, and cards settle after layout:
     // redraw at the box's real size whenever it changes, so it never stretches
@@ -2847,12 +3044,11 @@ window.AckMap = (() => {
       const box = sel ? document.querySelector(sel) : null;
       if (box && stage.parentElement !== box) box.append(stage);
       if (!box && stage.nextSibling !== stageMark) stageMark.before(stage);
-      if (ro && !readOnly) {                     // Home: its own view, fitted only the first time
+      if (ro && !readOnly) {                     // Home: its own view, fitted to its box every visit
         pageView = M.view && { ...M.view };
-        if (homeView) M.view = { ...homeView }; else homeFit = true;
+        homeFit = true; homeTouched = false;
       }
       if (!ro && readOnly) {                     // back: the page's view
-        homeView = M.view && { ...M.view };
         if (pageView) { M.view = pageView; pageView = null; }
       }
       readOnly = !!ro;
@@ -2882,6 +3078,7 @@ window.AckMap = (() => {
       if (slow && slow.tracked && slow.tracked.model_err) modelErr = slow.tracked.model_err;
       if (slow && slow.tracked && Array.isArray(slow.tracked.people)) piPeople = slow.tracked.people;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; todayMap = slow.tracked.today || null; learned = slow.tracked.learned || {}; }
+      if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
       if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {
         boardMotion = hubMoving(header);

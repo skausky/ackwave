@@ -1491,7 +1491,7 @@ function renderFast() {
   renderHeader(fast.header);
   renderActHome();
   if (page === 'activity') renderActNow();
-  if (page === 'map' || page === 'classic') window.AckMap.update(null, fast.header, true);   // the verdict pulses the router link (no list rebuild)
+  if (page === 'map' || page === 'classic' || page === 'home') window.AckMap.update(null, fast.header, true);   // the verdict pulses the router link (no list rebuild)
   if (!paused) drawLive(true);
 }
 
@@ -1523,7 +1523,7 @@ function renderSlow() {
   const n = slow.network;
   $('#net').textContent = n && n.ap_list && n.ap_list.length ? `${n.ap_list.length} chosen access point${n.ap_list.length > 1 ? 's' : ''}`
     : n && n.name ? `${n.name}${n.how === 'default' ? '' : n.how === 'chosen' ? ' · chosen' : ''}` : '';
-  if (page === 'home' && window.Overview) window.Overview.render();
+  if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); }
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') drawTimeline();
@@ -2550,7 +2550,8 @@ function route() {
   document.body.dataset.page = page;
   // The map you set up on the Map page also shows on Home, view only
   if (page === 'map') { window.AckMap.mount(null, false); window.AckMap.show(); }
-  else if (page === 'classic') { window.AckMap.mount('#home-map-slot', true); window.AckMap.show(); }
+  else if (page === 'classic') { window.AckMap.mount('#home-map-slot', true); window.AckMap.setDetails(mapFlag('ackwave.mapDetails')); window.AckMap.show(); }
+  else if (page === 'home') { window.AckMap.mount('#ov-map-slot', true); window.AckMap.setDetails(false); window.AckMap.show(); }
   else window.AckMap.hide();
   clearInterval(statsTimer);
   if (page === 'stats') { loadStats(); statsTimer = setInterval(loadStats, 60000); }
