@@ -41,6 +41,11 @@ def main():
     assert got[0]['text'] == 'motion at Stairs' and got[0]['kind'] == 'sensor', got[0]
     assert got[0]['t1'] - got[0]['t0'] == 290 and len(got) == 3, [v['text'] for v in got]
 
+    # a sleeper's night: own-sensor moments every ~20 min, nobody placed: one line, each kept inside
+    night = [(T + 5000 + 1200 * i + j * 40, T + 5000 + 1200 * i + j * 40 + 12, 'Hub') for i in range(6) for j in range(2)]
+    got = visits.build([], BOARDS, ZONES, T, T + 20000, motion=night)
+    assert len(got) == 1 and got[0]['text'] == 'small movements now and then (6 times)' and len(got[0]['parts']) == 6, got
+
     # the index: the .old file once, the live file only from where it stopped; unsure dots left out
     d = tempfile.mkdtemp()
     with open(os.path.join(d, 'track.jsonl.old'), 'w') as f:
