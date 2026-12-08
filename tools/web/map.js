@@ -516,6 +516,7 @@ window.AckMap = (() => {
     track.ghosts = track.ghosts.filter((g) => t - g.end < TRAIL_MS).slice(-6);
   }
   let zoneIn = {};                                  // zone id -> people inside, from the Pi's tracking
+  let wireView = null;                              // the wires' own verdict (wires.py): which lines move, and where on them
   let yourSide = false, unclear = false;            // unclear: one board alone (which end of its wire, unknown)                             // the Pi: this movement is on your side (near the boards), not over there
   let breathing = {};                               // 'hub' / 'sat:<mac>' -> breathing near that board
   // Home's 'someone still': a board whose own verdict (what its buzzer follows) saw motion and has been
@@ -955,6 +956,7 @@ window.AckMap = (() => {
         ctx.strokeRect(x - 14, y - 14, 28, 28); ctx.setLineDash([]); }
       label(x, y + 14, b.label + ft(n), { motion: 'MOTION', still: 'still', calibrating: 'calibrating', gone: 'not heard' }[b.state] || b.state, mv ? motionC : css('--fg'));
     }
+    drawWireSpots(t);                              // where along the lines: between two boards, near one end
     if (simple()) drawPresence(t);                 // Home: the person over the boards (the dot is what you trust)
     if (!simple()) {                               // (Home drew its cones under everything)
       drawFacing(HUB);
@@ -1597,6 +1599,60 @@ window.AckMap = (() => {
     const l = pts[pts.length - 1]; ctx.lineTo(X(l.x), Y(l.y));
   }
   const HOME_TAIL_MS = 15000;                       // Home: the last 15 s of a walk
+  // Where the lines say movement is, with no dot needed (wires.py). A line that moves while
+  // the other lines at both its ends stay quiet: someone BETWEEN its two ends (e.g. between
+  // two bedroom boards, not out by the router). Most of an end's lines moving together:
+  // someone NEAR that end. Drawn as the stretch of the line it means, glowing, with a soft
+  // area at its middle: more honest than a dot (a line can't say how far to the side).
+  const SPOT_LABELS = 3;
+  function endPos(k) { return k === 'hub' ? HUB : M.nodes.get(k) || null; }
+  function drawWireSpots(t) {
+    const wv = wireView;
+    if (!wv || !wv.wires) return;
+    const ends = wv.ends || {};
+    const name = (k) => (ends[k] && ends[k].name) || (M.nodes.get(k) || {}).name || k;
+    const col = css('--motion');
+    const spots = [];
+    for (const [k, e] of Object.entries(ends)) {          // near an end: most of its lines moved together
+      if (!e.hot) continue;
+      const p = endPos(k);
+      if (p) spots.push({ x: p.x, y: p.y, r: 1.3, lv: 2 + (e.react || 0), text: `Movement near ${name(k)}`, sub: `${e.react} of its ${e.n} lines`, recent: false });
+    }
+    const hotEnd = (w) => (ends[w.a] && ends[w.a].hot) || (ends[w.b] && ends[w.b].hot);
+    for (const w of wv.wires) {
+      if (!w.span || !(w.state === 'moving' || w.state === 'recent')) continue;
+      const a = endPos(w.a), b = endPos(w.b);
+      if (!a || !b) continue;
+      const [s0, s1] = w.where === 'between' ? [0.3, 0.7] : w.span;
+      const P = (f) => ({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f });
+      const p0 = P(s0), p1 = P(s1), recent = w.state === 'recent';
+      ctx.save();                                  // the stretch of the line it means
+      ctx.globalAlpha = recent ? 0.45 : 0.9;
+      ctx.lineCap = 'round';
+      for (const [lw, al] of [[14, 0.16], [5, 0.75]]) {
+        ctx.strokeStyle = alpha(col, al); ctx.lineWidth = lw;
+        ctx.beginPath(); ctx.moveTo(X(p0.x), Y(p0.y)); ctx.lineTo(X(p1.x), Y(p1.y)); ctx.stroke();
+      }
+      ctx.restore();
+      if (hotEnd(w) || !['between', 'a_or_between', 'b_or_between'].includes(w.where)) continue;   // told by its end
+      const m = P((s0 + s1) / 2), len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+      spots.push({ x: m.x, y: m.y, r: Math.max(0.8, Math.min(2.2, len / 2)), lv: w.level || 1, recent,
+        text: w.where === 'between' ? `Movement between ${name(w.a)} and ${name(w.b)}` : `Movement by the ${name(w.a)} – ${name(w.b)} line`,
+        sub: w.where === 'between' ? 'only that line moved; the lines at both ends stayed quiet'
+          : `near ${name(w.where === 'a_or_between' ? w.a : w.b)} or between` });
+    }
+    spots.sort((p, q) => q.lv - p.lv);
+    spots.forEach((sp, i) => {                     // a soft area where it most likely is
+      const x = X(sp.x), y = Y(sp.y), rr = Math.max(22, sp.r * M.view.s);
+      const pulse = reduced.matches ? 0.5 : 0.5 + 0.5 * Math.sin(t / 420 + i);
+      const g = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      g.addColorStop(0, alpha(col, (sp.recent ? 0.22 : 0.38) + 0.08 * pulse)); g.addColorStop(1, alpha(col, 0));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2); ctx.fill();
+      if (i < SPOT_LABELS) personLabels.push([x, y + Math.min(rr, 26) + 6, sp.text, sp.recent ? 'just now' : sp.sub, col, true]);
+    });
+    if (spots.length) dirty = true;
+  }
+
   function drawPresence(t) {
     const many = track.people.length > 1;
     track.people.forEach((p, i) => {
@@ -3110,6 +3166,7 @@ window.AckMap = (() => {
     update(slow, header, quick) {                // quick: a fast event (10/s) only moves the picture, the list waits for slow
       if (slow && slow.tracked && slow.tracked.model_err) modelErr = slow.tracked.model_err;
       if (slow && slow.tracked && Array.isArray(slow.tracked.people)) piPeople = slow.tracked.people;
+      if (slow && slow.wires) wireView = slow.wires;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; todayMap = slow.tracked.today || null; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
       if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }

@@ -827,6 +827,33 @@ def weak_header(tmp):
     assert b['word'] == 'STILL' and "hub's router link is weak: unsure" in b['sub'], b
 
 
+def line_fix():
+    """The lines' verdict over the dot: a dot on a board the lines say it isn't near goes out
+    along the line (between two boards: their middle; one line to a router: out toward it)."""
+    class P:
+        def __init__(self, x, y):
+            self.est = dict(x=x, y=y, r=1.0)
+    A, B, R = 'sat:a', 'sat:b', 'r:n'
+    m = dict(nodes=[dict(key=A, x=0.0, y=0.0), dict(key=B, x=4.0, y=0.0), dict(key=R, x=0.0, y=9.0)])
+    ends = {A: dict(kind='board', hot=False), B: dict(kind='board', hot=False), R: dict(kind='router', hot=False)}
+    between = dict(wires=[dict(a=A, b=B, state='moving', where='between', level=0.9),
+                          dict(a=A, b=R, state='quiet', where=None, level=0.7)], ends=ends)
+    p = P(0.3, 0.4)
+    Dashboard._line_fix([p], between, m)
+    assert abs(p.est['x'] - 2.0) < 1e-6 and p.est['y'] == 0.0 and p.est['by'] == 'line', p.est
+    out = dict(wires=[dict(a=A, b=R, state='moving', where='b_or_between', level=0.9)], ends=ends)
+    p = P(0.2, 0.5)
+    Dashboard._line_fix([p], out, m)
+    assert abs(p.est['y'] - 9.0 * 0.625) < 1e-6 and p.est['r'] > 3, p.est   # out toward the router, a wide guess
+    hot = dict(out, ends=dict(ends, **{A: dict(kind='board', hot=True)}))
+    p = P(0.2, 0.5)
+    Dashboard._line_fix([p], hot, m)
+    assert p.est['y'] == 0.5, 'most of its lines moved: it IS by the board'
+    p = P(2.0, 6.0)
+    Dashboard._line_fix([p], out, m)
+    assert p.est['y'] == 6.0, 'far from every board: left alone'
+
+
 def named_walks(tmp):
     """Named walks: taught from a walk's path or a recording, saved in sessions, listed with
     History; bad names and empty paths are refused, 'not this' and delete work."""
@@ -1039,6 +1066,7 @@ def pages_and_debug(tmp):
     weak_header(tmp)
     tripwire_lines(tmp)
     named_walks(tmp)
+    line_fix()
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

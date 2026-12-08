@@ -1600,6 +1600,52 @@ class Dashboard:
             self.track_layout = (mt, self.map_load() if mt else {})
         return self.track_layout[1]
 
+    LINE_FIX_M = 2.0      # a dot this close to a board the lines say it is NOT near: moved along the line
+
+    @staticmethod
+    def _line_fix(people, wv, m):
+        """The lines' own verdict over the dot (wires.py). A dot within LINE_FIX_M of a board,
+        while that board's lines say the movement is not by it (only one of its lines moved,
+        its others quiet: 'between', or 'near the far end or between'), goes along that line to
+        where it points, its circle as wide as that stretch. Measured 2026-12-08: with only
+        Bedroom Facing Nancy - Nancy Router moving, the dot sat at 2 % of that 9 m line (median),
+        90 % of the time within 13 %: always on the board, never out along the line."""
+        if not wv or not wv.get('wires'):
+            return
+        pos = {n['key']: (n['x'], n['y']) for n in m.get('nodes', []) if isinstance(n.get('x'), (int, float))}
+        pos['hub'] = (0.0, 0.0)
+        ends = wv.get('ends') or {}
+        for p in people:
+            e = p.est
+            if not e:
+                continue
+            near = [(math.hypot(e['x'] - xy[0], e['y'] - xy[1]), k) for k, xy in pos.items()
+                    if (k == 'hub' or k.startswith('sat:')) and k in ends]
+            if not near:
+                continue
+            d, k = min(near)
+            if d > Dashboard.LINE_FIX_M or (ends.get(k) or {}).get('hot'):
+                continue
+            best = None
+            for w in wv['wires']:
+                if w.get('state') not in ('moving', 'recent') or k not in (w['a'], w['b']):
+                    continue
+                o = w['b'] if w['a'] == k else w['a']
+                away = {'between': True, 'a_or_between': w['a'] == o, 'b_or_between': w['b'] == o}.get(w.get('where'))
+                if not away or o not in pos:
+                    continue
+                s0, s1 = (0.3, 0.7) if w['where'] == 'between' else (0.25, 1.0)   # from this board out (k at 0)
+                f = (s0 + s1) / 2
+                L = math.hypot(pos[o][0] - pos[k][0], pos[o][1] - pos[k][1])
+                cand = (w.get('state') == 'moving', w.get('level') or 0, f, o, L, (s1 - s0) * L / 2)
+                if best is None or cand[:2] > best[:2]:
+                    best = cand
+            if best is None:
+                continue
+            _mv, _lv, f, o, L, half = best
+            (kx, ky), (ox, oy) = pos[k], pos[o]
+            p.est = dict(e, x=kx + (ox - kx) * f, y=ky + (oy - ky) * f, r=max(e.get('r') or 0, half), by='line')
+
     def _track_links(self):
         """The live links as the Map draws them, with their ends from the saved
         layout: [dict(key, ends, end_keys, level)] for track.Tracker."""
@@ -1706,6 +1752,7 @@ class Dashboard:
         # (tools/selfcheck.py). Zones now only count who is in them (alerts).
         if not self.tracker.step(links, now, None):
             return
+        self._line_fix(self.tracker.people, self.wv, m)
         pos = {n['key']: (n['x'], n['y']) for n in m.get('nodes', []) if n['key'].startswith('sat:')}
         pos['hub'] = (0.0, 0.0)
         self.selfcheck.step(links, [(p.est['x'], p.est['y']) for p in self.tracker.people if p.est], pos, now)
