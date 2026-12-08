@@ -19,10 +19,10 @@
   const WORD = { moving: 'Moving', still: 'Someone still', empty: 'Empty', quiet: 'Quiet', weak: 'Weak link',
     calibrating: 'Calibrating', gone: 'Not heard' };
   const HELP = {
-    moving: 'movement on this board\'s links',
-    still: 'no movement, but someone seems to be there: from its learned model or breathing (a guess, not a measurement)',
-    empty: 'no movement, and its learned model says nobody is there (a guess, not a measurement)',
-    quiet: 'no movement. Without a learned model a board can\'t tell a still person from an empty room',
+    moving: 'its own sensor (what its buzzer follows) or its line to a router or device sees movement',
+    still: 'it saw movement in the last 15 min and has been quiet since: probably someone still there (people don\'t vanish)',
+    empty: 'its learned model said nobody was there (history from before 8 Dec 2026)',
+    quiet: 'no movement here for 15 minutes or more',
     weak: 'its router answers too rarely or too faintly to judge movement',
     calibrating: 'measuring its quiet level: keep still for about 10 s',
     gone: 'no report reaches the hub: power or range?',

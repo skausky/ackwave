@@ -20,10 +20,10 @@
   const $h = (s) => document.querySelector(s);
   const WORD = { moving: 'Moving', still: 'Someone still', empty: 'Empty', quiet: 'Quiet', calibrating: 'Calibrating', gone: 'Not heard' };
   const HELP = {
-    moving: 'someone moving on one of the lines this board listens along',
-    still: 'someone there, not moving (learned model or breathing)',
-    empty: 'its learned model says nobody is there',
-    quiet: 'no movement; no learned model to say whether someone is there',
+    moving: 'its own sensor (what its buzzer follows) or its line to a router or device sees movement',
+    still: 'it saw movement in the last 15 min and has been quiet since: probably someone still there',
+    empty: 'its learned model said nobody was there (older history only)',
+    quiet: 'no movement for 15 min or more',
     calibrating: 'measuring the quiet level: keep still for ~10 s',
     gone: 'no report reaches the hub: power, range?',
   };

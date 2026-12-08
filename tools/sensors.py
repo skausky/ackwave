@@ -5,10 +5,10 @@ gives each one ONE state (web.py _board_states: its own verdict, its wires,
 its learned model, its breathing reading). This turns that stream into
 periods a person can read and trust:
 
-  moving       something moves on this board's links
-  still        no movement, but someone seems to be there (learned model / breathing)
-  empty        no movement, and the learned model says nobody is there
-  quiet        no movement; whether someone is there is unknown (no model)
+  moving       its own verdict (what its buzzer follows) or its lines to routers / devices
+  still        it moved within the last 15 min and has been quiet since: someone still there
+  empty        (older logs only: the learned model alone, retired 2026-12-08)
+  quiet        no movement
   weak         the board's router link is too weak to judge (few answers, low signal)
   calibrating  measuring its quiet level
   gone         no report reaches the hub
@@ -16,8 +16,8 @@ periods a person can read and trust:
 Each period has a confidence (0-100 %) and a grade (sure / likely / possible),
 with the evidence in words. The confidence is honest about what it rests on:
 movement from the board's own verdict plus the links and the model that agree;
-still / empty only ever from the learned model or breathing (a board can't
-tell a sleeper from an empty room on movement alone).
+still from movement that stopped here (breathing and the learned model only add
+to its evidence: alone they were wrong in a live test).
 
 Changes are steadied so the log and the page don't flap: movement starts at
 once when it is likely (or after START_S if only possible: one link's blip
@@ -50,6 +50,10 @@ def _clip(x, lo=0.0, hi=1.0):
 
 def grade(c):
     return 'sure' if c >= 0.8 else 'likely' if c >= 0.55 else 'possible'
+
+
+def _ago(sec):
+    return 'just now' if sec < 60 else f'{sec / 60:.0f} min ago'
 
 
 def judge(b, moving_for=0.0, breath_for=0.0):
@@ -98,21 +102,20 @@ def judge(b, moving_for=0.0, breath_for=0.0):
         return 'weak', 0.8, [f"router link weak ({b.get('acks', 0)} answers/s, {b.get('router_rssi', 0)} dBm)"]
     br = b.get('breathing')
     rate = b.get('breathing_rate')
-    bw = f"breathing{f' ~{rate:.0f}/min' if rate else ''} on its router link"
-    # breathing is the strongest sign of a still person (an empty room doesn't breathe); its absence
-    # proves nothing (someone off the line it listens along), so it only ever says 'still'
-    if br == 'possible' and breath_for >= BREATH_S and not (p and p[0] >= 85):
-        return 'still', 0.65, [f'{bw}, steady for {breath_for:.0f} s'] + ([f'learned model {p[1]}% still'] if p else [])
-    if st in ('still', 'empty') or p or br == 'clear':
-        pe, ps = (p[0], p[1]) if p else (0, 0)
-        if br == 'clear':
-            return 'still', 0.8, [bw.replace('breathing', 'breathing seen', 1)] + ([f'learned model {ps}% still'] if p else [])
-        if p and ps >= pe and ps >= 50:
-            return 'still', _clip(ps / 100 * 0.9), [f'learned model {ps}% still (a learned guess)']
-        if p and pe > ps and pe >= 50:
-            return 'empty', _clip(pe / 100 * 0.9), [f'learned model {pe}% empty (a learned guess)']
+    # someone still: this board moved within the last 15 min and has been quiet since (web.py
+    # _board_states); breathing and the learned model only add to the evidence. Alone they decide
+    # nothing: on 2026-12-08 a person sitting still read 75-90 % empty and an empty room read breathing.
+    if st == 'still':
+        ago = float(b.get('moved_ago') or 0.0)
+        c = _clip(0.85 - 0.45 * ago / 900.0, 0.3, 0.85)
+        why.append(f"moved here {_ago(ago)}, quiet since")
+        if br in ('possible', 'clear'):
+            why.append(f"breathing{f' ~{rate:.0f}/min' if rate else ''} on its router link")
+        if p:
+            why.append(f'learned model {p[1]}% still')
+        return 'still', c, why
     c = _clip(1.0 - 0.6 * level, 0.3, 0.95)                 # how surely nothing moves on it
-    return 'quiet', c, [f'no movement (x{level:.1f} of its threshold)' + ('' if p else '; no learned model: someone still or nobody, unknown')]
+    return 'quiet', c, [f'no movement (x{level:.1f} of its threshold)' + (f'; learned model {p[0]}% empty' if p else '')]
 
 
 def _dur(s):

@@ -851,14 +851,23 @@ def tripwire_lines(tmp):
     assert d._wire_name(r['lines'][0]) in ('Bedroom back – Stairs', 'Stairs – Bedroom back')
     d.trig.rules = [triggers.clean_rule(dict(id='t1', lines=[['sat:' + A, 'sat:' + B]]))]
     assert [x['id'] for x, _s in d.trig.update({}, 100.0, ws)] == ['t1']
-    # a board's own alerts: its line to another board moving doesn't make it 'moving' for them
+    # a board's state: its line to another board moving doesn't make it 'moving' (that line is the
+    # line alerts'; it stays over threshold while someone sits still between two boards), its line
+    # to a router does; afterwards the board says 'still' (moved here, quiet since) for STILL_S
     d.sats[A] = dict(at=time.time(), motion=False, calibrated=True, acks=90, router_rssi=-60, weak=False, k_short=0, k_long=0)
+    d.last_moving.pop('sat:' + A, None)
     bst = d._board_states(dict(wires=[dict(a='sat:' + A, b='sat:' + B, state='moving', level=1.2)],
                                ends={'sat:' + A: dict(kind='board', name='A'), 'sat:' + B: dict(kind='board', name='B')}), time.time())
-    assert bst['sat:' + A]['moving'] and not bst['sat:' + A]['moving_alert'], bst['sat:' + A]
+    assert not bst['sat:' + A]['moving'] and not bst['sat:' + A]['moving_alert'] and bst['sat:' + A]['state'] == 'quiet', bst['sat:' + A]
     bst = d._board_states(dict(wires=[dict(a='sat:' + A, b='r:' + B, state='moving', level=1.2)],
                                ends={'sat:' + A: dict(kind='board', name='A'), 'r:' + B: dict(kind='router', name='R')}), time.time())
-    assert bst['sat:' + A]['moving_alert'], 'its router line counts'
+    assert bst['sat:' + A]['moving_alert'] and bst['sat:' + A]['state'] == 'moving', 'its router line counts'
+    d.sats[A]['at'] = time.time() + 60
+    bst = d._board_states(dict(wires=[], ends={'sat:' + A: dict(kind='board', name='A')}), time.time() + 60)
+    assert bst['sat:' + A]['state'] == 'still' and 55 < bst['sat:' + A]['moved_ago'] < 65, bst['sat:' + A]
+    d.sats[A]['at'] = time.time() + 16 * 60
+    bst = d._board_states(dict(wires=[], ends={'sat:' + A: dict(kind='board', name='A')}), time.time() + 16 * 60)
+    assert bst['sat:' + A]['state'] == 'quiet', 'still fades after 15 min'
 
 
 def device_alerts(tmp):

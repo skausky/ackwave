@@ -71,8 +71,8 @@
     <article class="card ov-map-card" id="ov-map-card">
       <div class="card-head"><h2>Live map <span class="muted small">where your boards see someone</span></h2>
         <a href="#/map" class="small">Edit the map →</a></div>
-      <div class="ov-map-slot" id="ov-map-slot"></div>
-      <div class="ov-map-legend muted small"><span><i class="lg-cone"></i>where a board listens (red: it sees motion)</span><span><i class="lg-dot"></i>someone, placed by two or more boards</span><span><i class="lg-still"></i>probably still there (its board saw motion, then went quiet)</span></div>
+      <div class="ov-map-slot" id="ov-map-slot"><div class="ov-map-zoom"><button type="button" id="ovm-in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" id="ovm-out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" id="ovm-fit" title="Back to all your boards" aria-label="Fit to your boards">⤢</button></div></div>
+      <div class="ov-map-legend muted small"><span class="ov-map-how">drag (two fingers on a phone) to move · Ctrl + scroll or pinch to zoom · boards don't move here</span><span><i class="lg-cone"></i>where a board listens (red: it sees motion)</span><span><i class="lg-dot"></i>someone, placed by two or more boards</span><span><i class="lg-still"></i>probably still there (its board saw motion, then went quiet)</span></div>
     </article>
   </section>
 
@@ -101,7 +101,7 @@
       <div class="sn-legend muted small"><span><i style="background:var(--motion)"></i>moving (faded: possible)</span><span><i style="background:var(--present)"></i>someone still</span><span><i style="background:var(--empty)"></i>empty</span><span><i style="background:var(--brief)"></i>weak link / not heard</span><span><i style="background:var(--blue)"></i>calibrating</span></div>
       <p class="small" id="sn-log-sum"></p>
       <div class="sn-list" id="sn-log-list"></div>
-      <p class="muted small">How sure: <b>sure</b> ≥ 80 %, <b>likely</b> ≥ 55 %, <b>possible</b> below. Movement rests on the board's own verdict, plus the links and the learned model that agree; one link alone is never more than possible. "Someone still" and "empty" come only from the learned model or breathing: a guess, since a sleeper and an empty room look alike to movement. Kept on the Pi (sensors-<i>date</i>.jsonl).</p>
+      <p class="muted small">How sure: <b>sure</b> ≥ 80 %, <b>likely</b> ≥ 55 %, <b>possible</b> below. Movement rests on the board's own verdict, plus the links and the learned model that agree; one link alone is never more than possible. "Someone still" means the board saw movement in the last 15 minutes and has been quiet since (breathing and the learned model only add to its evidence); "empty" appears only in history from before 8 Dec 2026. Kept on the Pi (sensors-<i>date</i>.jsonl).</p>
     </details>
     <details class="card ep-more">
       <summary><b>Every link</b> <span class="muted small">each line (board → router, device or board); darker = more of that stretch above its threshold</span></summary>
