@@ -83,9 +83,35 @@ class Wires:
             t = self.moved_at.get((w['a'], w['b']))
             out.append(dict(a=w['a'], b=w['b'], state=st, level=round(w.get('level') or 0, 2), where=where,
                             span=SPAN.get(where), ago=round(now - t, 1) if t is not None else None))
-        return dict(wires=out, ends={e: dict(ends.get(e, {}), **hot.get(e, dict(n=0, react=0, hot=False)))
-                                     for e in set(ends) | set(at_end)},
-                    words=self._words(out, ends, hot))
+        allends = {e: dict(ends.get(e, {}), **hot.get(e, dict(n=0, react=0, hot=False))) for e in set(ends) | set(at_end)}
+        return dict(wires=out, ends=allends, words=self._words(out, ends, hot), closest=self._closest(out, allends, now))
+
+    CLOSEST_N = 3
+
+    def _closest(self, out, ends, now):
+        """Which lines someone is closest to, most first, with no map: a line reacts more the
+        closer they are to it (its level), and its ends' other lines say where on it. The last
+        one is kept (with when) once everything is quiet again."""
+        name = lambda e: (ends.get(e) or {}).get('name') or e
+        lit = sorted((w for w in out if w['state'] in ('moving', 'recent')),
+                     key=lambda w: (w['state'] == 'moving', w['level']), reverse=True)[:self.CLOSEST_N]
+        res = []
+        for w in lit:
+            a, b = name(w['a']), name(w['b'])
+            ha, hb = (ends.get(w['a']) or {}).get('hot'), (ends.get(w['b']) or {}).get('hot')
+            where = {'a': f'near {a}', 'b': f'near {b}', 'both': f'near both ends',
+                     'between': f'between {a} and {b}, away from both',
+                     'a_or_between': f'near {a} or between', 'b_or_between': f'near {b} or between',
+                     'unknown': "somewhere on it (no other line at its ends to tell)"}.get(w['where'], '')
+            if ha and not hb:
+                where = f'near {a}'
+            elif hb and not ha:
+                where = f'near {b}'
+            res.append(dict(a=w['a'], b=w['b'], name=f'{a} \u2194 {b}', where=where, level=w['level'],
+                            state=w['state']))
+        if res:
+            self.last_closest = dict(res[0], at=now)
+        return dict(now=res, last=getattr(self, 'last_closest', None))
 
     @staticmethod
     def _words(out, ends, hot):

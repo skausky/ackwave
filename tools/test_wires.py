@@ -57,6 +57,20 @@ def main():
     # nothing answering
     v = Wires().update(grid(set(), off={(b, r) for b in (B1, B2, B3) for r in (R1, R2)}), ENDS, t)
     assert headline(v)[0] == 'none'
+    # the closest lines, strongest first, where on each; kept (with when) once all is quiet
+    ww = Wires()
+    lines = grid({(B1, R1), (B2, R1), (B3, R1)})
+    for x in lines:
+        if x['a'] == B2 and x['moving']:
+            x['level'] = 1.6                                   # stairs' line reacts the most: closest to it
+    v = ww.update(lines, ENDS, t)
+    c = v['closest']
+    assert [x['name'] for x in c['now']][0] == 'stairs \u2194 front router' and len(c['now']) == 3, c
+    assert all(x['where'] == 'near front router' for x in c['now']), c
+    v = ww.update(grid(set()), ENDS, t + 60)
+    assert not v['closest']['now'] and v['closest']['last']['name'] == 'stairs \u2194 front router', v['closest']
+    v = Wires().update(grid({(B1, R1)}), ENDS, t)
+    assert v['closest']['now'][0]['where'].startswith('between bedroom and front router'), v['closest']
     print('WIRES TESTS PASSED')
 
 
