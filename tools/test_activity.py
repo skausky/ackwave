@@ -423,6 +423,10 @@ def boards_dashboard():
     assert sl['board'] == mac and sl['mode'] == 'lite' and {b['key'] for b in sl['boards']} == {'hub', mac}
     assert [l['key'] for l in sl['labels']][:4] == ['empty', 'still', 'moving', 'walking']
     assert not any(l['kind'] == 'event' for l in sl['labels']), "the basic model offers no moments"
+    tr.act.clips.append(dict(tr.act.clips[0], label='sitting', id='own1'))   # a built-in name the basic model doesn't offer
+    sl = dash.slow(30, abo=mac)['act']
+    assert any(l['key'] == 'sitting' and l['clips'] == 1 for l in sl['labels']), "its clips are shown, not hidden"
+    tr.act.clips.pop()
     f = dash.fast(30, abo=mac)['activity']
     assert f['board'] == mac and f['mode'] == 'lite' and f['now']['state'] == 'still', f['now']
     assert dash.fast(30)['activity']['board'] == 'hub', "the hub by default"
