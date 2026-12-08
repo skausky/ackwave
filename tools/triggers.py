@@ -48,6 +48,8 @@ reaches the hub'. The boards' moving / near-me states come from the dashboard
 import re
 import time
 
+import sounds
+
 TOL_S = 3.0
 SETTLE_S = 2.0             # an 'over' rule's condition must hold this long (time for 'yours' to show)
 HOLD_S = 2.0                # the light (off after) and the phone (quiet time) wait on top of this
@@ -107,10 +109,10 @@ def clean_rule(r, n=0):
             near = near.lower()
         return dict(id=rid, name=name.strip() or 'Line alert', lines=sorted(list(x) for x in out), near=near, boards=[],
                     need='any', where='any', sure='likely', notify=bool(r.get('notify')), light=bool(r.get('light')),
-                    buzz=bool(r.get('buzz')), on=bool(r.get('on', True)))
+                    buzz=bool(r.get('buzz')), on=bool(r.get('on', True)), **sounds.clean_action(r))
     return dict(id=rid, name=name.strip() or 'Alert', boards=sorted({b.lower() for b in boards}), need=need,
                 where=where, sure=sure, notify=bool(r.get('notify')), light=bool(r.get('light')), buzz=bool(r.get('buzz')),
-                on=bool(r.get('on', True)))
+                on=bool(r.get('on', True)), **sounds.clean_action(r))
 
 
 def migrate(cfg, zones):

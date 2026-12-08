@@ -45,9 +45,14 @@
        wires lit where movement is, and the alerts (web/home.js) -->
   <section class="page ov" data-page="home" hidden>
     <div class="ov-places" id="ov-places"></div>
+    <div class="card bz-home" id="bz-home" hidden></div>
     <article class="card ov-trips" id="ov-trips" hidden></article>
     <div class="card ov-head quiet" id="ov-head"></div>
     <div class="ov-boards" id="ov-boards"></div>
+    <article class="card vs-card mo-card" id="mo-home-card" hidden>
+      <div class="card-head"><h2>Walks · last 12 hours <span class="muted small" id="mo-home-sum"></span></h2><a href="#/log" class="small">Name a walk →</a></div>
+      <div class="vs-list" id="mo-home-list"></div>
+    </article>
     <article class="card ep-card vs-card">
       <div class="card-head"><h2>What happened · last 12 hours <span class="muted small" id="vs-home-sum"></span></h2><a href="#/log" class="small">History →</a></div>
       <div class="vs-list" id="vs-home-list"><p class="muted small">Loading…</p></div>
@@ -80,6 +85,12 @@
   <!-- ======================= LOG ======================= -->
   <!-- What each board saw, from when to when, how sure (web/sensors.js, tools/sensors.py) -->
   <section class="page" data-page="log" hidden>
+    <article class="card vs-card mo-card">
+      <div class="card-head"><h2>Walks <span class="muted small" id="mo-sum"></span></h2></div>
+      <div class="mo-routes" id="mo-routes"></div>
+      <div class="vs-list" id="mo-list"><p class="muted small">Loading…</p></div>
+      <p class="muted small">Someone going from one place to another, lifted out of the stories below. Name a walk ("came up to bed") and the next one like it is called by that name; it learns from the map's path, which uses every board at once, so each walk you confirm makes it surer. "Not this" teaches it the difference. Tap a little map to see it big.</p>
+    </article>
     <article class="card vs-card">
       <div class="card-head"><h2>History <span class="muted small" id="vs-sum"></span></h2></div>
       <div class="vs-filters">
@@ -530,6 +541,7 @@
             <input type="text" id="act-own-name" maxlength="24" placeholder="Your own activity, e.g. cooking" aria-label="Your own activity">
             <button type="submit">Record it</button>
           </form>
+          <p class="muted small">Going from one place to another ("walked into the bedroom", "came up the stairs")? Teach it as a <a href="#/log">named walk</a> instead: one board can't tell which way someone went, but the map uses every board at once.</p>
         </details>
         <div class="act-foot"><span class="muted small" id="act-trust"></span>
           <button type="button" id="act-moved" class="ghost small" title="Movement keeps working; postures are learned again for the new spot">I moved this board or its router</button></div>
@@ -553,6 +565,10 @@
       <div class="card-head"><h2>Alerts and tripwires <span class="muted small">a place = the boards that watch it; a tripwire = one line (e.g. between two boards across a hallway); what happens when it sees movement (phone, smart plug, buzzer)</span></h2></div>
       <div id="ov-rules" class="ov-rules"></div>
       <div id="ov-editor" class="ov-editor" hidden></div>
+    </article>
+    <article class="card" id="bz-card">
+      <div class="card-head"><h2>Buzzers <span class="muted small">quiet hours, a quick mute, and sounds for your alerts and named walks (no board needs flashing)</span></h2></div>
+      <div id="bz-card-body"><p class="muted small">Loading…</p></div>
     </article>
     <article class="card" id="tz-card">
       <div class="card-head"><h2>Time <span class="muted small">the zone and clock every page, alert and log uses</span></h2></div>
@@ -733,5 +749,6 @@
 <script src="episodes.js"></script>
 <script src="sensors.js"></script>
 <script src="visits.js"></script>
+<script src="buzzer.js"></script>
 </body>
 </html>

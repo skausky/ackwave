@@ -40,7 +40,7 @@ def main():
     assert len(blob) < 400_000, len(blob)
     assert f['header']['badge']['word'] in ('STILL', 'MOTION', 'CALIBRATING')
     assert f['score']['series'] and f['window'][1] > f['window'][0]
-    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20}
+    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'quiet': {'on': False, 'start': '22:00', 'end': '07:00', 'boards': [], 'alerts': False}, 'mute_until': 0.0, 'muted': [], 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20}
     r0 = sl['settings']['rules'][0]                 # the old settings became the first alert rule
     assert r0['boards'] == [] and r0['need'] == 'any' and r0['where'] == 'any' and r0['buzz'], r0
     assert sent[:2] == ['SOUND', 'SENS'], "asks the board for its buzzer and threshold settings"
@@ -159,7 +159,7 @@ def main():
     saved = json.load(open(os.path.join(tmp, 'dashboard.json')))
     assert len(saved.pop('board_secret') or '0' * 64) == 64, "the boards' secret, if a board was seen"
     assert dict(saved, hub=None, rules=None) == {
-        'per_link': True, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20,
+        'per_link': True, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'quiet': {'on': False, 'start': '22:00', 'end': '07:00', 'boards': [], 'alerts': False}, 'mute_until': 0.0, 'muted': [], 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20,
         'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'},
         'notify': {'enabled': False, 'token': '', 'user': '', 'quiet_min': 10, 'max_day': 50, 'hours': None,
                    'urgent': False, 'offline': True, 'zones_only': False}}
@@ -827,6 +827,39 @@ def weak_header(tmp):
     assert b['word'] == 'STILL' and "hub's router link is weak: unsure" in b['sub'], b
 
 
+def named_walks(tmp):
+    """Named walks: taught from a walk's path or a recording, saved in sessions, listed with
+    History; bad names and empty paths are refused, 'not this' and delete work."""
+    import time as _t
+    sd = os.path.join(tmp, 'walks')
+    d = Dashboard(State(60), sessions_dir=sd)
+    path = [[4.5 - i * 0.5, -4.3 + i * 0.07] for i in range(19)]
+    assert not d.command({'cmd': 'route_add', 'name': '', 'path': path})[0]
+    assert not d.command({'cmd': 'route_add', 'name': 'x' * 41, 'path': path})[0]
+    assert not d.command({'cmd': 'route_add', 'name': 'up', 'path': [[1, 'a']]})[0]
+    ok, msg = d.command({'cmd': 'route_add', 'name': 'came home to desk', 'path': path})
+    assert ok and '1 example' in msg, msg
+    rid = d.routes_load()[0]['id']
+    assert d.command({'cmd': 'route_add', 'name': 'Came home to desk', 'path': path})[0]   # same name: one walk
+    assert d.command({'cmd': 'route_not', 'id': rid, 'path': path[::-1]})[0]
+    r = d.routes_load()
+    assert len(r) == 1 and len(r[0]['examples']) == 2 and len(r[0]['nots']) == 1, r
+    v = d.visits(1)
+    assert v['routes'][0]['name'] == 'came home to desk' and v['routes'][0]['examples'] == 2 and 'moments' in v
+    # recording: start, the tracker's dots meanwhile, stop: the path is learned
+    assert d.command({'cmd': 'route_rec', 'act': 'start'})[0] and d.visits(1)['recording']
+    now = _t.time()
+    with open(os.path.join(sd, 'track.jsonl'), 'w') as f:
+        for i in range(10):
+            f.write(json.dumps(dict(t=now + i * 0.1, people=[[1.0 + i * 0.3, 2.0, 1.0]])) + '\n')
+    ok, msg = d.command({'cmd': 'route_rec', 'act': 'stop', 'name': 'to the bed'})
+    assert ok, msg
+    assert [x['name'] for x in d.routes_load()] == ['came home to desk', 'to the bed'] and not d.visits(1)['recording']
+    assert not d.command({'cmd': 'route_rec', 'act': 'stop', 'name': 'x'})[0], 'not recording'
+    assert d.command({'cmd': 'route_del', 'id': rid})[0] and len(d.routes_load()) == 1
+    assert not d.command({'cmd': 'route_del', 'id': rid})[0]
+
+
 def tripwire_lines(tmp):
     """Alerts on lines: saved like any alert, judged on the picked lines and where on them;
     links between boards switch on by themselves while an alert uses a line between two
@@ -1005,6 +1038,7 @@ def pages_and_debug(tmp):
     builds(tmp)
     weak_header(tmp)
     tripwire_lines(tmp)
+    named_walks(tmp)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

@@ -74,7 +74,7 @@
         : 'no movement since the dashboard started';
       const n = st.n_today || 0;
       const today = n ? `today: ${n} time${n > 1 ? 's' : ''}, ${fmtSpan(st.secs_today || 0)} in all` : 'nothing today';
-      const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer'].filter(Boolean);
+      const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer', r.sound && window.Buzzer && window.Buzzer.summary(r)].filter(Boolean);
       return el('div', { className: `card ov-place ${st.on ? 'on' : recent ? 'recent' : 'quiet'}`, title: ruleText(r, names) },
         el('div', { className: 'ov-place-name', textContent: r.name }),
         el('div', { className: 'ov-place-main' }, el('span', { className: 'ov-head-dot' }), el('span', { textContent: main })),
@@ -134,7 +134,7 @@
       const word = st.on ? 'Movement now' : dead ? (ls.every((x) => x === null) ? 'Lines not reported yet' : 'Lines not answering') : recent ? 'Just now' : 'Quiet';
       const last = st.last_start ? `last ${clock(st.last_start, true)} · ${nowS - st.last_start < 60 ? 'just now' : `${fmtSpan(nowS - st.last_start)} ago`}` : 'not yet';
       const n = st.n_today || 0;
-      const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer'].filter(Boolean);
+      const does = [r.notify && 'phone', r.light && plugName, r.buzz && 'buzzer', r.sound && window.Buzzer && window.Buzzer.summary(r)].filter(Boolean);
       return [cls, el('div', { className: `ov-trip ${cls}`, title: `${r.lines.map(lineName).join(', ')} · alerts: ${does.join(', ') || 'none (just counted)'}` },
         el('span', { className: 'ov-head-dot' }),
         el('div', { className: 'ov-trip-name' }, el('b', { textContent: r.name }), el('span', { className: 'muted small', textContent: linesText(r) })),
@@ -328,7 +328,7 @@
         el('label', { className: 'switch inline' }, el('input', { type: 'checkbox', checked: r.on, onchange: () => flip('on') }),
           el('span', { className: 'track' }, el('span', { className: 'knob' }))),
         el('div', { className: 'ov-rule-main' }, el('b', { textContent: r.name + (st.on ? ' · ON now' : '') }),
-          el('div', { className: 'muted small', textContent: ruleText(r, names) })),
+          el('div', { className: 'muted small', textContent: ruleText(r, names) + (r.sound && window.Buzzer ? ` · plays ${window.Buzzer.summary(r)}` : '') })),
         el('div', { className: 'ov-acts' }, act('notify', 'Phone', R.notify_ready), act('light', R.light_name || 'Smart plug', R.light_ready), act('buzz', 'Board LED + buzzer')),
         el('button', { type: 'button', className: 'ghost small', textContent: 'Edit', onclick: () => { editing = r.lines ? { ...r, lines: r.lines.map((x) => [...x]) } : { ...r, boards: [...r.boards] }; renderEditor(bs, list); } }),
         el('button', { type: 'button', className: 'ghost small', textContent: '✕', title: 'Delete this alert',
@@ -351,11 +351,13 @@
     const modeSw = el('div', { className: 'seg' }, ...[['lines', 'Lines I pick'], ['boards', 'Whole boards']].map(([m, t]) =>
       el('button', { type: 'button', textContent: t, className: m === mode ? 'on' : '', onclick: () => {
         if (m === mode) return;
-        editing = { ...newRule(m), id: r.id, name: r.name, notify: r.notify, light: r.light, buzz: r.buzz, on: r.on };
+        editing = { ...newRule(m), id: r.id, name: r.name, notify: r.notify, light: r.light, buzz: r.buzz, on: r.on, sound: r.sound, sound_on: r.sound_on, sound_vol: r.sound_vol };
         renderEditor(bs, list);
       } })));
-    const actsBox = () => el('div', { className: 'ov-ed-acts' }, ...[['notify', 'Phone notification'], ['light', `Switch ${plugName}`], ['buzz', "Hub's LED + buzzer"]].map(([k, t]) =>
-      el('label', {}, el('input', { type: 'checkbox', checked: r[k], onchange: (e) => { r[k] = e.target.checked; } }), el('span', { textContent: t }))));
+    const soundBox = () => el('div', { className: 'field' }, el('span', { textContent: 'Play a sound' }),
+      window.Buzzer ? window.Buzzer.picker(r) : el('span', { className: 'muted small', textContent: 'loading…' }));
+    const actsBox = () => el('div', {}, el('div', { className: 'ov-ed-acts' }, ...[['notify', 'Phone notification'], ['light', `Switch ${plugName}`], ['buzz', "Hub's LED + buzzer (keeps sounding while it lasts)"]].map(([k, t]) =>
+      el('label', {}, el('input', { type: 'checkbox', checked: r[k], onchange: (e) => { r[k] = e.target.checked; } }), el('span', { textContent: t })))), soundBox());
     const saveBtns = (ok) => el('div', { className: 'ov-ed-btns' },
       el('button', { type: 'button', textContent: 'Save', onclick: async () => {
         const why = ok();
@@ -363,7 +365,7 @@
         const out = list.map((x) => ({ ...x }));
         const i = out.findIndex((x) => x.id === r.id);
         const rule = r.lines ? { id: r.id || `t${Date.now() % 1e9}`, name: r.name.trim() || 'Line alert', lines: r.lines, near: r.near || null,
-          notify: r.notify, light: r.light, buzz: r.buzz, on: r.on } : { ...r, name: r.name.trim() || 'Alert', id: r.id || `r${Date.now() % 1e9}` };
+          notify: r.notify, light: r.light, buzz: r.buzz, on: r.on, sound: r.sound || null, sound_on: r.sound_on || [], sound_vol: r.sound_vol || 0 } : { ...r, name: r.name.trim() || 'Alert', id: r.id || `r${Date.now() % 1e9}` };
         if (i >= 0) out[i] = rule; else out.push(rule);
         if (await cmd({ cmd: 'rules', rules: out })) { editing = null; renderEditor(bs, list); }
       } }),
@@ -424,8 +426,7 @@
       el('label', { className: 'field' }, el('span', { textContent: 'How many must see it' }), sel(needOpts, r.need, (v) => { r.need = /^\d+$/.test(v) ? Number(v) : v; })),
       el('label', { className: 'field' }, el('span', { textContent: 'Where' }), sel(Object.entries(whereText), r.where, (v) => { r.where = v; })),
       el('label', { className: 'field' }, el('span', { textContent: 'How sure' }), sel(Object.entries(sureText), r.sure || 'likely', (v) => { r.sure = v; })),
-      el('div', { className: 'ov-ed-acts' }, ...[['notify', 'Phone notification'], ['light', `Switch ${plugName}`], ['buzz', "Hub's LED + buzzer"]].map(([k, t]) =>
-        el('label', {}, el('input', { type: 'checkbox', checked: r[k], onchange: (e) => { r[k] = e.target.checked; } }), el('span', { textContent: t })))),
+      actsBox(),
       el('div', { className: 'ov-ed-btns' },
         el('button', { type: 'button', textContent: 'Save', onclick: async () => {
           const out = list.map((x) => ({ ...x }));
