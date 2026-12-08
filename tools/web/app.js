@@ -1523,7 +1523,7 @@ function renderSlow() {
   const n = slow.network;
   $('#net').textContent = n && n.ap_list && n.ap_list.length ? `${n.ap_list.length} chosen access point${n.ap_list.length > 1 ? 's' : ''}`
     : n && n.name ? `${n.name}${n.how === 'default' ? '' : n.how === 'chosen' ? ' · chosen' : ''}` : '';
-  if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); }
+  if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); if (window.Buzzer) window.Buzzer.home(); }
   else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); if (window.Visits) window.Visits.page(); }
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') drawTimeline();
@@ -1531,7 +1531,7 @@ function renderSlow() {
   else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); }
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
-  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
+  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); if (window.Buzzer) window.Buzzer.settings(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
   if (page !== 'links') syncLinkFocus();
 }
 

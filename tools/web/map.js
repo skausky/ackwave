@@ -1616,11 +1616,15 @@ window.AckMap = (() => {
       // the haze: as wide as the Pi is unsure (at least a step, at most RING_MAX)
       const hr = Math.max(18, Math.min(Math.max(p.est.r || 0.6, 0.4), RING_MAX) * M.view.s);
       const hg = ctx.createRadialGradient(x, y, 0, x, y, hr);
-      if (vague) {
-        hg.addColorStop(0, alpha(col, 0.22)); hg.addColorStop(1, alpha(col, 0));
-        ctx.fillStyle = hg; ctx.beginPath(); ctx.arc(x, y, hr, 0, Math.PI * 2); ctx.fill();
+      if (vague) {                                   // not sure where: the whole area they could be in, outlined
+        const vr = Math.max(30, Math.min(p.est.r, 8) * M.view.s);
+        const vg = ctx.createRadialGradient(x, y, 0, x, y, vr);
+        vg.addColorStop(0, alpha(col, 0.30)); vg.addColorStop(0.7, alpha(col, 0.12)); vg.addColorStop(1, alpha(col, 0.03));
+        ctx.fillStyle = vg; ctx.beginPath(); ctx.arc(x, y, vr, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = alpha(col, 0.55); ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
+        ctx.beginPath(); ctx.arc(x, y, vr, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
         ctx.restore();
-        personLabels.push([x, y + 8, 'Someone', 'roughly here', col, true]);
+        personLabels.push([x, y + 8, 'Someone around here', `somewhere within ${fmtLen(p.est.r)}`, col, true]);
         return;
       }
       hg.addColorStop(0, alpha(col, 0.38)); hg.addColorStop(0.5, alpha(col, 0.14)); hg.addColorStop(1, alpha(col, 0));

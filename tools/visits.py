@@ -34,6 +34,10 @@ STORY_MAX_S = 1800.0  # a story starts again after this long, however busy
 RUN_MIN = 3        # this many own-sensor-only stories in a row ...
 RUN_GAP_S = 2700.0  # ... each less than this apart: one 'small movements now and then' line
 PATH_MAX = 40     # points kept per visit for its little map
+WALK_MAX_S = 600.0  # a walk longer than this is someone moving about, not a moment worth showing
+ROUTE_N = 16      # points a path is resampled to when compared with a named walk
+ROUTE_END_M = 2.0  # a named walk: its start and end each this close to one of its examples'...
+ROUTE_TOL_M = 1.5  # ...and the whole path this close on average
 
 
 class TrackIndex:
@@ -141,7 +145,7 @@ def parts(rows, boards, zones, t0, t1, motion=None):
         for p in pl:
             counts[p['text']] = counts.get(p['text'], 0) + 1
         main = max(counts, key=counts.get)
-        walk = pl[0]['text'] != pl[-1]['text'] and math.hypot(s[-1][1] - s[0][1], s[-1][2] - s[0][2]) >= WALK_M
+        walk = bare(pl[0]['text']) != bare(pl[-1]['text']) and math.hypot(s[-1][1] - s[0][1], s[-1][2] - s[0][2]) >= WALK_M
         out.append(dict(t0=s[0][0], t1=s[-1][0], kind='walk' if walk else 'stay', at=main, start=pl[0]['text'],
                         end=pl[-1]['text'], fixes=len(s), boards=sorted({p['board'] for p in pl if p['board']}),
                         path=[[round(r[1], 2), round(r[2], 2)] for r in s], blip=len(s) < MIN_FIX))
@@ -218,6 +222,7 @@ def build(rows, boards, zones, t0, t1, motion=None, show_all=False):
         for p in placed:
             path += p['path']
         out.append(dict(t0=g[0]['t0'], t1=max(p['t1'] for p in g), text=text, kind=kind,
+                        walks=[dict(t0=w['t0'], text=f"{bare(w['start'])} → {bare(w['end'])}") for w in walks],
                         active_s=round(sum(p.get('busy', p['t1'] - p['t0'] + 1) for p in g)),
                         boards=sorted({b for p in g for b in p['boards']}), path=_thin(path),
                         parts=[dict(t0=p['t0'], t1=p['t1'], kind=p['kind'], text=_part_text(p, zone_names), blip=p['blip'])
@@ -253,3 +258,71 @@ def build(rows, boards, zones, t0, t1, motion=None, show_all=False):
     flush()
     merged.sort(key=lambda v: -v['t0'])
     return merged
+
+
+# ---------------------------------------------------------------- moments + named walks
+def resample(path, n=ROUTE_N):
+    """A path as n points evenly spaced along it (so two walks at different speeds compare)."""
+    pts = [(float(p[0]), float(p[1])) for p in path]
+    if len(pts) < 2:
+        return pts * n if pts else []
+    d = [0.0]
+    for a, b in zip(pts, pts[1:]):
+        d.append(d[-1] + math.hypot(b[0] - a[0], b[1] - a[1]))
+    if d[-1] <= 0:
+        return [pts[0]] * n
+    out, j = [], 0
+    for i in range(n):
+        s = d[-1] * i / (n - 1)
+        while j < len(d) - 2 and d[j + 1] < s:
+            j += 1
+        f = 0.0 if d[j + 1] == d[j] else (s - d[j]) / (d[j + 1] - d[j])
+        out.append((pts[j][0] + f * (pts[j + 1][0] - pts[j][0]), pts[j][1] + f * (pts[j + 1][1] - pts[j][1])))
+    return out
+
+
+def path_dist(a, b):
+    """How far apart two walks are (m, mean over the path; same direction only), or None when
+    their starts or ends are more than ROUTE_END_M apart."""
+    ra, rb = resample(a), resample(b)
+    if not ra or not rb:
+        return None
+    if math.hypot(ra[0][0] - rb[0][0], ra[0][1] - rb[0][1]) > ROUTE_END_M or \
+            math.hypot(ra[-1][0] - rb[-1][0], ra[-1][1] - rb[-1][1]) > ROUTE_END_M:
+        return None
+    return sum(math.hypot(p[0] - q[0], p[1] - q[1]) for p, q in zip(ra, rb)) / len(ra)
+
+
+def match_route(path, routes):
+    """The named walk this path is (dict(id, name, dist)), or None. A route's examples teach it;
+    its 'not' examples (walks you said weren't it) veto a match that lies closer to them."""
+    best = None
+    for r in routes or []:
+        ds = [d for d in (path_dist(path, e) for e in r.get('examples') or []) if d is not None]
+        if not ds or min(ds) > ROUTE_TOL_M:
+            continue
+        nots = [d for d in (path_dist(path, e) for e in r.get('nots') or []) if d is not None]
+        if nots and min(nots) < min(ds):
+            continue
+        if best is None or min(ds) < best['dist']:
+            best = dict(id=r['id'], name=r['name'], dist=round(min(ds), 2))
+    return best
+
+
+def moments(rows, boards, zones, t0, t1, routes=()):
+    """The walks from one place to another, newest first: the big moments, lifted out of the
+    stories. A walk you named (a route) carries its name."""
+    ps = [p for p in parts(rows, boards, zones, t0, t1) if p['kind'] != 'sensor']
+    out = []
+    for i, p in enumerate(ps):
+        a, b = bare(p['start']), bare(p['end'])
+        if p['kind'] != 'walk' or p['blip'] or a == b or p['t1'] - p['t0'] > WALK_MAX_S:
+            continue
+        quiet = p['t0'] - ps[i - 1]['t1'] if i else None
+        m = match_route(p['path'], routes)
+        out.append(dict(t0=p['t0'], t1=p['t1'], start=a, end=b, text=f"walked {a} → {b}",
+                        route=m['name'] if m else None, route_id=m['id'] if m else None,
+                        quiet_s=None if quiet is None else round(quiet), boards=p['boards'],
+                        path=_thin(p['path'], PATH_MAX)))
+    out.sort(key=lambda v: -v['t0'])
+    return out

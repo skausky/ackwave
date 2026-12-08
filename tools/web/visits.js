@@ -66,38 +66,82 @@
     return (cache.get(k) || c || {}).data || null;
   }
 
-  // a little map: the boards (squares), the zones, the path (start dot, end arrow head)
-  function thumb(v) {
-    const W = 76, Hh = 56;
-    const svg = sv('svg', { class: 'vs-thumb', viewBox: `0 0 ${W} ${Hh}`, 'aria-hidden': 'true' });
-    const nodes = ((map && map.nodes) || []).filter((n) => String(n.key || '').startsWith('sat:') && Number.isFinite(n.x) && Number.isFinite(n.y));
-    const mine = nodes.filter((n) => v.boards.includes(n.name || n.key));
+  // the map drawn around a path: zones, boards (squares), routers (triangles), the path (start
+  // ring, end dot). Small: a thumbnail, routers off it pinned to its edge. Big: the whole
+  // neighbourhood with names, for the pop-up.
+  const isBoard = (n) => String(n.key || '').startsWith('sat:') && Number.isFinite(n.x) && Number.isFinite(n.y);
+  const isRouter = (n) => String(n.key || '').startsWith('r:') && Number.isFinite(n.x) && Number.isFinite(n.y);
+  function draw(v, big) {
+    const W = big ? 640 : 112, Hh = big ? 440 : 80, u = big ? 3.2 : 1;
+    const svg = sv('svg', { class: big ? 'vs-big' : 'vs-thumb', viewBox: `0 0 ${W} ${Hh}`, 'aria-hidden': big ? null : 'true', role: big ? 'img' : null });
+    const nodes = ((map && map.nodes) || []).filter(isBoard);
+    const routers = ((map && map.nodes) || []).filter(isRouter);
+    const mine = nodes.filter((n) => (v.boards || []).includes(n.name || n.key));
     const pts = v.path || [];
     const box = [...pts, ...(pts.length ? [] : mine.map((n) => [n.x, n.y]))];
-    if (!box.length) { svg.append(sv('circle', { cx: W / 2, cy: Hh / 2, r: 5, class: 'vs-sensor' })); return svg; }
-    // around the path, with the boards near it for reference
-    let x0 = Math.min(...box.map((p) => p[0])), x1 = Math.max(...box.map((p) => p[0]));
-    let y0 = Math.min(...box.map((p) => p[1])), y1 = Math.max(...box.map((p) => p[1]));
-    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    const half = Math.max(2.5, (x1 - x0) / 2 + 1, ((y1 - y0) / 2 + 1) * (W / Hh));
+    if (!box.length) { svg.append(sv('circle', { cx: W / 2, cy: Hh / 2, r: 5 * u, class: 'vs-sensor' })); return svg; }
+    let ext = box;
+    if (big) {                                     // the boards, and routers within 25 m, for reference
+      const c0 = [box.reduce((s, p) => s + p[0], 0) / box.length, box.reduce((s, p) => s + p[1], 0) / box.length];
+      ext = [...box, ...nodes.map((n) => [n.x, n.y]), ...routers.filter((n) => Math.hypot(n.x - c0[0], n.y - c0[1]) < 25).map((n) => [n.x, n.y])];
+    }
+    let x0 = Math.min(...ext.map((p) => p[0])), x1 = Math.max(...ext.map((p) => p[0]));
+    let y0 = Math.min(...ext.map((p) => p[1])), y1 = Math.max(...ext.map((p) => p[1]));
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, pad = big ? 1.6 : 1;
+    const half = Math.max(2.5, (x1 - x0) / 2 + pad, ((y1 - y0) / 2 + pad) * (W / Hh));
     x0 = cx - half; x1 = cx + half;
     const halfY = half * Hh / W; y0 = cy - halfY; y1 = cy + halfY;
     const sx = (x) => ((x - x0) / (x1 - x0)) * W, sy = (y) => ((y - y0) / (y1 - y0)) * Hh;
+    const label = (X, Y, t, cls) => svg.append(sv('text', { x: X, y: Y, class: cls, 'text-anchor': X > W * 0.8 ? 'end' : X < W * 0.2 ? 'start' : 'middle' }, document.createTextNode(t)));
     for (const z of (map && map.zones) || []) {
       if (z.watch || !z.w || !z.h) continue;
-      svg.append(sv('rect', { x: sx(z.x), y: sy(z.y), width: (z.w / (x1 - x0)) * W, height: (z.h / (y1 - y0)) * Hh, class: 'vs-zone', rx: 2 }));
+      svg.append(sv('rect', { x: sx(z.x), y: sy(z.y), width: (z.w / (x1 - x0)) * W, height: (z.h / (y1 - y0)) * Hh, class: 'vs-zone', rx: 2 * u }));
+      if (big && z.name) label(sx(z.x + z.w / 2), sy(z.y + z.h / 2) + 4, z.name, 'vs-lbl zone');
+    }
+    for (const n of routers) {                     // a triangle; off the little map: pinned to its edge, faint
+      let X = sx(n.x), Y = sy(n.y);
+      const off = X < 0 || X > W || Y < 0 || Y > Hh;
+      if (off && big) continue;
+      X = Math.min(W - 4 * u, Math.max(4 * u, X)); Y = Math.min(Hh - 4 * u, Math.max(4 * u, Y));
+      const r = (off ? 2.6 : 3.4) * u;
+      svg.append(sv('polygon', { points: `${X},${Y - r} ${X + r},${Y + r * 0.8} ${X - r},${Y + r * 0.8}`, class: `vs-router${off ? ' off' : ''}` },
+        sv('title', {}, document.createTextNode(n.name || 'router'))));
+      if (big) label(X, Y + r + 13, n.name || 'router', 'vs-lbl router');
     }
     for (const n of nodes) {
       const X = sx(n.x), Y = sy(n.y);
       if (X < -4 || X > W + 4 || Y < -4 || Y > Hh + 4) continue;
-      svg.append(sv('rect', { x: X - 2.5, y: Y - 2.5, width: 5, height: 5, rx: 1, class: mine.includes(n) ? 'vs-board on' : 'vs-board' }));
+      const b = 2.8 * u;
+      svg.append(sv('rect', { x: X - b, y: Y - b, width: 2 * b, height: 2 * b, rx: u, class: mine.includes(n) ? 'vs-board on' : 'vs-board' }));
+      if (big) label(X, Y - b - 5, n.name || n.key, 'vs-lbl board');
     }
-    if (!pts.length) { for (const n of mine) svg.append(sv('circle', { cx: sx(n.x), cy: sy(n.y), r: 6, class: 'vs-sensor' })); return svg; }
-    svg.append(sv('polyline', { points: pts.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' '), class: `vs-path ${v.kind}` }));
-    svg.append(sv('circle', { cx: sx(pts[0][0]), cy: sy(pts[0][1]), r: 2.2, class: 'vs-start' }));
+    if (!pts.length) { for (const n of mine) svg.append(sv('circle', { cx: sx(n.x), cy: sy(n.y), r: 6 * u, class: 'vs-sensor' })); return svg; }
+    svg.append(sv('polyline', { points: pts.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' '), class: `vs-path ${v.kind || 'walk'}`, 'stroke-width': big ? 4 : null }));
+    svg.append(sv('circle', { cx: sx(pts[0][0]), cy: sy(pts[0][1]), r: 2.4 * u, class: 'vs-start' }));
     const e = pts[pts.length - 1];
-    svg.append(sv('circle', { cx: sx(e[0]), cy: sy(e[1]), r: 3.2, class: 'vs-end' }));
+    svg.append(sv('circle', { cx: sx(e[0]), cy: sy(e[1]), r: 3.4 * u, class: 'vs-end' }));
     return svg;
+  }
+  // tap a little map: the big one in a pop-up (tap anywhere or Esc to close)
+  function zoom(v, title) {
+    const old = document.getElementById('vs-pop');
+    if (old) old.remove();
+    const pop = el('div', { id: 'vs-pop', className: 'vs-pop', role: 'dialog', 'aria-label': title },
+      el('div', { className: 'vs-pop-card' },
+        el('div', { className: 'vs-pop-head' }, el('b', { textContent: title }), el('button', { type: 'button', className: 'ghost', textContent: '✕', 'aria-label': 'Close' })),
+        draw(v, true),
+        el('div', { className: 'muted small', textContent: '○ start · ● end · ■ boards (bright: saw it) · ▲ routers · shaded: your zones' })));
+    const close = () => { pop.remove(); document.removeEventListener('keydown', esc); };
+    const esc = (e) => { if (e.key === 'Escape') close(); };
+    pop.onclick = close;
+    document.addEventListener('keydown', esc);
+    document.body.append(pop);
+  }
+  function thumb(v, title) {
+    const t = draw(v, false);
+    const b = el('button', { type: 'button', className: 'vs-thumb-btn', title: 'See it big', 'aria-label': 'See the map big' }, t);
+    b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); zoom(v, title || v.text); };
+    return b;
   }
 
   function row(v, now, opt = {}) {
@@ -107,10 +151,12 @@
       span >= 60 ? dur(span) : `${Math.round(v.active_s || span)} s`,
       span >= 120 && v.active_s && v.active_s < span * 0.6 ? `on and off (${dur(v.active_s)} of it)` : null,
       v.kind === 'sensor' ? 'its own sensor, nobody placed' : null].filter(Boolean).join(' · ');
-    const head = el('summary', { className: 'vs-head' }, thumb(v),
+    const head = el('summary', { className: 'vs-head' }, thumb(v, `${when(v)} · ${v.text}`),
       el('div', { className: 'vs-txt' },
         el('div', { className: 'vs-when' }, el('b', { textContent: when(v) }), live ? el('span', { className: 'vs-live', textContent: 'now' }) : null),
         el('div', { className: 'vs-what', textContent: v.text }),
+        (v.walks || []).length && v.kind !== 'walk' ? el('div', { className: 'vs-walks' }, ...v.walks.slice(-3).map((w) => el('span', { className: 'vs-chip', textContent: `${tm(w.t0)} ${w.text}` })),
+          v.walks.length > 3 ? el('span', { className: 'muted small', textContent: `+${v.walks.length - 3} more` }) : null) : null,
         el('div', { className: 'muted small', textContent: sub })));
     const parts = v.parts || [];
     if (parts.length < 2) return el('div', { className: `vs-row ${v.kind}${live ? ' live' : ''}` }, el('div', { className: 'vs-head' }, ...head.childNodes));
@@ -120,6 +166,95 @@
         el('span', { className: 'muted small', textContent: ` · ${dur(Math.max(p.t1 - p.t0, 1))}${p.blip ? ' · blip' : ''}` })))));
   }
 
+  // ---------- walks: the big moments, and naming them ----------
+  let routes = [], recording = null;
+  async function send(body) {
+    const ok = typeof cmd === 'function' ? await cmd(body) : false;
+    cache.clear();
+    for (const b of document.querySelectorAll('#mo-list,#mo-home-list,#mo-routes')) b.dataset.sig = '';
+    page(); home();
+    return ok;
+  }
+  // the inline "name this walk" form: a text box (with your names to pick from) and Save
+  function nameForm(m, wrap) {
+    const dl = el('datalist', { id: `mo-dl-${Math.round(m.t0)}` }, ...routes.map((r) => el('option', { value: r.name })));
+    const inp = el('input', { type: 'text', maxLength: 40, placeholder: 'e.g. came up to bed', 'aria-label': 'Name of this walk' });
+    inp.setAttribute('list', dl.id);
+    const save = el('button', { type: 'button', textContent: 'Save' });
+    const go = () => { const n = inp.value.trim(); if (n) send({ cmd: 'route_add', name: n, path: m.path }); };
+    save.onclick = go;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    wrap.replaceChildren(inp, dl, save, el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => wrap.replaceChildren(...acts(m, wrap)) }));
+    inp.focus();
+  }
+  function acts(m, wrap) {
+    if (m.route) {
+      return [el('button', { type: 'button', className: 'ghost small', textContent: 'Yes, that', title: 'Teach it this one too', onclick: () => send({ cmd: 'route_add', id: m.route_id, path: m.path }) }),
+        el('button', { type: 'button', className: 'ghost small', textContent: 'Not this', onclick: () => send({ cmd: 'route_not', id: m.route_id, path: m.path }) })];
+    }
+    return [el('button', { type: 'button', className: 'ghost small', textContent: 'Name this walk', onclick: () => nameForm(m, wrap) })];
+  }
+  function momentRow(m, now, opt = {}) {
+    const live = now - m.t1 < 30;
+    const wrap = el('div', { className: 'mo-acts' });
+    if (opt.teach) wrap.append(...acts(m, wrap));
+    const quiet = m.quiet_s && m.quiet_s >= 600 ? `after ${dur(m.quiet_s)} with nobody placed` : null;
+    const sub = [live ? 'going on now' : ago(now - m.t1), `took ${dur(Math.max(m.t1 - m.t0, 1))}`, quiet].filter(Boolean).join(' · ');
+    return el('div', { className: `vs-row mo-row walk${m.route ? ' named' : ''}${live ? ' live' : ''}` },
+      el('div', { className: 'vs-head' }, thumb(Object.assign({ kind: 'walk' }, m), `${tm(m.t0)} · ${m.route || m.text}`),
+        el('div', { className: 'vs-txt' },
+          el('div', { className: 'vs-when' }, el('b', { textContent: tm(m.t0) }), live ? el('span', { className: 'vs-live', textContent: 'now' }) : null),
+          m.route ? el('div', { className: 'vs-what mo-name', textContent: `★ ${m.route}` }) : null,
+          el('div', { className: m.route ? 'muted' : 'vs-what mo-text', textContent: `${m.start} → ${m.end}` }),
+          el('div', { className: 'muted small', textContent: sub }),
+          wrap)));
+  }
+  function routesBox(d, now) {
+    const box = $v('#mo-routes');
+    if (!box) return;
+    recording = d.recording || null;
+    const sig = JSON.stringify([routes.map((r) => [r.id, r.examples, r.nots, r.sound, r.sound_on, r.sound_vol]), !!recording]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const rec = recording
+      ? [el('span', { className: 'vs-live', textContent: 'recording' }), el('span', { className: 'small', textContent: ' walk it now, then: ' }),
+        el('input', { type: 'text', id: 'mo-rec-name', maxLength: 40, placeholder: 'name it', 'aria-label': 'Name of the walk' }),
+        el('button', { type: 'button', textContent: 'Stop and save', onclick: () => { const n = ($v('#mo-rec-name') || {}).value || ''; if (!n.trim()) { toast('give the walk a name first', true); return; } send({ cmd: 'route_rec', act: 'stop', name: n.trim() }); } }),
+        el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => send({ cmd: 'route_rec', act: 'cancel' }) })]
+      : [el('button', { type: 'button', textContent: '● Record a walk', title: 'Tap, walk your route, then stop: the map’s path is learned', onclick: () => send({ cmd: 'route_rec', act: 'start' }) })];
+    box.replaceChildren(
+      el('div', { className: 'mo-rec' }, ...rec),
+      el('div', { className: 'mo-sound card2', id: 'mo-sound', hidden: true }),
+      ...(routes.length ? [el('div', { className: 'mo-named' }, ...routes.map((r) => el('span', { className: 'vs-chip' },
+        el('button', { type: 'button', className: 'mo-chip-map', textContent: `★ ${r.name}`, title: 'See its last example', onclick: () => zoom({ path: r.path, boards: [], kind: 'walk' }, `${r.name} · last example`) }),
+        el('span', { className: 'muted small', textContent: ` ${r.examples} example${r.examples !== 1 ? 's' : ''}${r.nots ? `, ${r.nots} not` : ''} ` }),
+        el('button', { type: 'button', className: 'ghost small', textContent: r.sound ? '🔔' : '🔕', title: r.sound && window.Buzzer ? `Plays ${window.Buzzer.summary(r)} · change` : 'Play a sound when this walk happens',
+          onclick: () => soundPanel(r) }),
+        el('button', { type: 'button', className: 'ghost small', textContent: '✕', 'aria-label': `Delete ${r.name}`, onclick: (e) => { const b = e.currentTarget; if (b.dataset.sure) { send({ cmd: 'route_del', id: r.id }); return; } b.dataset.sure = '1'; b.textContent = 'Delete?'; setTimeout(() => { b.textContent = '✕'; delete b.dataset.sure; }, 4000); } }))))] : []));
+  }
+  // a named walk's sound: which, how loud, on which boards (buzzer.js's picker)
+  function soundPanel(r) {
+    const box = $v('#mo-sound');
+    if (!box || !window.Buzzer) return;
+    const o = { sound: r.sound || 'rising', sound_on: r.sound_on || [], sound_vol: r.sound_vol || 0 };
+    box.hidden = false;
+    box.replaceChildren(el('b', { textContent: `When \u201c${r.name}\u201d happens:` }), window.Buzzer.picker(o),
+      el('div', { className: 'mo-acts' },
+        el('button', { type: 'button', textContent: 'Save', onclick: () => { box.hidden = true; send({ cmd: 'route_sound', id: r.id, sound: o.sound, sound_on: o.sound_on, sound_vol: o.sound_vol }); } }),
+        el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { box.hidden = true; } })),
+      el('p', { className: 'muted small', textContent: 'It plays about 30 s after the walk ends (once the map is sure it was this walk).' }));
+  }
+  function momentsInto(box, sumEl, ms, now, opt) {
+    const sig = JSON.stringify([ms.length, ms[0] && ms[0].t0, ms.map((m) => m.route_id || '').join(), routes.length, opt.n]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    if (sumEl) sumEl.textContent = ms.length ? `${ms.length} walk${ms.length > 1 ? 's' : ''}${ms.some((m) => m.route) ? ` · ${ms.filter((m) => m.route).length} named` : ''}` : '';
+    // named ones first on Home (they're what you taught it to look for), newest first after
+    const list = opt.home ? [...ms.filter((m) => m.route), ...ms.filter((m) => !m.route)].slice(0, opt.n) : ms.slice(0, opt.n);
+    box.replaceChildren(...(list.length ? list.map((m) => momentRow(m, now, opt))
+      : [el('p', { className: 'muted small', textContent: 'No walks from one place to another in this range.' })]));
+  }
+
   // Home: the latest few stories of the last 12 hours
   async function home() {
     const box = $v('#vs-home-list');
@@ -127,6 +262,12 @@
     await getMap();
     const d = await get(12, false);
     if (!d) return;
+    routes = d.routes || routes;
+    const mc = $v('#mo-home-card'), ml = $v('#mo-home-list');
+    if (mc && ml) {
+      mc.hidden = !(d.moments || []).length;
+      momentsInto(ml, $v('#mo-home-sum'), d.moments || [], Date.now() / 1000, { home: true, n: 4 });
+    }
     const sig = JSON.stringify([d.now, d.visits.length, d.visits[0] && d.visits[0].t1]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
@@ -156,6 +297,10 @@
       sel.replaceChildren(el('option', { value: '', textContent: 'anywhere' }), ...names.map((n) => el('option', { value: n, textContent: `near ${n}` })));
       sel.value = names.includes(ST.board) ? ST.board : '';
     }
+    routes = d.routes || routes;
+    routesBox(d, now);
+    const ms = (d.moments || []).filter((m) => m.t1 >= a && m.t0 <= b && (!ST.board || m.boards.includes(ST.board)));
+    if ($v('#mo-list')) momentsInto($v('#mo-list'), $v('#mo-sum'), ms, now, { teach: true, n: 40 });
     const vs = d.visits.filter((v) => v.t1 >= a && v.t0 <= b && (!ST.board || v.boards.includes(ST.board)));
     const sig = JSON.stringify([d.now, ST, vs.length, vs[0] && vs[0].t1]);
     if (box.dataset.sig === sig) return;
@@ -186,5 +331,5 @@
     $v('#vs-blips').onchange = (e) => { ST.blips = e.target.checked; page(); };
   }
 
-  window.Visits = { home, page, build: { when, lastNight } };
+  window.Visits = { home, page, build: { when, lastNight, draw } };
 }());

@@ -14,7 +14,7 @@ const ctx = { console, setTimeout: () => 0, clearTimeout: () => {}, setInterval:
   addEventListener: () => {}, alert: () => {}, confirm: () => false, prompt: () => null };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js']) {
+for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'buzzer.js']) {
   try { vm.runInContext(fs.readFileSync(path.join(__dirname, 'web', f), 'utf8'), ctx, { filename: f }); }
   catch (e) {
     if (e instanceof ReferenceError || e instanceof SyntaxError || /before initialization/.test(e.message)) {
@@ -26,6 +26,8 @@ if (typeof ctx.AckMap !== 'object') { console.error('map.js loaded but set no Ac
 if (typeof ctx.Overview !== 'object') { console.error('home.js loaded but set no Overview'); process.exit(1); }
 if (typeof ctx.Episodes !== 'object') { console.error('episodes.js loaded but set no Episodes'); process.exit(1); }
 if (typeof ctx.Sensors !== 'object') { console.error('sensors.js loaded but set no Sensors'); process.exit(1); }
+if (typeof ctx.Buzzer !== 'object') { console.error('buzzer.js loaded but set no Buzzer'); process.exit(1); }
+if (typeof ctx.Visits !== 'object') { console.error('visits.js loaded but set no Visits'); process.exit(1); }
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {
   ctx.__slow = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));

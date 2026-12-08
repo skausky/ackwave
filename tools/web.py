@@ -50,6 +50,7 @@ from light import Light, http_call
 from notify import Notify, pushover_call
 from track import End, Tracker, in_zone
 import visits as visits_mod
+import sounds
 from mlfeat import Shadow
 import mltrain
 import autofit
@@ -69,7 +70,8 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/home.js': ('home.js', 'text/javascript; charset=utf-8'),       # (was missing: Home stayed empty)
           '/sensors.js': ('sensors.js', 'text/javascript; charset=utf-8'),
           '/episodes.js': ('episodes.js', 'text/javascript; charset=utf-8'),
-          '/visits.js': ('visits.js', 'text/javascript; charset=utf-8')}
+          '/visits.js': ('visits.js', 'text/javascript; charset=utf-8'),
+          '/buzzer.js': ('buzzer.js', 'text/javascript; charset=utf-8')}
 MAP_MAX = 256 * 1024                        # the Map page's saved layout (no pictures): bytes
 MAP_NODES = 64
 PLAN_MAX = 12 * 1024 * 1024                 # one map picture (satellite, floor plan): bytes
@@ -364,6 +366,7 @@ class Dashboard:
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
+        self._route_rec = None                   # recording a named walk: dict(t0)
         self._visits_lock = threading.Lock()     # History's stories: the tracking log's index (visits.py)
         self.sensorlog = sensors.SensorLog(sessions_dir)
         self.selfcheck = selfcheck.SelfCheck()    # how good the Map's dot is, from the house itself   # each board's periods: moving / still / empty ..., how sure
@@ -479,6 +482,13 @@ class Dashboard:
                 self.cfg['rules'] = [triggers.clean_rule(r, i) for i, r in enumerate(rl[:triggers.MAX_RULES])]
             except ValueError:
                 self.cfg['rules'] = None
+        # the smarter buzzer (sounds.py): quiet hours, a mute, and the boards the Pi muted for them
+        self.cfg['quiet'] = sounds.clean_quiet(got.get('quiet'))
+        mu = got.get('mute_until')
+        self.cfg['mute_until'] = float(mu) if isinstance(mu, (int, float)) and math.isfinite(mu) else 0.0
+        self.cfg['muted'] = sounds.clean_targets(got.get('muted') if isinstance(got.get('muted'), list) else [])
+        self._mute_at, self._mute_fresh = 0.0, True
+        self._walk_at, self._walk_fired = 0.0, {}
         pr = got.get('paired')
         if isinstance(pr, list) and len(pr) <= SAT_MAX:
             self.cfg['paired'] = sorted({m.lower() for m in pr if isinstance(m, str) and MAC_RE.fullmatch(m)})
@@ -1717,7 +1727,8 @@ class Dashboard:
             if 'near' in z:
                 inside = [1] if near == z['near'] else []
             else:
-                inside = [p for p in self.tracker.people if p.est and in_zone(z, p.est['x'], p.est['y'])]
+                inside = [p for p in self.tracker.people if p.est and (p.est.get('r') or 0) <= visits_mod.RMAX
+                          and in_zone(z, p.est['x'], p.est['y'])]   # a wide guess (a haze) is no one *in* it
             was = self.zone_in.get(z['id'], 0)
             self.zone_in[z['id']] = len(inside)
             if inside and not was:
@@ -1763,8 +1774,159 @@ class Dashboard:
             live = self.sensorlog.view(now)['now']
             own = {k for k, b in self.bstates.items() if b.get('own')}
         motion += [(x['since'], now, x['name']) for x in live if x.get('state') == 'moving' and x.get('key') in own]
+        routes = self.routes_load()
         return dict(visits=visits_mod.build(rows, boards, zones, t0, now, motion, show_all=show_all)[:400],
-                    hours=hours, now=now, tracking=bool(boards))
+                    moments=visits_mod.moments(rows, boards, zones, t0, now, routes)[:200],
+                    routes=[dict(id=r['id'], name=r['name'], examples=len(r.get('examples') or []),
+                                 sound=r.get('sound'), sound_on=r.get('sound_on') or [], sound_vol=r.get('sound_vol', 0),
+                                 nots=len(r.get('nots') or []), path=(r.get('examples') or [[]])[-1])
+                            for r in routes],
+                    recording=self._route_rec, hours=hours, now=now, tracking=bool(boards))
+
+    def sound_command(self, what, c, now=None):
+        """The smarter buzzer: sound_test (a preset on one board), quiet (quiet hours), mute
+        (minutes, 'morning', or 0 to end it). Lock held."""
+        now = now or time.time()
+        if what == 'sound_test':
+            if not self.send:
+                return False, 'sounds need a board'
+            k = c.get('on') or 'hub'
+            got = self.sound_play(c.get('sound'), sounds.clean_targets([k]), c.get('vol', 0), 'test')
+            if not got:
+                return False, 'unknown sound or board'
+            return True, f"Playing on {got[0]}" + ('' if k == 'hub' else ' (through the hub: a few seconds)')
+        if what == 'quiet':
+            self.cfg['quiet'] = sounds.clean_quiet(c.get('quiet'))
+            self._mute_at = 0.0
+            self._save_settings()
+            q = self.cfg['quiet']
+            h12 = lambda hm: time.strftime('%I:%M %p', time.strptime(hm, '%H:%M')).lstrip('0')
+            return True, (f"Quiet hours {h12(q['start'])} – {h12(q['end'])}" if q['on'] else 'Quiet hours off')
+        if what == 'mute':
+            m = c.get('minutes')
+            if m == 'morning':
+                self.cfg['mute_until'] = sounds.until_morning(now, (self.cfg['quiet'] or {}).get('end') or '07:00')
+            elif isinstance(m, (int, float)) and not isinstance(m, bool) and 0 <= m <= 24 * 60:
+                self.cfg['mute_until'] = now + m * 60 if m else 0.0
+            else:
+                return False, 'bad mute time'
+            self._mute_at = 0.0
+            self._save_settings()
+            if not self.cfg['mute_until']:
+                return True, 'Buzzers back on'
+            return True, f"Every buzzer quiet until {time.strftime('%I:%M %p', time.localtime(self.cfg['mute_until'])).lstrip('0')}"
+        return False, 'unknown command'
+
+    def sounds_view(self, now=None):
+        now = now or time.time()
+        mu = self.cfg.get('mute_until') or 0
+        return dict(presets=[dict(key=k, name=v[0]) for k, v in sounds.PRESETS.items()], loud=list(sounds.LOUD),
+                    quiet=self.cfg.get('quiet'), quiet_now=sounds.in_quiet(self.cfg.get('quiet'), now),
+                    mute_until=mu if mu > now else 0, muted=self.cfg.get('muted', []),
+                    boards=[dict(key=k, name=self._act_board_name('hub') if k == 'hub' else self.board_label(k[4:]))
+                            for k in self._board_keys()])
+
+    # ---------- named walks (routes): taught from the map's paths, so every board helps ----------
+    def _routes_path(self):
+        return os.path.join(self.sessions_dir, 'routes.json') if self.sessions_dir else None
+
+    def routes_load(self):
+        p = self._routes_path()
+        try:
+            with open(p) as f:
+                got = json.load(f)
+            return [r for r in got.get('routes', []) if isinstance(r, dict) and r.get('id') and r.get('name')]
+        except (OSError, ValueError, TypeError, AttributeError):
+            return []
+
+    def _routes_save(self, routes):
+        p = self._routes_path()
+        if not p:
+            return False
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + '.tmp', 'w') as f:
+            json.dump(dict(version=1, routes=routes), f)
+        os.replace(p + '.tmp', p)
+        return True
+
+    @staticmethod
+    def _route_pts(path):
+        try:
+            pts = [[round(float(x), 2), round(float(y), 2)] for x, y in path][:200]
+        except (TypeError, ValueError):
+            return None
+        return pts if len(pts) >= 2 and all(math.isfinite(v) for q in pts for v in q) else None
+
+    def _route_rec_path(self, t0, t1):
+        with self._visits_lock:
+            if getattr(self, '_track_ix', None) is None:
+                self._track_ix = visits_mod.TrackIndex(self.sessions_dir)
+            rows = [r for r in self._track_ix.rows(t0) if r[0] <= t1]
+        return visits_mod._thin([[round(r[1], 2), round(r[2], 2)] for r in rows], visits_mod.PATH_MAX)
+
+    def route_command(self, what, c, now=None):
+        """Named walks: route_add (name + a walk's path, or a recording), route_not, route_del,
+        route_rec (start/stop/cancel recording a walk). One list for the whole house."""
+        now = now or time.time()
+        if not self._routes_path():
+            return False, 'named walks need a sessions folder'
+        routes = self.routes_load()
+        name = c.get('name')
+        if what == 'route_rec':
+            act = c.get('act')
+            if act == 'start':
+                self._route_rec = dict(t0=now)
+                return True, 'Recording: walk your route now, then tap Stop'
+            if act == 'cancel':
+                self._route_rec = None
+                return True, 'Recording cancelled'
+            if act != 'stop' or not self._route_rec:
+                return False, 'not recording'
+            t0, self._route_rec = self._route_rec['t0'], None
+            path = self._route_rec_path(t0 - 2, now + 1)
+            if len(path) < 3:
+                return False, ("The map didn't place you during that walk (too few dots). Walk at a normal pace "
+                               "between two places, and check your boards are placed on the Map page")
+            c = dict(c, path=path)
+            what = 'route_add'
+        if what in ('route_add', 'route_not'):
+            path = self._route_pts(c.get('path') or [])
+            if path is None:
+                return False, 'that walk has no path to learn from'
+            r = next((r for r in routes if r['id'] == c.get('id')), None)
+            if r is None and what == 'route_add':
+                if not isinstance(name, str) or not name.strip() or len(name.strip()) > 40:
+                    return False, 'give the walk a name (up to 40 characters)'
+                name = name.strip()
+                r = next((r for r in routes if r['name'].lower() == name.lower()), None)
+                if r is None:
+                    r = dict(id=f"r{int(now * 1000):x}", name=name, examples=[], nots=[])
+                    routes.append(r)
+            if r is None:
+                return False, 'no such named walk'
+            key = 'examples' if what == 'route_add' else 'nots'
+            r.setdefault(key, []).append(path)
+            r[key] = r[key][-20:]
+            self._routes_save(routes)
+            n = len(r['examples'])
+            return True, (f"Learned \u201c{r['name']}\u201d ({n} example{'s' if n != 1 else ''}). "
+                          'Each walk you confirm makes it surer' if what == 'route_add'
+                          else f"Got it: that wasn\u2019t \u201c{r['name']}\u201d")
+        if what == 'route_sound':
+            r = next((r for r in routes if r['id'] == c.get('id')), None)
+            if r is None:
+                return False, 'no such named walk'
+            r.update(sounds.clean_action(c))
+            self._routes_save(routes)
+            return True, (f"\u201c{r['name']}\u201d plays {sounds.PRESETS[r['sound']][0].lower()}" if r['sound']
+                          else f"\u201c{r['name']}\u201d plays no sound")
+        if what == 'route_del':
+            keep = [r for r in routes if r['id'] != c.get('id')]
+            if len(keep) == len(routes):
+                return False, 'no such named walk'
+            self._routes_save(keep)
+            return True, 'Named walk deleted'
+        return False, 'unknown command'
 
     def walks(self, hours=24.0):
         """The walk check's taps (sessions/walks.jsonl) from the last hours, newest 500."""
@@ -2362,7 +2524,106 @@ class Dashboard:
 
     def _board_want(self, mac):
         """What this board should be set to: the recommended settings, and yours over them."""
-        return dict(RECOMMENDED, **self.cfg['board_cfg'].get(mac, {}))
+        want = dict(RECOMMENDED, **self.cfg['board_cfg'].get(mac, {}))
+        if 'sat:' + mac in self.cfg.get('muted', []):  # muted by the Pi (quiet hours / mute): off, at its own volume
+            want['SOUND'] = self._muted_line(mac)
+        return want
+
+    def _muted_line(self, mac):
+        """SOUND,off with the board's volume and pitch as it shows them (so its report matches)."""
+        have = ((self.sat_cfg.get(mac) or {}).get('lines') or {}).get('SOUND') or \
+            self.cfg['board_cfg'].get(mac, {}).get('SOUND') or ''
+        p = have.split(',')
+        vol, hz = (p[2], p[3]) if len(p) >= 4 and p[2].isdigit() and p[3].isdigit() else ('1', '2700')
+        return f'SOUND,off,{vol},{hz}'
+
+    # ---------- the smarter buzzer (sounds.py) ----------
+    def _board_keys(self):
+        return ['hub'] + ['sat:' + m for m in sorted(self.sats)]
+
+    def sound_play(self, sound, keys, vol=0, why='sound'):
+        """Play a preset once on these boards ('hub' / 'sat:<mac>'). Returns the names it went to."""
+        ln = sounds.line(sound, vol)
+        if not ln:
+            return []
+        out = []
+        for k in keys:
+            if k == 'hub':
+                self.s.outbox.append(ln)
+                out.append(self._act_board_name('hub'))
+            elif k.startswith('sat:') and k[4:] in self.sats:
+                self._sat_send(k[4:], ln, why, front=True)
+                out.append(self.board_label(k[4:]))
+        if out:
+            self._flush()
+        return out
+
+    def _mute_step(self, now):
+        """Every 5 s: boards whose own motion beeps should be off now (mute, quiet hours) are
+        switched off; when that ends, back to your setting (or the firmware's)."""
+        if now - self._mute_at < 5:
+            return
+        self._mute_at = now
+        want = sounds.muted_boards(self.cfg, self._board_keys(), now)
+        cur = set(self.cfg['muted'])
+        fresh, self._mute_fresh = self._mute_fresh, False
+        for k in sorted(want - cur) + (sorted(want & cur) if fresh else []):
+            if k == 'hub':
+                snd = self.s.sound or {}
+                self.s.want_sound('off', snd.get('vol', 1), snd.get('hz', 2700))
+            else:
+                self._sat_send(k[4:], self._muted_line(k[4:]), 'quiet hours / mute')
+        for k in sorted(cur - want):
+            if k == 'hub':
+                if self.cfg.get('sound'):
+                    self.s.want_sound(*self.cfg['sound'])
+                else:
+                    self.s.kept_sound.set(None)
+            elif k[4:] in self.sats:
+                self._sat_send(k[4:], self.cfg['board_cfg'].get(k[4:], {}).get('SOUND') or 'SOUND,default',
+                               'quiet hours / mute over')
+        if want != cur:
+            on, off = want - cur, cur - want
+            self.cfg['muted'] = sorted(want)
+            self._save_settings()
+            nm = lambda ks: ', '.join(self._act_board_name('hub') if k == 'hub' else self.board_label(k[4:]) for k in sorted(ks))
+            if on:
+                self._event('automation', f'Buzzer quiet: {nm(on)}', 'sound')
+            if off:
+                self._event('automation', f'Buzzer back on: {nm(off)}', 'sound')
+        if fresh or want != cur:
+            self._flush()
+
+    def _walk_watch(self, now):
+        """Every 5 s: a named walk with a sound that just ended plays it (once)."""
+        if now - self._walk_at < 5:
+            return
+        self._walk_at = now
+        routes = [r for r in self.routes_load() if r.get('sound')]
+        if not routes:
+            return
+        m = self.map_load() or {}
+        off = set(m.get('track_off') or [])
+        boards = [dict(name=n.get('name') or n['key'], x=n['x'], y=n['y']) for n in m.get('nodes') or []
+                  if str(n.get('key', '')).startswith('sat:') and n['key'] not in off
+                  and isinstance(n.get('x'), (int, float)) and isinstance(n.get('y'), (int, float))]
+        zones = [z for z in m.get('zones') or [] if not z.get('watch')]
+        with self._visits_lock:
+            if getattr(self, '_track_ix', None) is None:
+                self._track_ix = visits_mod.TrackIndex(self.sessions_dir)
+            rows = self._track_ix.rows(now - 1200)
+        by = {r['id']: r for r in routes}
+        self._walk_fired = {k: t for k, t in self._walk_fired.items() if now - t < 3600}
+        for mo in visits_mod.moments(rows, boards, zones, now - 1200, now, routes):
+            r = by.get(mo['route_id'])
+            key = (mo['route_id'], round(mo['t0']))
+            # finished (no dots for a while) and recent, played once
+            if not r or key in self._walk_fired or not visits_mod.GAP_S <= now - mo['t1'] <= 180:
+                continue
+            self._walk_fired[key] = now
+            self._event('automation', f"Named walk: {r['name']} ({mo['start']} → {mo['end']})", 'walk', important=True)
+            if not sounds.alerts_silenced(self.cfg, now):
+                self.sound_play(r['sound'], r.get('sound_on') or ['hub'], r.get('sound_vol', 0), f"walk '{r['name']}'")
 
     def _sat_recommend(self, mac, have):
         """The recommended settings this board doesn't show yet, sent once per start (newer
@@ -2578,6 +2839,9 @@ class Dashboard:
             if self.send:                                # a file or demo input writes no settings
                 self._save_settings()
         self.trig.rules = self.cfg['rules']
+        if self.send:
+            self._mute_step(time.time())
+            self._walk_watch(time.time())
         self.wv = self._wires_view(now)
         self.bstates = self._board_states(self.wv, time.time())
         self._wires_log(self.wv, time.time())
@@ -2624,6 +2888,8 @@ class Dashboard:
                 ws = f"lines {names}" + (f" · {where}" if where else '')
             self._event('automation', f"Alert '{r['name']}': {names}" + (f" · {where}" if where else ''), 'rule:' + r['id'],
                         important=True)
+            if r.get('sound') and self.send and not sounds.alerts_silenced(self.cfg):
+                self.sound_play(r['sound'], r.get('sound_on') or ['hub'], r.get('sound_vol', 0), f"alert '{r['name']}'")
             if self.send:                                # the add-on's log: which alerts fired, and why
                 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  Alert '{r['name']}' ({r['where']}): {ws}", flush=True)
             quiet = 60 * self.notify.cfg['quiet_min']
@@ -3357,6 +3623,10 @@ class Dashboard:
                        'Starter set off: only your own clips are used')
             elif what.startswith('act_'):
                 return self._act_command(what, c)
+            elif what.startswith('route_'):
+                return self.route_command(what, c)
+            elif what in ('sound_test', 'quiet', 'mute'):
+                return self.sound_command(what, c)
             elif what == 'mode':
                 if c.get('mode') not in MODES:
                     return False, 'bad mode'
@@ -3573,6 +3843,7 @@ class Dashboard:
                        rules=dict(list=self.cfg.get('rules') or [], state=self.trig.view(time.time()),
                                   notify_ready=bool(self.notify.cfg.get('enabled') and self.notify.cfg.get('token')),
                                   light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
+                       sounds=self.sounds_view(),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
                        selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),

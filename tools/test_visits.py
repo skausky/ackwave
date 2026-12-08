@@ -58,6 +58,24 @@ def main():
         f.write('ple": [[2, 2, 1.0]]}\n')
     assert [r[0] for r in ix.rows()] == [1.0, 3.0, 4.0], 'the finished line, read once'
     assert [r[0] for r in ix.rows(t0=3.5)] == [4.0]
+    # walks lifted out as moments; a named walk matches the next one like it (same direction only)
+    T2 = 2_000_000.0
+    walk = [(T2 + i, 4.5 - 9.5 * i / 19, -4.3 + 1.3 * i / 19, 1.5) for i in range(20)]      # Stairs -> Desk
+    back = [(T2 + 900 + i, -5.0 + 9.5 * i / 19, -3.0 - 1.3 * i / 19, 1.5) for i in range(20)]  # Desk -> Stairs
+    ms = visits.moments(walk + back, BOARDS, ZONES, T2 - 10, T2 + 1000)
+    assert [m['text'] for m in ms] == ['walked Desk → Stairs', 'walked Stairs → Desk'], [m['text'] for m in ms]
+    assert ms[0]['quiet_s'] == 881 and ms[1]['route'] is None
+    route = dict(id='r1', name='came home to desk', examples=[[[r[1] + 0.3, r[2] - 0.2] for r in walk]])
+    ms = visits.moments(walk + back, BOARDS, ZONES, T2 - 10, T2 + 1000, [route])
+    assert ms[1]['route'] == 'came home to desk' and ms[0]['route'] is None, ms
+    route['nots'] = [[[r[1], r[2]] for r in walk]]                   # "not this": a closer counter-example wins
+    assert visits.moments(walk, BOARDS, ZONES, T2 - 10, T2 + 100, [route])[0]['route'] is None
+    # a 'walk' between two spots both called by one board is no walk ('walked Nancy -> Nancy')
+    jig = [(T2 + i, -3.4 + 0.5, -0.3 - 2.4 * i / 9, 1.5) for i in range(10)]
+    assert not visits.moments(jig, BOARDS, ZONES, T2 - 10, T2 + 100)
+    # a story mentions its walks
+    st = visits.build(walk + [(T2 + 60 + i, -4.6, -3.0, 1.5) for i in range(30)], BOARDS, ZONES, T2 - 10, T2 + 200)
+    assert st[0]['walks'] and st[0]['walks'][0]['text'] == 'Stairs → Desk', st[0]
     print('VISITS TESTS PASSED')
 
 
