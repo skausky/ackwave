@@ -68,6 +68,12 @@
       <div class="ov-legend muted small"><span><i class="lg moving"></i>moving</span><span><i class="lg recent"></i>just moved</span><span><i class="lg quiet"></i>quiet</span><span><i class="lg off"></i>not answering</span><span><i class="lg hot"></i>movement near that end (most of its wires)</span></div>
       <details class="muted small"><summary>How it tells where</summary><p>How it tells where: a person near an end stands on most of the wires that start there, so they all react together. Near a router, every board's wire to it reacts; right by a board, all of that board's wires do; a single wire alone means between its ends. No positions are needed. The more wires share an end, the surer it is: an end with one wire can't tell.</p></details>
     </details>
+    <article class="card ov-map-card" id="ov-map-card">
+      <div class="card-head"><h2>Live map <span class="muted small">where your boards see someone</span></h2>
+        <a href="#/map" class="small">Edit the map →</a></div>
+      <div class="ov-map-slot" id="ov-map-slot"></div>
+      <div class="ov-map-legend muted small"><span><i class="lg-cone"></i>where a board listens (red: it sees motion)</span><span><i class="lg-dot"></i>someone, placed by two or more boards</span><span><i class="lg-still"></i>probably still there (its board saw motion, then went quiet)</span></div>
+    </article>
   </section>
 
   <!-- ======================= LOG ======================= -->

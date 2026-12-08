@@ -1088,3 +1088,16 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .board-hw .seg button { min-height: 36px; }
 .board-hw input[type=range] { min-height: 32px; }
 @media (max-width: 520px) { .board-hw .slider { grid-template-columns: 52px 1fr 56px; } }
+
+/* Home: the live map at the bottom, locked (edit it on the Map page) */
+.ov-map-slot { position: relative; height: min(60vh, 560px); min-height: 320px; }
+.ov-map-slot .map-stage { height: 100%; min-height: 320px; touch-action: auto; border-radius: 14px;
+  background: radial-gradient(ellipse at 50% 40%, #0f1620 0%, #070a0f 75%); }
+.ov-map-slot .map-stage canvas, .home-map-slot .map-stage canvas { cursor: default; }
+.home-map-slot .map-stage { touch-action: auto; }
+.ov-map-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; }
+.ov-map-legend i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border-radius: 50%; }
+.ov-map-legend .lg-cone { border-radius: 0 12px 0 0; background: linear-gradient(45deg, rgba(57,225,217,.5), rgba(255,93,85,.5)); }
+.ov-map-legend .lg-dot { background: var(--motion); box-shadow: 0 0 0 2px #fff inset, 0 0 8px var(--motion); }
+.ov-map-legend .lg-still { background: rgba(106,168,255,.35); border: 1.5px solid #6aa8ff; }
+@media (max-width: 640px) { .ov-map-slot, .ov-map-slot .map-stage { height: 52vh; min-height: 280px; } }
