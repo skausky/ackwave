@@ -1015,8 +1015,10 @@ window.AckMap = (() => {
       return el('div', { className: 'map-floor-row' }, el('span', { className: 'small', textContent: 'You put it here, within ' }), sure,
         el('span', { className: 'small', textContent: ' · the Pi fine-tunes inside that · ' }), b);
     }
-    return el('span', { className: 'small', textContent: n.fit ? `Placed automatically in ${wz.name} (fitted by the Pi from signal and movement). Drag it if you know better.`
-      : `On the line through ${wz.name}: left to right as your boards hear it (only the order is known). Drag it if you know better.` });
+    const where = wz ? ` in ${wz.name}` : '';      // no watched area drawn: anywhere its signal fits
+    return el('span', { className: 'small', textContent: n.fit ? `Placed automatically${where} (fitted by the Pi from signal and movement). Drag it if you know better.`
+      : wz ? `On the line through ${wz.name}: left to right as your boards hear it (only the order is known). Drag it if you know better.`
+        : 'Placed automatically, from how loudly each board hears it. Drag it if you know better.' });
   }
   function whereSure(n) {
     const sel = el('select', { className: 'small', title: 'How sure you are of where this router is' });
