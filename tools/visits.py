@@ -29,7 +29,10 @@ NEAR_M = 1.5      # this close to a board: 'by' it
 FAR_M = 3.0       # this close: 'near' it; further: 'between' two
 WALK_M = 2.0      # start and end this far apart (at different places): a walk
 EP_GAP_S = 300.0  # pieces this close: one story ('moving around Bed and Desk')
-SENSOR_MIN_S = 5.0  # a board's own sensor alone, shorter than this in all: a blip
+SENSOR_MIN_S = 10.0  # a board's own sensor alone, shorter than this in all: a blip (a sleeper's twitches)
+STORY_MAX_S = 1800.0  # a story starts again after this long, however busy
+RUN_MIN = 3        # this many own-sensor-only stories in a row ...
+RUN_GAP_S = 2700.0  # ... each less than this apart: one 'small movements now and then' line
 PATH_MAX = 40     # points kept per visit for its little map
 
 
@@ -105,10 +108,11 @@ def place(x, y, boards, zones):
 
 
 def bare(text):
-    """'by Stairs' -> 'Stairs' (for 'walked A → B')."""
-    for w in ('by ', 'near '):
+    """'by Stairs' / 'near Stairs' / 'between Stairs and Hub' -> 'Stairs' (for 'walked A → B')."""
+    for w in ('by ', 'near ', 'between '):
         if text.startswith(w):
-            return text[len(w):]
+            text = text[len(w):]
+            return text.split(' and ')[0] if w == 'between ' else text
     return text
 
 
@@ -181,16 +185,16 @@ def build(rows, boards, zones, t0, t1, motion=None, show_all=False):
     ps = [p for p in parts(rows, boards, zones, t0, t1, motion) if show_all or not p['blip']]
     groups = []
     for p in ps:
-        if groups and p['t0'] - max(q['t1'] for q in groups[-1]) <= EP_GAP_S:
+        if groups and p['t0'] - max(q['t1'] for q in groups[-1]) <= EP_GAP_S and p['t0'] - groups[-1][0]['t0'] < STORY_MAX_S:
             groups[-1].append(p)
         else:
             groups.append([p])
     out = []
     for g in groups:
         placed = [p for p in g if p['kind'] != 'sensor']
-        secs = {}                                              # where the time went, placed pieces first
+        secs = {}                                              # where the time went: short names, merged
         for p in placed:
-            secs[p['at']] = secs.get(p['at'], 0) + p['fixes']
+            secs[bare(p['at'])] = secs.get(bare(p['at']), 0) + p['fixes']
         names = sorted(secs, key=lambda k: -secs[k])
         walks = [p for p in placed if p['kind'] == 'walk']
         if not placed:
@@ -198,13 +202,14 @@ def build(rows, boards, zones, t0, t1, motion=None, show_all=False):
             for p in g:
                 if p['at'] not in sens:
                     sens.append(p['at'])
-            text, kind = f"motion at {_and(sens)}", 'sensor'
+            text, kind = (f"motion at {_and(sens)}" if len(sens) <= 2
+                          else f"motion at {sens[0]}, {sens[1]} and {len(sens) - 2} more"), 'sensor'
         elif walks and bare(walks[0]['start']) != bare(walks[-1]['end']) and len(walks) == len(placed):
             text, kind = f"walked {bare(walks[0]['start'])} → {bare(walks[-1]['end'])}", 'walk'
         elif len(names) == 1:
-            text, kind = f"moving {'at ' if names[0] in zone_names else ''}{names[0]}", 'stay'
+            text, kind = f"moving {'at' if names[0] in zone_names else 'by'} {names[0]}", 'stay'
         else:
-            top = [bare(n) for n in names[:2]]
+            top = names[:2]
             text, kind = f"moving around {_and(top)}", 'around'
             if walks:
                 last = walks[-1]
@@ -217,5 +222,34 @@ def build(rows, boards, zones, t0, t1, motion=None, show_all=False):
                         boards=sorted({b for p in g for b in p['boards']}), path=_thin(path),
                         parts=[dict(t0=p['t0'], t1=p['t1'], kind=p['kind'], text=_part_text(p, zone_names), blip=p['blip'])
                                for p in g]))
-    out.sort(key=lambda v: -v['t0'])
-    return out
+    out.sort(key=lambda v: v['t0'])
+    # a night of twitches (a sleeper): runs of RUN_MIN+ own-sensor-only stories, nobody placed between
+    # them, are one 'small movements now and then' line; each piece is still in its parts
+    merged, run = [], []
+
+    def flush():
+        if len(run) >= RUN_MIN:
+            names = []
+            for v in run:
+                for b in v['boards']:
+                    if b not in names:
+                        names.append(b)
+            merged.append(dict(t0=run[0]['t0'], t1=run[-1]['t1'], kind='sensor', quiet=True,
+                               text=f"small movements now and then ({len(run)} times)",
+                               active_s=sum(v['active_s'] for v in run), boards=sorted(names), path=[],
+                               parts=[dict(t0=v['t0'], t1=v['t1'], kind='sensor', text=v['text'], blip=False) for v in run]))
+        else:
+            merged.extend(run)
+        run.clear()
+    for v in out:
+        if v['kind'] == 'sensor' and (not run or v['t0'] - run[-1]['t1'] <= RUN_GAP_S):
+            run.append(v)
+            continue
+        flush()
+        if v['kind'] == 'sensor':
+            run.append(v)
+        else:
+            merged.append(v)
+    flush()
+    merged.sort(key=lambda v: -v['t0'])
+    return merged
