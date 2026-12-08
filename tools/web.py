@@ -105,6 +105,7 @@ ACT_LABEL_RE = re.compile(r'[a-z0-9_]{1,24}')  # an activity's key (own names al
 ROUTER_NAME_MAX, ROUTER_NAMES_MAX = 24, 32    # nicknames you give routers (by BSSID)
 BOARD_NAMES_MAX = 16                           # ...and other ackwave boards (by MAC), same length
 OVERLOAD_DROPS_S = 100                         # hub frames thrown away per second: overloaded
+STILL_S = 15 * 60                                  # a board that moved this recently, quiet since: someone still there
 SAT_GONE_S = 10                                # another board not heard this long: gone
 SAT_MAX = 16
 PEER_POKE_MAX, PEER_MIN_RSSI = 3, -82          # each board pokes up to 3 other boards it hears this well
@@ -360,6 +361,7 @@ class Dashboard:
         self.wv = None                           # the wires as last judged (tick)
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
+        self.last_moving = {}                    # board key -> when it last said moving (someone still after)
         self.sensorlog = sensors.SensorLog(sessions_dir)
         self.selfcheck = selfcheck.SelfCheck()    # how good the Map's dot is, from the house itself   # each board's periods: moving / still / empty ..., how sure
         self.board_since = {}                    # board key -> (state, since)
@@ -2674,10 +2676,18 @@ class Dashboard:
             br = self.breath.get(k)
             breathing = br['level'] if br and now - br['at'] <= 10 else None
             br_rate = br['rate'] if breathing in ('possible', 'clear') and br.get('rate') else None
-            moving = online and cal and (own or bool(moving_w))
-            pres = end.get('presence')
+            # moving: what the buzzer follows (its own verdict) or its lines to routers and devices
+            # (the board alerts' rule). A line between two boards alone doesn't: it stays over its
+            # threshold while someone sits still between them (2026-12-08 test) and it is the line
+            # alerts' to report. Someone still: it moved here within STILL_S and has been quiet since
+            # (people don't vanish); the learned model and breathing alone don't say still or empty:
+            # in that test a person at the desk read 75-90 % empty and an empty room read breathing.
+            moving = online and cal and (own or any((wv['ends'].get(far(w)) or {}).get('kind') != 'board' for w in moving_w))
+            if moving:
+                self.last_moving[k] = now
+            ago = now - self.last_moving[k] if k in self.last_moving else None
             state = ('gone' if not online else 'calibrating' if not cal else 'moving' if moving else
-                     'still' if pres == 'still' else 'empty' if pres == 'empty' else 'quiet')
+                     'still' if ago is not None and ago < STILL_S else 'quiet')
             was = self.board_since.get(k)
             if not was or was[0] != state:
                 self.board_since[k] = (state, now)
@@ -2688,10 +2698,10 @@ class Dashboard:
             near = bool(end.get('hot')) and moving
             # for a board's alerts: its own verdict and its lines to routers and devices, never its lines
             # to the other boards (those belong to the line alerts that pick them: one walk, one message)
-            moving_alert = online and cal and (own or any((wv['ends'].get(far(w)) or {}).get('kind') != 'board' for w in moving_w))
+            moving_alert = moving
             out[k] = dict(key=k, name=name, state=state, since=r2(self.board_since[k][1]), moving=moving, agree=agree,
                           moving_alert=bool(moving_alert),
-                          own=bool(own) and online, near_me=near,
+                          own=bool(own) and online, near_me=near, moved_ago=r2(ago) if ago is not None else None,
                           where='yours' if near else 'over' if moving and away else None,
                           by=[names.get(far(w), far(w)) for w in moving_w],
                           wires=[dict(to=names.get(far(w), far(w)), state=w['state'], level=w['level']) for w in mine],

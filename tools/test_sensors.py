@@ -27,25 +27,24 @@ def main():
     c_long = judge(b('moving', own=True, level=1.05), 10)[1]
     c_clear = judge(b('moving', own=True, level=1.8), 3)[1]
     assert sensors.grade(c_graze) == 'possible' and sensors.grade(c_long) == 'likely' and c_clear >= 0.8, (c_graze, c_long, c_clear)
-    assert judge(b('quiet', model=True, p=[85, 10, 5]))[0] == 'empty'
-    assert judge(b('quiet', model=True, p=[5, 90, 5]))[0] == 'still'
+    # still: moved here recently, quiet since; the learned model and breathing alone never decide
+    assert judge(b('quiet', model=True, p=[85, 10, 5]))[0] == 'quiet'
+    assert judge(b('quiet', model=True, p=[5, 90, 5]))[0] == 'quiet'
+    assert judge(b('quiet', breathing='clear'))[0] == 'quiet'
     st, c, why = judge(b('quiet'))
-    assert st == 'quiet' and 'unknown' in why[0], why
+    assert st == 'quiet', why
     assert judge(b('quiet', weak=True))[0] == 'weak'
-    assert judge(b('quiet', breathing='clear'))[0] == 'still'
     assert judge(b('gone'))[0] == 'gone'
-    # breathing: steady 'possible' (30 s) says someone still; a moment of it doesn't; it never says empty
-    assert judge(b('quiet', breathing='possible', breathing_rate=13.6), 0, 10)[0] == 'quiet'
-    st, c, why = judge(b('quiet', breathing='possible', breathing_rate=13.6), 0, 35)
-    assert st == 'still' and sensors.grade(c) == 'likely' and '~14/min' in why[0], (st, c, why)
-    assert judge(b('quiet', breathing='possible', model=True, p=[90, 8, 2]), 0, 60)[0] == 'empty', "a sure model wins"
-    assert judge(b('quiet', breathing='none', model=True, p=[30, 60, 10]))[0] == 'still'
+    st, c, why = judge(b('still', moved_ago=30.0, breathing='possible', breathing_rate=13.6, model=True, p=[80, 15, 5]))
+    assert st == 'still' and sensors.grade(c) == 'sure' and 'just now' in why[0] and '~14/min' in why[1], (st, c, why)
+    c_late = judge(b('still', moved_ago=840.0))[1]
+    assert sensors.grade(c_late) == 'possible' and '14 min ago' in judge(b('still', moved_ago=840.0))[2][0], c_late
     bl = SensorLog(None)
-    for i in range(40):                                   # 20 s of 'possible' breathing: not yet
+    for i in range(200):                                  # breathing alone, 100 s: still quiet
         bl.update({'k': b('quiet', breathing='possible')}, 5000 + i * 0.5)
     assert bl.cur['k']['state'] == 'quiet'
-    for i in range(40, 200):                              # 100 s: someone still (after settling)
-        bl.update({'k': b('quiet', breathing='possible')}, 5000 + i * 0.5)
+    for i in range(200, 400):                             # the board's state says still (it moved here): still
+        bl.update({'k': b('still', moved_ago=60.0 + i)}, 5000 + i * 0.5)
     assert bl.cur['k']['state'] == 'still', bl.cur['k']
 
     tmp = tempfile.mkdtemp()
@@ -89,11 +88,11 @@ def main():
     # quiet -> still only once it held SETTLE_S; a blip of 'still' doesn't count
     for i in range(10):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]) if i < 3 else b('quiet'), t)
+        feed(b('still', moved_ago=120.0) if i < 3 else b('quiet'), t)
     assert log.cur['sat:x']['state'] == 'quiet', "3 s of 'still' is not a period"
     for i in range(50):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+        feed(b('still', moved_ago=120.0), t)
     assert log.cur['sat:x']['state'] == 'still'
     # a lone 'possible' blip on one link (1.5 s) opens no period; when it lasts START_S it does
     for i in range(3):
@@ -102,17 +101,17 @@ def main():
     assert log.cur['sat:x']['state'] == 'still', "one link's blip is not movement"
     for i in range(30):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+        feed(b('still', moved_ago=120.0), t)
     for i in range(8):
         t += 0.5
         feed(b('moving', by=['Router 1']), t)
     assert log.cur['sat:x']['state'] == 'moving', "lasting, it is"
     for i in range(30):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+        feed(b('still', moved_ago=120.0), t)
     for i in range(50):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+        feed(b('still', moved_ago=120.0), t)
     assert log.cur['sat:x']['state'] == 'still'
     # a weak link: a 30 s dip is not a state; a minute is
     for i in range(30):
@@ -121,14 +120,14 @@ def main():
     assert log.cur['sat:x']['state'] == 'still', "a short weak dip changes nothing"
     for i in range(10):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+        feed(b('still', moved_ago=120.0), t)
     for i in range(65):
         t += 1
         feed(b('quiet', weak=True), t)
     assert log.cur['sat:x']['state'] == 'weak'
     for i in range(50):
         t += 1
-        feed(b('quiet', model=True, p=[0, 90, 10]), t)
+        feed(b('still', moved_ago=120.0), t)
     assert log.cur['sat:x']['state'] == 'still'
     # gone: said at once
     got = feed(b('gone'), t + 1)

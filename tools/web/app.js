@@ -2716,6 +2716,9 @@ function syncMapFlags() {
   $('#hm-today').classList.toggle('on', f.today);
 }
 const mapFlag = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) === '1'; localStorage.setItem(k, v ? '1' : ''); } catch (e) { /* private mode */ } return false; };
+$('#ovm-in').onclick = () => window.AckMap.zoomBy(1.4);
+$('#ovm-out').onclick = () => window.AckMap.zoomBy(1 / 1.4);
+$('#ovm-fit').onclick = () => window.AckMap.refit();
 $('#hm-details').onclick = () => { const on = !window.AckMap.viewFlags().details; window.AckMap.setDetails(on); mapFlag('ackwave.mapDetails', on); syncMapFlags(); };
 $('#hm-today').onclick = () => { const on = !window.AckMap.viewFlags().today; window.AckMap.setToday(on); mapFlag('ackwave.mapToday', on); syncMapFlags(); };
 setTimeout(() => {

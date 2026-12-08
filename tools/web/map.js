@@ -2245,7 +2245,7 @@ window.AckMap = (() => {
   }
   function pos(e) { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }
   function down(e) {
-    if (readOnly) return;                          // Home: locked (nothing moves; the page scrolls). Edit on the Map page
+    if (readOnly) { homeDown(e); return; }         // Home: the view moves, nothing on the map does
     try { cv.setPointerCapture(e.pointerId); } catch (err) { /* a synthetic or ended pointer: fine without */ }
     const [x, y] = pos(e);
     ptrs.set(e.pointerId, { x, y });
@@ -2279,6 +2279,34 @@ window.AckMap = (() => {
     autoFit = false; viewByUser = true;
     if (readOnly) homeTouched = true;
   }
+  // Home: a mouse drags the view; on a phone one finger scrolls the page and two pinch
+  // and move the map. Boards, routers and zones never move here (the Map page edits them)
+  function homeDown(e) {
+    const [x, y] = pos(e);
+    ptrs.set(e.pointerId, { x, y });
+    if (e.pointerType !== 'mouse') { ptrs.delete(e.pointerId); return; }   // fingers: homeTouch below
+    if (e.button === 0) {
+      try { cv.setPointerCapture(e.pointerId); } catch (err) { /* fine without */ }
+      drag = { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y };
+    } else return;
+    autoFit = false; homeTouched = true;
+  }
+  // Home on a phone: one finger scrolls the page (touch-action pan-y), two zoom and move the map
+  let pinch2 = null;
+  function homeTouch(e) {
+    if (!readOnly) return;
+    if (e.type === 'touchend' || e.type === 'touchcancel' || e.touches.length !== 2) { if (e.touches.length < 2) pinch2 = null; return; }
+    e.preventDefault();                              // two fingers: the map's, not the page's
+    const b = cv.getBoundingClientRect(), [p, q] = [e.touches[0], e.touches[1]];
+    const mx = (p.clientX + q.clientX) / 2 - b.left, my = (p.clientY + q.clientY) / 2 - b.top;
+    const dist = Math.hypot(p.clientX - q.clientX, p.clientY - q.clientY);
+    if (pinch2 && M.view) {
+      M.view.x -= (mx - pinch2.mx) / M.view.s; M.view.y -= (my - pinch2.my) / M.view.s;
+      if (pinch2.dist > 0) zoomAt(mx, my, dist / pinch2.dist);
+      autoFit = false; homeTouched = true; dirty = true;
+    }
+    pinch2 = { mx, my, dist };
+  }
   function zoneHit(x, y) {
     for (const z of [...(M.zones || [])].reverse()) {
       if (z.near) continue;                          // a "near" zone follows its router or board
@@ -2289,7 +2317,7 @@ window.AckMap = (() => {
     return null;
   }
   function move(e) {
-    if (readOnly || !ptrs.has(e.pointerId)) return;
+    if (!ptrs.has(e.pointerId) || (readOnly && !drag)) return;
     const [x, y] = pos(e);
     ptrs.set(e.pointerId, { x, y });
     if (!drag) return;
@@ -2342,7 +2370,7 @@ window.AckMap = (() => {
     else if (drag && drag.pan && drag.tap && walk && e.type === 'pointerup') walkMark(...toWorld(...pos(e)));
     if (drag && drag.zdraw) finishZone(drag);
     if (!readOnly && drag && (drag.key || drag.pan || drag.layer || drag.board || drag.facing || drag.zone)) { scheduleSave(); if (drag.facing) renderList(); }
-    drag = ptrs.size === 1 ? { pan: true, x0: [...ptrs.values()][0].x, y0: [...ptrs.values()][0].y, vx: M.view.x, vy: M.view.y } : null;
+    drag = ptrs.size === 1 && !readOnly ? { pan: true, x0: [...ptrs.values()][0].x, y0: [...ptrs.values()][0].y, vx: M.view.x, vy: M.view.y } : null;
   }
 
   // ---------- saving ----------
@@ -3008,7 +3036,8 @@ window.AckMap = (() => {
     cv.addEventListener('pointermove', move);
     cv.addEventListener('pointerup', up);
     cv.addEventListener('pointercancel', up);
-    cv.addEventListener('wheel', (e) => { if (readOnly) return; e.preventDefault(); const [x, y] = pos(e); zoomAt(x, y, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    for (const ev of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) cv.addEventListener(ev, homeTouch, { passive: false });
+    cv.addEventListener('wheel', (e) => { if (readOnly && !e.ctrlKey && !e.metaKey) return; e.preventDefault(); const [x, y] = pos(e); zoomAt(x, y, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
     window.addEventListener('resize', () => { if (visible) resize(); });
     // the map moves between Home and the Map page, and cards settle after layout:
     // redraw at the box's real size whenever it changes, so it never stretches
@@ -3126,6 +3155,8 @@ window.AckMap = (() => {
     fmtLen,                                    // for tests in the browser
     _env: () => ({ fit: envFit, hearings, nodes: [...M.nodes.values()].map(({ key, x, y, placed, board }) => ({ key, x, y, placed, board })) }),
     _nodeRef: (k) => M.nodes.get(k),             // tests: one node itself
+    zoomBy(k) { if (M.view) { zoomAt(W / 2, H / 2, k); homeTouched = true; } },   // Home's + / − buttons
+    refit() { homeTouched = false; viewByUser = false; fit(); },                   // Home's fit button
     setDetails: (on) => { homeDetails = !!on; heatKey = ''; dirty = true; },
     setToday: (on) => { showToday = !!on; dirty = true; },
     viewFlags: () => ({ details: homeDetails, today: showToday }),
