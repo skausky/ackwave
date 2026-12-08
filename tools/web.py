@@ -1601,6 +1601,8 @@ class Dashboard:
         return self.track_layout[1]
 
     LINE_FIX_M = 2.0      # a dot this close to a board the lines say it is NOT near: moved along the line
+    LINE_FIX_MIN_M = 6.0  # ...only along a line at least this long: in a small room (two boards ~3.6 m apart)
+                          # the dot's own pick of which board you are nearer is right (the user, 2026-12-08)
 
     @staticmethod
     def _line_fix(people, wv, m):
@@ -1637,6 +1639,8 @@ class Dashboard:
                 s0, s1 = (0.3, 0.7) if w['where'] == 'between' else (0.25, 1.0)   # from this board out (k at 0)
                 f = (s0 + s1) / 2
                 L = math.hypot(pos[o][0] - pos[k][0], pos[o][1] - pos[k][1])
+                if L < Dashboard.LINE_FIX_MIN_M:
+                    continue
                 cand = (w.get('state') == 'moving', w.get('level') or 0, f, o, L, (s1 - s0) * L / 2)
                 if best is None or cand[:2] > best[:2]:
                     best = cand

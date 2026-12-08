@@ -834,13 +834,17 @@ def line_fix():
         def __init__(self, x, y):
             self.est = dict(x=x, y=y, r=1.0)
     A, B, R = 'sat:a', 'sat:b', 'r:n'
-    m = dict(nodes=[dict(key=A, x=0.0, y=0.0), dict(key=B, x=4.0, y=0.0), dict(key=R, x=0.0, y=9.0)])
+    m = dict(nodes=[dict(key=A, x=0.0, y=0.0), dict(key=B, x=8.0, y=0.0), dict(key=R, x=0.0, y=9.0)])
     ends = {A: dict(kind='board', hot=False), B: dict(kind='board', hot=False), R: dict(kind='router', hot=False)}
     between = dict(wires=[dict(a=A, b=B, state='moving', where='between', level=0.9),
                           dict(a=A, b=R, state='quiet', where=None, level=0.7)], ends=ends)
     p = P(0.3, 0.4)
     Dashboard._line_fix([p], between, m)
-    assert abs(p.est['x'] - 2.0) < 1e-6 and p.est['y'] == 0.0 and p.est['by'] == 'line', p.est
+    assert abs(p.est['x'] - 4.0) < 1e-6 and p.est['y'] == 0.0 and p.est['by'] == 'line', p.est
+    small = dict(m, nodes=[dict(key=A, x=0.0, y=0.0), dict(key=B, x=3.6, y=0.0), dict(key=R, x=0.0, y=9.0)])
+    p = P(0.3, 0.4)
+    Dashboard._line_fix([p], between, small)
+    assert p.est['x'] == 0.3, 'a small room: the dot keeps which board you are nearer'
     out = dict(wires=[dict(a=A, b=R, state='moving', where='b_or_between', level=0.9)], ends=ends)
     p = P(0.2, 0.5)
     Dashboard._line_fix([p], out, m)
