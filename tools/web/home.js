@@ -46,6 +46,35 @@
       el('div', { className: 'ov-head-more' }, ...((w && w.words.slice(1, 4)) || []).map((x) => el('div', { textContent: x.text }))));
   }
 
+  // ---------------------------------------------------------------- closest line
+  // Which lines someone is closest to now, strongest first, and where on each (wires.py):
+  // no map needed, so it works even with routers no one placed. Quiet: the last one, and when.
+  function renderClosest(w) {
+    const box = $h('#ov-close');
+    if (!box) return;
+    const c = w && w.closest;
+    if (!c || (!c.now.length && !c.last)) { box.hidden = true; return; }
+    const sig = JSON.stringify([c.now.map((x) => [x.name, x.where, x.state, Math.round(x.level * 20)]), c.last && c.last.at && Math.floor((Date.now() / 1000 - c.last.at) / 30)]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.hidden = false;
+    const top = Math.max(1.4, ...c.now.map((x) => x.level));
+    const bar = (x) => el('div', { className: `cl-row${x.state === 'moving' ? ' on' : ''}` },
+      el('div', { className: 'cl-name' }, el('b', { textContent: x.name }), el('span', { className: 'muted small', textContent: ` · ${x.where}` })),
+      el('div', { className: 'cl-bar' }, el('i', { style: `width:${Math.round(100 * Math.min(1, x.level / top))}%` })));
+    if (!c.now.length) {
+      const ago = Math.max(0, Date.now() / 1000 - c.last.at);
+      box.className = 'card ov-close quiet';
+      box.replaceChildren(el('div', { className: 'cl-head' }, el('b', { textContent: 'Closest line' }),
+        el('span', { className: 'muted small', textContent: ` · all quiet · last ${ago < 90 ? 'just now' : `${Math.round(ago / 60)} min ago`}: ${c.last.name}, ${c.last.where}` })));
+      return;
+    }
+    box.className = 'card ov-close';
+    box.replaceChildren(el('div', { className: 'cl-head' }, el('b', { textContent: 'Closest line now' }),
+      el('span', { className: 'muted small', textContent: ' · the closer someone is to a line, the more it reacts' })),
+      ...c.now.map(bar));
+  }
+
   // ---------------------------------------------------------------- places
   // One tile per alert that is on: the places you named ('Target house', 'Your house'),
   // movement now or quiet, the last movement and today's count (triggers.py's history)
@@ -454,6 +483,7 @@
       if (!slow) return;
       const bs = slow.bstates || [], w = slow.wires || null;
       renderHead(w, bs);
+      renderClosest(w);
       if (slow.rules) plugName = slow.rules.light_name || 'the smart plug';
       renderPlaces(slow.rules, bs);
       // redrawn when something in them changed (and every 5 s for the durations): a rebuild each

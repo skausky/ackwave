@@ -1184,3 +1184,12 @@ button.small { padding: 3px 9px; font-size: 12px; }
 .bz-pick { display: grid; gap: 4px; }
 .bz-more { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .mo-sound { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+
+/* ---------- closest line (home.js) ---------- */
+.ov-close { display: grid; gap: 6px; padding: 10px 12px; }
+.ov-close.quiet { padding: 8px 12px; }
+.cl-row { display: grid; gap: 3px; opacity: .65; }
+.cl-row.on { opacity: 1; }
+.cl-name { overflow-wrap: anywhere; }
+.cl-bar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .06); overflow: hidden; }
+.cl-bar i { display: block; height: 100%; background: var(--motion); border-radius: 3px; }
