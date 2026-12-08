@@ -465,6 +465,7 @@
         bx.replaceChildren(...(window.Sensors ? window.Sensors.cards(slow, { compact: true }) : bs.map(boardCard)));
       }
       if (window.Sensors) window.Sensors.homeLog(slow);
+      if (window.Visits) window.Visits.home();
       const card = $h('#ov-web-card');                   // folded by default: drawn only while open
       if (!card.dataset.bound) {
         card.dataset.bound = '1';

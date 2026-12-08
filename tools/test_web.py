@@ -380,6 +380,9 @@ def main():
         assert st == 200 and {'t0', 'bin', 'n', 'wires', 'house'} <= set(json.loads(body))
         st, body = request(port, 'GET', '/api/sensors?hours=2', headers={'X-Ackwave': '1'})
         assert st == 200 and set(json.loads(body)) == {'log', 'now'}
+        st, body = request(port, 'GET', '/api/visits?hours=2&all=1', headers={'X-Ackwave': '1'})
+        got = json.loads(body)
+        assert st == 200 and {'visits', 'hours', 'now', 'tracking'} <= set(got) and isinstance(got['visits'], list), got
         hdr = {'X-Ackwave': '1', 'Content-Type': 'application/json'}
         st, body = request(port, 'GET', '/api/map', headers={'X-Ackwave': '1'})
         assert st == 200 and json.loads(body) == {}, "no map yet: empty"

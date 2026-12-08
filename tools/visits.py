@@ -1,0 +1,221 @@
+"""Visits: History in words a person reads on a phone.
+
+The tracker (track.py, on the Pi) places people once a second and logs it
+(sessions/track.jsonl, rolled to .old at 40 MB). On 2026-12-08 its dot matched
+where the user really was every time it showed, so History is built from it:
+
+  10:03 - 10:47 AM   moving around Bed and Desk                   44 min
+  10:45 AM           walked Desk -> Stairs                         56 s
+  6:46 - 7:05 AM     motion at Stairs                              19 min
+
+Dots (sure ones: within RMAX) that follow within GAP_S are one piece: at one
+place, or a walk if it starts and ends at different places WALK_M apart. A
+place is a zone drawn on the Map page (Bed, Desk...), else by / near a board,
+else between two. A board's own sensor (what its buzzer follows) saying moving
+while nobody was placed is a piece too, so nothing real is hidden. Pieces less
+than EP_GAP_S apart are one story with one line of text; its pieces are kept
+for the details. Blips (a few dots, a few seconds of one sensor) are left out
+unless asked for.
+"""
+import json
+import math
+import os
+
+RMAX = 3.0        # m: a dot this unsure is a haze, not a place
+GAP_S = 30.0      # dots this close in time: one visit
+MERGE_S = 300.0   # a board's own-sensor moments this close: one
+MIN_FIX = 4       # fewer dots than this: a blip (hidden by default)
+NEAR_M = 1.5      # this close to a board: 'by' it
+FAR_M = 3.0       # this close: 'near' it; further: 'between' two
+WALK_M = 2.0      # start and end this far apart (at different places): a walk
+EP_GAP_S = 300.0  # pieces this close: one story ('moving around Bed and Desk')
+SENSOR_MIN_S = 5.0  # a board's own sensor alone, shorter than this in all: a blip
+PATH_MAX = 40     # points kept per visit for its little map
+
+
+class TrackIndex:
+    """The tracking log's dots, (t, x, y, r) for the first sure person each second.
+    The rolled .old file is read once (until it changes); the live file only from
+    where the last read stopped."""
+
+    def __init__(self, sessions_dir):
+        self.dir = sessions_dir
+        self.old = ((None, None), [])          # ((size, mtime), rows)
+        self.live = dict(ino=None, pos=0, rows=[])
+
+    @staticmethod
+    def _rows(f, out):
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue                       # a half-written last line: read again next time
+            ps = [p for p in (r.get('people') or []) if len(p) >= 3 and p[2] <= RMAX]
+            if ps:
+                out.append((float(r['t']), float(ps[0][0]), float(ps[0][1]), float(ps[0][2])))
+
+    def rows(self, t0=None):
+        if not self.dir:
+            return []
+        p_old = os.path.join(self.dir, 'track.jsonl.old')
+        try:
+            st = os.stat(p_old)
+            key = (st.st_size, st.st_mtime)
+        except OSError:
+            key = (None, None)
+        if key != self.old[0]:
+            got = []
+            if key[0] is not None:
+                with open(p_old) as f:
+                    self._rows(f, got)
+            self.old = (key, got)
+        p = os.path.join(self.dir, 'track.jsonl')
+        try:
+            st = os.stat(p)
+        except OSError:
+            self.live = dict(ino=None, pos=0, rows=[])
+        else:
+            if st.st_ino != self.live['ino'] or st.st_size < self.live['pos']:
+                self.live = dict(ino=st.st_ino, pos=0, rows=[])   # rolled over: start again
+            with open(p) as f:
+                f.seek(self.live['pos'])
+                data = f.read()
+            cut = data.rfind('\n') + 1                            # whole lines only
+            self._rows(data[:cut].splitlines(), self.live['rows'])
+            self.live['pos'] += len(data[:cut].encode())
+        rows = self.old[1] + self.live['rows']
+        return [r for r in rows if t0 is None or r[0] >= t0]
+
+
+def place(x, y, boards, zones):
+    """A spot in words: a zone it is in (the smallest), by / near a board, or between two."""
+    inz = [z for z in zones if z.get('w') and z.get('h') and not z.get('near')
+           and z['x'] <= x <= z['x'] + z['w'] and z['y'] <= y <= z['y'] + z['h']]
+    if inz:
+        z = min(inz, key=lambda z: z['w'] * z['h'])
+        return dict(kind='zone', name=z['name'], text=z['name'], board=None)
+    if not boards:
+        return dict(kind='none', name='', text='somewhere', board=None)
+    ds = sorted((math.hypot(b['x'] - x, b['y'] - y), b['name']) for b in boards)
+    if ds[0][0] < NEAR_M or len(ds) < 2:
+        return dict(kind='board', name=ds[0][1], text=f'by {ds[0][1]}', board=ds[0][1])
+    if ds[0][0] < FAR_M:
+        return dict(kind='near', name=ds[0][1], text=f'near {ds[0][1]}', board=ds[0][1])
+    return dict(kind='between', name=ds[0][1], text=f'between {ds[0][1]} and {ds[1][1]}', board=ds[0][1])
+
+
+def bare(text):
+    """'by Stairs' -> 'Stairs' (for 'walked A → B')."""
+    for w in ('by ', 'near '):
+        if text.startswith(w):
+            return text[len(w):]
+    return text
+
+
+def _thin(pts, n=PATH_MAX):
+    if len(pts) <= n:
+        return pts
+    step = (len(pts) - 1) / (n - 1)
+    return [pts[round(i * step)] for i in range(n)]
+
+
+def parts(rows, boards, zones, t0, t1, motion=None):
+    """The pieces, oldest first: a run of dots (one place, or a walk between two), or a board's
+    own sensor saying moving while nobody was placed (one per board, joined within MERGE_S)."""
+    rows = sorted(r for r in rows if t0 <= r[0] <= t1)
+    segs, cur = [], None
+    for r in rows:
+        if cur and r[0] - cur[-1][0] <= GAP_S:
+            cur.append(r)
+        else:
+            cur = [r]
+            segs.append(cur)
+    out = []
+    for s in segs:
+        pl = [place(r[1], r[2], boards, zones) for r in s]
+        counts = {}
+        for p in pl:
+            counts[p['text']] = counts.get(p['text'], 0) + 1
+        main = max(counts, key=counts.get)
+        walk = pl[0]['text'] != pl[-1]['text'] and math.hypot(s[-1][1] - s[0][1], s[-1][2] - s[0][2]) >= WALK_M
+        out.append(dict(t0=s[0][0], t1=s[-1][0], kind='walk' if walk else 'stay', at=main, start=pl[0]['text'],
+                        end=pl[-1]['text'], fixes=len(s), boards=sorted({p['board'] for p in pl if p['board']}),
+                        path=[[round(r[1], 2), round(r[2], 2)] for r in s], blip=len(s) < MIN_FIX))
+    dots = [(v['t0'], v['t1']) for v in out]
+    by = {}
+    for m0, m1, name in sorted(motion or []):
+        if m1 < t0 or m0 > t1 or any(a - GAP_S <= m1 and m0 <= b + GAP_S for a, b in dots):
+            continue                                           # a placed visit already tells it
+        cur = by.get(name)
+        if cur and m0 - cur['t1'] <= MERGE_S:
+            cur['t1'] = max(cur['t1'], m1)
+            cur['secs'] += m1 - m0
+            continue
+        cur = by[name] = dict(t0=m0, t1=m1, kind='sensor', at=name, start=name, end=name, fixes=0, boards=[name],
+                              path=[], secs=m1 - m0)
+        out.append(cur)
+    for v in out:
+        if v['kind'] == 'sensor':
+            v['busy'] = v.pop('secs')
+            v['blip'] = v['busy'] < SENSOR_MIN_S
+    out.sort(key=lambda v: v['t0'])
+    return out
+
+
+def _part_text(v, zone_names):
+    if v['kind'] == 'walk':
+        return f"walked {bare(v['start'])} → {bare(v['end'])}"
+    if v['kind'] == 'sensor':
+        return f"motion at {v['at']}"
+    return f"moving {'at ' if v['at'] in zone_names else ''}{v['at']}"
+
+
+def _and(xs):
+    return xs[0] if len(xs) == 1 else ', '.join(xs[:-1]) + ' and ' + xs[-1]
+
+
+def build(rows, boards, zones, t0, t1, motion=None, show_all=False):
+    """Stories, newest first: pieces less than EP_GAP_S apart become one, told in one line
+    ('moving in Bed', 'walked Desk → Stairs', 'moving around Bed and Desk'), its pieces kept."""
+    zone_names = {z.get('name') for z in zones}
+    ps = [p for p in parts(rows, boards, zones, t0, t1, motion) if show_all or not p['blip']]
+    groups = []
+    for p in ps:
+        if groups and p['t0'] - max(q['t1'] for q in groups[-1]) <= EP_GAP_S:
+            groups[-1].append(p)
+        else:
+            groups.append([p])
+    out = []
+    for g in groups:
+        placed = [p for p in g if p['kind'] != 'sensor']
+        secs = {}                                              # where the time went, placed pieces first
+        for p in placed:
+            secs[p['at']] = secs.get(p['at'], 0) + p['fixes']
+        names = sorted(secs, key=lambda k: -secs[k])
+        walks = [p for p in placed if p['kind'] == 'walk']
+        if not placed:
+            sens = []
+            for p in g:
+                if p['at'] not in sens:
+                    sens.append(p['at'])
+            text, kind = f"motion at {_and(sens)}", 'sensor'
+        elif walks and bare(walks[0]['start']) != bare(walks[-1]['end']) and len(walks) == len(placed):
+            text, kind = f"walked {bare(walks[0]['start'])} → {bare(walks[-1]['end'])}", 'walk'
+        elif len(names) == 1:
+            text, kind = f"moving {'at ' if names[0] in zone_names else ''}{names[0]}", 'stay'
+        else:
+            top = [bare(n) for n in names[:2]]
+            text, kind = f"moving around {_and(top)}", 'around'
+            if walks:
+                last = walks[-1]
+                text += f", then to {bare(last['end'])}" if placed[-1] is last and bare(last['end']) not in top else ''
+        path = []
+        for p in placed:
+            path += p['path']
+        out.append(dict(t0=g[0]['t0'], t1=max(p['t1'] for p in g), text=text, kind=kind,
+                        active_s=round(sum(p.get('busy', p['t1'] - p['t0'] + 1) for p in g)),
+                        boards=sorted({b for p in g for b in p['boards']}), path=_thin(path),
+                        parts=[dict(t0=p['t0'], t1=p['t1'], kind=p['kind'], text=_part_text(p, zone_names), blip=p['blip'])
+                               for p in g]))
+    out.sort(key=lambda v: -v['t0'])
+    return out

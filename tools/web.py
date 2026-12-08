@@ -49,6 +49,7 @@ from doppler import FREQS, LOW_HZ, Doppler
 from light import Light, http_call
 from notify import Notify, pushover_call
 from track import End, Tracker, in_zone
+import visits as visits_mod
 from mlfeat import Shadow
 import mltrain
 import autofit
@@ -67,7 +68,8 @@ STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
           '/map.js': ('map.js', 'text/javascript; charset=utf-8'),
           '/home.js': ('home.js', 'text/javascript; charset=utf-8'),       # (was missing: Home stayed empty)
           '/sensors.js': ('sensors.js', 'text/javascript; charset=utf-8'),
-          '/episodes.js': ('episodes.js', 'text/javascript; charset=utf-8')}
+          '/episodes.js': ('episodes.js', 'text/javascript; charset=utf-8'),
+          '/visits.js': ('visits.js', 'text/javascript; charset=utf-8')}
 MAP_MAX = 256 * 1024                        # the Map page's saved layout (no pictures): bytes
 MAP_NODES = 64
 PLAN_MAX = 12 * 1024 * 1024                 # one map picture (satellite, floor plan): bytes
@@ -362,6 +364,7 @@ class Dashboard:
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
+        self._visits_lock = threading.Lock()     # History's stories: the tracking log's index (visits.py)
         self.sensorlog = sensors.SensorLog(sessions_dir)
         self.selfcheck = selfcheck.SelfCheck()    # how good the Map's dot is, from the house itself   # each board's periods: moving / still / empty ..., how sure
         self.board_since = {}                    # board key -> (state, since)
@@ -1736,6 +1739,32 @@ class Dashboard:
         if len(errs) >= 8:
             self.tracker.model_err = max(1.2, errs[len(errs) // 2])
         return self.tracker.model_err
+
+    def visits(self, hours=24.0, show_all=False, now=None):
+        """History as stories (visits.py): where the tracker placed someone, and the boards' own
+        sensors where it placed nobody, newest first. The tracking log is indexed once and read
+        on from where it stopped."""
+        now = now or time.time()
+        hours = min(max(hours if math.isfinite(hours) else 24.0, 0.25), 24 * 7.0)
+        t0 = now - hours * 3600
+        with self._visits_lock:
+            if getattr(self, '_track_ix', None) is None:
+                self._track_ix = visits_mod.TrackIndex(self.sessions_dir)
+            rows = self._track_ix.rows(t0)
+        m = self.map_load() or {}
+        off = set(m.get('track_off') or [])
+        boards = [dict(name=n.get('name') or n['key'], x=n['x'], y=n['y']) for n in m.get('nodes') or []
+                  if str(n.get('key', '')).startswith('sat:') and n['key'] not in off
+                  and isinstance(n.get('x'), (int, float)) and isinstance(n.get('y'), (int, float))]
+        zones = [z for z in m.get('zones') or [] if not z.get('watch')]
+        motion = [(e['t0'], e['t1'], e.get('name') or e.get('key')) for e in self.sensorlog.history(hours, now)
+                  if e.get('state') == 'moving' and any('own verdict' in w for w in e.get('why') or [])]
+        with self.lock:
+            live = self.sensorlog.view(now)['now']
+            own = {k for k, b in self.bstates.items() if b.get('own')}
+        motion += [(x['since'], now, x['name']) for x in live if x.get('state') == 'moving' and x.get('key') in own]
+        return dict(visits=visits_mod.build(rows, boards, zones, t0, now, motion, show_all=show_all)[:400],
+                    hours=hours, now=now, tracking=bool(boards))
 
     def walks(self, hours=24.0):
         """The walk check's taps (sessions/walks.jsonl) from the last hours, newest 500."""
@@ -3470,7 +3499,7 @@ class Dashboard:
                       **{kk: vv for kk, vv in labels.get(k, {}).items() if kk in ('clips', 'last', 'chs')})
                  for k, v in offer.items()]
         own = [dict(key=k, name=v['name'], kind=v['kind'], hint='', delay=3, secs=10, clips=v['clips'],
-                    last=v['last'], chs=v['chs']) for k, v in labels.items() if k not in LABELS]
+                    last=v['last'], chs=v['chs']) for k, v in labels.items() if k not in offer]   # incl. a built-in name a lite board doesn't offer (sitting...): its clips were hidden
         clips = [dict(id=c['id'], label=c['label'], name=label_info(c['label'])['name'], t=r2(c['t']), ch=c['ch'],
                       source=c.get('source', 'recorded'), windows=len(c['wins'])) for c in reversed(a.clips)]
         return dict(board=key, name=self._act_board_name(key), mode=tr.mode, boards=self._act_boards(),
@@ -4470,6 +4499,13 @@ def make_handler(dash, allowed_hosts):
                     return self._reply(200, dict(log=dash.sensorlog.history(hours), now=now_v))
                 if u.path == '/api/map':
                     return self._reply(200, dash.map_load())
+                if u.path == '/api/visits':
+                    q = parse_qs(u.query)
+                    try:
+                        hours = float(q.get('hours', ['24'])[0])
+                    except ValueError:
+                        hours = 24.0
+                    return self._reply(200, dash.visits(hours, q.get('all', ['0'])[0] == '1'))
                 if u.path == '/api/walks':
                     return self._reply(200, dash.walks())
                 if u.path == '/api/snaps':

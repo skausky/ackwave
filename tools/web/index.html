@@ -48,12 +48,13 @@
     <article class="card ov-trips" id="ov-trips" hidden></article>
     <div class="card ov-head quiet" id="ov-head"></div>
     <div class="ov-boards" id="ov-boards"></div>
-    <article class="card ep-card">
-      <div class="card-head"><h2>Movement · last 12 hours <span class="muted small" id="ep-home-sum"></span></h2><a href="#/log" class="small">History →</a></div>
-      <svg id="ep-home-strip" class="ep-strip" viewBox="0 0 1000 44" role="img" aria-label="Movement over the last 12 hours"></svg>
-      <div class="ep-legend muted small"><span><i class="ep-k near"></i>by a board</span><span><i class="ep-k end"></i>near a router or device</span><span><i class="ep-k line"></i>along one line</span><span><i class="ep-k path"></i>from board to board</span><span><i class="ep-k multi"></i>several at once</span></div>
-      <div class="ep-list" id="ep-home-list"></div>
-      <details class="ep-more"><summary class="muted small">Each board, last 12 hours</summary>
+    <article class="card ep-card vs-card">
+      <div class="card-head"><h2>What happened · last 12 hours <span class="muted small" id="vs-home-sum"></span></h2><a href="#/log" class="small">History →</a></div>
+      <div class="vs-list" id="vs-home-list"><p class="muted small">Loading…</p></div>
+      <details class="ep-more"><summary class="muted small">By lines and boards, last 12 hours <span id="ep-home-sum"></span></summary>
+        <svg id="ep-home-strip" class="ep-strip" viewBox="0 0 1000 44" role="img" aria-label="Movement over the last 12 hours"></svg>
+        <div class="ep-legend muted small"><span><i class="ep-k near"></i>by a board</span><span><i class="ep-k end"></i>near a router or device</span><span><i class="ep-k line"></i>along one line</span><span><i class="ep-k path"></i>from board to board</span><span><i class="ep-k multi"></i>several at once</span></div>
+        <div class="ep-list" id="ep-home-list"></div>
         <svg id="sn-home-strips" class="sn-strips" viewBox="0 0 1000 100" role="img" aria-label="Each board's states over the last 12 hours"></svg>
         <div class="sn-legend muted small"><span><i style="background:var(--motion)"></i>moving</span><span><i style="background:var(--present)"></i>someone still</span><span><i style="background:var(--empty)"></i>empty</span><span><i style="background:var(--brief)"></i>weak link / not heard</span></div>
       </details>
@@ -79,8 +80,19 @@
   <!-- ======================= LOG ======================= -->
   <!-- What each board saw, from when to when, how sure (web/sensors.js, tools/sensors.py) -->
   <section class="page" data-page="log" hidden>
-    <article class="card">
-      <div class="card-head"><h2>History <span class="muted small">where movement was and when, the whole house</span></h2>
+    <article class="card vs-card">
+      <div class="card-head"><h2>History <span class="muted small" id="vs-sum"></span></h2></div>
+      <div class="vs-filters">
+        <div class="seg" id="vs-range"></div>
+        <label><select id="vs-board" aria-label="Near which board"></select></label>
+        <label class="small"><input type="checkbox" id="vs-blips"> small blips too</label>
+      </div>
+      <div class="vs-list" id="vs-list"><p class="muted small">Loading…</p></div>
+      <p class="muted small">Where the live map placed someone (a dot from two or more boards), told as stories: pieces less than 5 minutes apart are one; tap one for its pieces. "Motion at X" is a board's own sensor (what its buzzer follows) when nobody could be placed. Draw zones on the Map page (a bed, a desk) and they're used as place names. A few seconds of dots are a blip, hidden unless asked for.</p>
+    </article>
+    <details class="card ep-more">
+      <summary><b>By lines</b> <span class="muted small">the older view: where movement was from which lines reacted</span></summary>
+      <div class="card-head"><h2><span class="muted small">where movement was and when, the whole house</span></h2>
         <div class="sn-filters">
           <label>Range <select id="sn-f-hours"><option value="6">6 h</option><option value="12">12 h</option><option value="24" selected>24 h</option><option value="72">3 days</option><option value="168">7 days</option></select></label>
           <label>Board <select id="sn-f-key"></select></label>
@@ -89,7 +101,7 @@
       <svg id="ep-log-strip" class="ep-strip" viewBox="0 0 1000 44" role="img" aria-label="Movement over the range"></svg>
       <div class="ep-legend muted small"><span><i class="ep-k near"></i>by a board</span><span><i class="ep-k end"></i>near a router or device</span><span><i class="ep-k line"></i>along one line</span><span><i class="ep-k path"></i>from board to board</span><span><i class="ep-k multi"></i>several at once</span><span id="ep-log-sum"></span></div>
       <div class="ep-list" id="ep-log-list"></div>
-    </article>
+    </details>
     <article class="card">
       <div class="card-head"><h2>Routine <span class="muted small">minutes of movement per hour, each board, the last 7 days</span></h2></div>
       <div id="sn-routine" class="sn-routine"></div>
@@ -720,5 +732,6 @@
 <script src="home.js"></script>
 <script src="episodes.js"></script>
 <script src="sensors.js"></script>
+<script src="visits.js"></script>
 </body>
 </html>
