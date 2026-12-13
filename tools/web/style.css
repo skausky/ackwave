@@ -1411,3 +1411,49 @@ body.simple #link, body.simple #net { display: none !important; }
 .vs-lbl.scale { font-size: 11.5px; fill: var(--muted); }
 .vs-lbl.board { font-weight: 600; }
 .vs-thumb .vs-board, .vs-thumb .vs-board.on { stroke: none; }
+
+/* =====================================================================
+   Fit any screen (2026-12-13): nothing wider than the screen, one scroll
+   on a phone (no lists or tables that catch the finger), no zoom-in on
+   iPhone when a field is tapped, readable widths on a big screen.
+   ===================================================================== */
+html { -webkit-text-size-adjust: 100%; }
+main { overflow-x: clip; }                                  /* a stray wide thing never slides the page sideways */
+.page > *, .card, .row2 > *, .map-grid > *, .field, .field-row > span { min-width: 0; }
+select, input[type="text"], input[type="password"], input[type="number"], input[type="search"] { max-width: 100%; }
+.led-row { grid-template-columns: 110px minmax(0, 1fr); }
+label.led-row { grid-template-columns: 110px auto minmax(0, 1fr); }
+.led-row select { width: 100%; text-overflow: ellipsis; }
+.aps label { overflow-wrap: anywhere; }
+
+/* a big screen: forms at a width you can read, not a 1000 px text box */
+@media (min-width: 900px) {
+  .page[data-page="settings"] { width: 100%; max-width: 1000px; }
+  .field input, .field select { max-width: 560px; }
+  .led-row select { max-width: 420px; }
+}
+
+@media (max-width: 899.98px) {
+  /* one scroll: lists and tables grow with what they hold, tables still slide sideways */
+  .table-wrap, .sn-list, .ov-recent, .stream, .hist-list, .where-list, .ov-ed-lines { max-height: none; }
+  .table-wrap { overflow-y: visible; -webkit-overflow-scrolling: touch; }
+  .sn-list, .ov-recent, .stream, .hist-list, .where-list, .ov-ed-lines { overflow: visible; }
+  /* iPhone zooms the page in on a field smaller than 16 px and stays zoomed */
+  input, select, textarea { font-size: 16px; }
+  /* the top bar in one row: the verdict, then the buttons */
+  .top { flex-wrap: nowrap; }
+  .status { min-width: 0; }
+  .top-right { flex: 0 1 auto; min-width: 0; }
+  td, th { overflow-wrap: anywhere; }
+  .card-head { flex-wrap: wrap; }
+}
+@media (max-width: 640px) {
+  .led-row, label.led-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }   /* the label above its control */
+  .led-row .seg { justify-self: stretch; }
+  .dlg-tools > button { flex: 1 1 auto; }
+}
+@media (max-width: 600px) {                      /* an alert on a phone: Edit and delete side by side, delete small */
+  .ov-rule { grid-template-columns: auto 1fr auto; }
+  .ov-rule .ov-acts { grid-column: 1 / -1; }
+  .ov-rule > button:last-child { justify-self: end; }
+}

@@ -4741,6 +4741,8 @@ def clean_map(m):
         if not isinstance(v, dict):
             raise ValueError('bad view')
         out['view'] = dict(x=_num(v.get('x')), y=_num(v.get('y')), s=_num(v.get('s'), 0.01, 1e5))
+        if v.get('w') is not None and v.get('h') is not None:   # the map's size when it was set: another
+            out['view'].update(w=_num(v['w'], 50, 1e4), h=_num(v['h'], 50, 1e4))   # screen shows the same area
     if 'hub_floor' in m:
         out['hub_floor'] = int(_num(m['hub_floor'], 1, 9))
     if 'floor_h' in m:

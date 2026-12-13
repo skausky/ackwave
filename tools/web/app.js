@@ -2174,6 +2174,12 @@ function renderNet() {
   $('#net-state').textContent = n.state === 'scanning' ? 'scanning all channels (about 4 s)…'
     : n.state === 'done' ? `${n.nets.length} networks nearby` : 'press Scan to list the networks nearby';
   const body = $('#net-list');
+  // rebuilt only when what it shows changed: a rebuild each second reset the list's scroll and
+  // lost taps on its ticks (phones)
+  const nsig = JSON.stringify([n.nets, n.name, list, [...apPick].sort(), slow.details && slow.details.channel ? slow.details.channel[0] : null,
+    (slow.settings && slow.settings.router_names) || null]);
+  if (body.dataset.sig === nsig) return;
+  body.dataset.sig = nsig;
   body.replaceChildren();
   for (const net of n.nets) {
     const tr = el('tr', net.name === n.name && !list.length ? { className: 'cur' } : {});

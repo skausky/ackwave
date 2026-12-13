@@ -640,6 +640,15 @@ window.AckMap = (() => {
     M.view = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 + 0.3, s: Math.min(2000, Math.max(2, Math.min(sx, sy))) };   // room for labels
     dirty = true;
   }
+  // a view saved on another screen (a PC, a phone): the same area of the house shows here
+  let savedWH = null;
+  function fitSaved(v) {
+    const out = { x: v.x, y: v.y, s: v.s };
+    savedWH = null;
+    if (v.w > 0 && v.h > 0 && W > 0 && H > 0) out.s = Math.min(2000, Math.max(2, v.s * Math.min(W / v.w, H / v.h)));
+    else if (v.w > 0 && v.h > 0) savedWH = [v.w, v.h];   // not shown yet: scaled once it has a size (resize)
+    return out;
+  }
   function zoomAt(px, py, k) {
     if (readOnly) homeTouched = true;
     if (!M.view) return;
@@ -661,6 +670,13 @@ window.AckMap = (() => {
     cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
     // Home's view follows its box until you pan or zoom it yourself
     if (readOnly && !homeTouched && loaded && (was[0] !== W || was[1] !== H) && W > 0) fit();
+    else if (!readOnly && M.view && savedWH && W > 0 && H > 0) {
+      M.view.s = Math.min(2000, Math.max(2, M.view.s * Math.min(W / savedWH[0], H / savedWH[1])));
+      savedWH = null;
+    } else if (!readOnly && M.view && was[0] > 0 && was[1] > 0 && W > 0 && H > 0 && (was[0] !== W || was[1] !== H)) {
+      if (autoFit && !viewByUser) fit();             // the Map page fitted itself: again, to the new size
+      else M.view.s = Math.min(2000, Math.max(2, M.view.s * Math.min(W / was[0], H / was[1])));   // your view: same area
+    }
     dirty = true;
   }
   function drawPlans() {
@@ -2474,7 +2490,7 @@ window.AckMap = (() => {
     track_off: [...M.trackOff].sort(),
     plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden })),
     unit: M.unit, env: M.env, hub: [M.hubFloor, M.floorH, typeof M.hubFacing === 'number' ? M.hubFacing : null],
-    view: M.view && viewByUser ? M.view : null,
+    view: M.view && viewByUser ? { x: M.view.x, y: M.view.y, s: M.view.s, w: Math.round(W), h: Math.round(H) } : null,
   });
   const base = { nodes: new Map(), secs: {} };
   // what a saved layout says, in the same shapes as above (to compare)
@@ -2561,7 +2577,7 @@ window.AckMap = (() => {
   function apply(m) {
     if (m.unit) M.unit = m.unit;
     if (m.env) M.env = m.env;
-    if (m.view) { M.view = m.view; autoFit = false; viewByUser = true; }
+    if (m.view) { M.view = fitSaved(m.view); autoFit = false; viewByUser = true; }
     if (m.hub_floor) M.hubFloor = m.hub_floor;
     if (m.floor_h) M.floorH = m.floor_h;
     if (typeof m.hub_facing === 'number') M.hubFacing = m.hub_facing;
