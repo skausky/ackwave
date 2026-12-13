@@ -45,6 +45,16 @@ def main():
     err_after = math.dist(moved['r:x'], true_r)
     print(f"router: {err_before:.1f} m off -> {err_after:.1f} m ({note})")
     assert err_after < 0.8 * err_before, (err_before, err_after)
+    # the dashboard runs the fit in its own process (JSON in and out): same answer
+    import json
+    import subprocess
+    r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'autofit.py')],
+                       input=json.dumps(dict(layout=layout, snaps=snaps, skip=[], heard=heard)),
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    want, _ = autofit.fit(layout, snaps, lambda k, over: autofit.ends_for(layout, k, over), set(), heard)
+    assert set(out['moved']) == set(want) and all(math.dist(out['moved'][k], want[k]) < 1e-6 for k in want), (out, want)
     for n in layout['nodes']:
         if n['key'] == 'r:x':
             n['placed'] = True                           # "exactly here": never moved

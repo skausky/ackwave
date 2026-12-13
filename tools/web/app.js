@@ -1524,7 +1524,7 @@ function renderSlow() {
   $('#net').textContent = n && n.ap_list && n.ap_list.length ? `${n.ap_list.length} chosen access point${n.ap_list.length > 1 ? 's' : ''}`
     : n && n.name ? `${n.name}${n.how === 'default' ? '' : n.how === 'chosen' ? ' · chosen' : ''}` : '';
   if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); if (window.Buzzer) window.Buzzer.home(); }
-  else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); if (window.Visits) window.Visits.page(); }
+  else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); if (window.Visits) window.Visits.page(); if (window.Night) window.Night.render(); }
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') drawTimeline();
   else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
@@ -1616,7 +1616,8 @@ function renderHouse() {
   const hd = $('#set-hub-devices');
   if (document.activeElement !== hd) hd.checked = !!(slow.settings && slow.settings.hub_devices);
   hd.disabled = devOff;
-  $('#peer-links-note').textContent = auto ? (slow.peer_on ? 'On: an alert watches a line between two boards.' : 'Off: no alert watches a line between two boards (pick one in an alert and they link up).')
+  $('#peer-links-note').textContent = auto ? (slow.peer_on ? (slow.map_tracks ? 'On: the map places people with them.' : 'On: an alert watches a line between two boards.')
+    : 'Off: fewer than two boards are on the map and no alert watches a line between two boards.')
     : pl.checked ? (devOff ? 'Devices is Off: no phones or speakers are poked, but the boards still link to each other (the lines that tell where).' : '')
     : 'Off: the boards are told to stop poking each other, and are checked again whenever they report (after a restart too). Without them, "where" has only each board\'s router line.';
   // which boards count (their motion still shows on their tiles and the timeline)
@@ -2643,7 +2644,7 @@ $('#tail-filter').addEventListener('click', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, button, [contenteditable]') || document.querySelector('dialog[open]') || e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
-  const pages = { h: 'home', a: 'activity', g: 'graphs', s: 'stats', l: 'links', m: 'map', d: 'debug' };
+  const pages = { h: 'home', a: 'activity', y: 'log', m: 'map', ',': 'settings', g: 'graphs', s: 'stats', l: 'links', d: 'debug' };
   if (k === ' ' && page === 'graphs') { e.preventDefault(); togglePause(); }
   else if (k === '1' || k === '2' || k === '3') setWin([30, 120, 600][+k - 1]);
   else if (k === 'c') $('#btn-cal').click();

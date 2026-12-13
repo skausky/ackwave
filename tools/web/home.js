@@ -486,15 +486,17 @@
       renderClosest(w);
       if (slow.rules) plugName = slow.rules.light_name || 'the smart plug';
       renderPlaces(slow.rules, bs);
-      // redrawn when something in them changed (and every 5 s for the durations): a rebuild each
-      // second drops hover text and taps on phones
-      const cs = JSON.stringify([bs, (slow.sensors || {}).now, slow.sat_settings, slow.sat_cmds,
-        (slow.boards || []).map((b) => [b.mac, b.pokes, b.policy, b.reports_cfg]), Math.floor(Date.now() / 5000)]);
+      // rebuilt only when something in them changed (and each minute, for the 12-hour numbers):
+      // a rebuild each second drops hover text and taps on phones. The numbers that tick each
+      // second (the motion level, how long) are updated in place (sensors.js heroTick).
+      const S = window.Sensors;
+      const cs = JSON.stringify([S ? S.heroSig(slow) : bs, slow.sat_settings, slow.sat_cmds,
+        (slow.boards || []).map((b) => [b.mac, b.pokes, b.policy, b.reports_cfg]), Math.floor(Date.now() / 60000)]);
       const bx = $h('#ov-boards');
       if (bx.dataset.sig !== cs) {
         bx.dataset.sig = cs;
-        bx.replaceChildren(...(window.Sensors ? window.Sensors.cards(slow, { compact: true }) : bs.map(boardCard)));
-      }
+        bx.replaceChildren(...(S ? S.cards(slow, { compact: true }) : bs.map(boardCard)));
+      } else if (S) S.heroTick(bx, slow);
       if (window.Sensors) window.Sensors.homeLog(slow);
       if (window.Visits) window.Visits.home();
       const card = $h('#ov-web-card');                   // folded by default: drawn only while open

@@ -63,15 +63,13 @@ from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTER
                  SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, STAT_RATES, WINDOWS, State, reader, thin)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+_CTYPES = {'.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
+# The page and every script and stylesheet next to it: listed from the folder, so a new page
+# script can't be left out (home.js once was, and Home stayed empty; night.js and
+# stats-live.js were on 2026-12-09, and History's activity log and Stats' live card never loaded).
 STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
-          '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-          '/style.css': ('style.css', 'text/css; charset=utf-8'),
-          '/map.js': ('map.js', 'text/javascript; charset=utf-8'),
-          '/home.js': ('home.js', 'text/javascript; charset=utf-8'),       # (was missing: Home stayed empty)
-          '/sensors.js': ('sensors.js', 'text/javascript; charset=utf-8'),
-          '/episodes.js': ('episodes.js', 'text/javascript; charset=utf-8'),
-          '/visits.js': ('visits.js', 'text/javascript; charset=utf-8'),
-          '/buzzer.js': ('buzzer.js', 'text/javascript; charset=utf-8')}
+          **{'/' + f: (f, _CTYPES[os.path.splitext(f)[1]]) for f in sorted(os.listdir(os.path.join(HERE, 'web')))
+             if os.path.splitext(f)[1] in _CTYPES and re.fullmatch(r'[\w.-]+', f)}}
 MAP_MAX = 256 * 1024                        # the Map page's saved layout (no pictures): bytes
 MAP_NODES = 64
 PLAN_MAX = 12 * 1024 * 1024                 # one map picture (satellite, floor plan): bytes
@@ -111,11 +109,20 @@ BOARD_NAMES_MAX = 16                           # ...and other ackwave boards (by
 OVERLOAD_DROPS_S = 100                         # hub frames thrown away per second: overloaded
 STILL_S = 15 * 60                                  # a board that moved this recently, quiet since: someone still there
 SAT_GONE_S = 10                                # another board not heard this long: gone
+# Fast end (2026-12-09): a satellite stops 'moving' FAST_END_TAIL_S after its fast (0.5 s) window
+# drops, instead of waiting for the slow 4 s window to decay. Against the bedroom radar the two
+# bedroom boards' moving periods ended a median ~7 s after its motion did; the slow window alone
+# made that tail, and every satellite runs the same windows. Movement only the slow window ever
+# saw (gentle, no fast start) is left as it was.
+FAST_END_TAIL_S = 1.0
+FAST_END_OFF = 2.0 / 2.8                         # off_short / on_short: k_short is reported over on_short
 SAT_MAX = 16
 PEER_POKE_MAX, PEER_MIN_RSSI = 3, -82          # each board pokes up to 3 other boards it hears this well
 PEER_HZ, PEER_HZ_CHOICES = 20, (10, 20, 40, 100)   # pokes/s each board sends each other board (POLICY's rate)
 CMP_KEEP = 60                                    # counter samples kept per board, links on / off (10 min of SATS)
 PEER_RETRY_S, PEER_TRIES = 120, 3              # a poke that didn't take: tried again after 2 min, 3 times at most
+PEER_RESET_S = 1800                            # ...and, used up, a fresh 3 after this long (2026-12-09: links between
+                                               # boards dropped once their 3 were spent stayed off until a restart)
 OUT_MODES = ('off', 'motion', 'on')
 
 
@@ -366,6 +373,7 @@ class Dashboard:
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
+        self.fast_end = {}                       # satellite key -> dict(seen, off_at, cut) (_fast_end)
         self._route_rec = None                   # recording a named walk: dict(t0)
         self._visits_lock = threading.Lock()     # History's stories: the tracking log's index (visits.py)
         self.sensorlog = sensors.SensorLog(sessions_dir)
@@ -1832,7 +1840,19 @@ class Dashboard:
                                  sound=r.get('sound'), sound_on=r.get('sound_on') or [], sound_vol=r.get('sound_vol', 0),
                                  nots=len(r.get('nots') or []), path=(r.get('examples') or [[]])[-1])
                             for r in routes],
-                    recording=self._route_rec, hours=hours, now=now, tracking=bool(boards))
+                    recording=self._route_rec, hours=hours, now=now, tracking=bool(boards),
+                    health=self._place_health(rows))
+
+    def _place_health(self, rows):
+        """Why walks may not show: how often the map placed someone (sure dots) in the range,
+        when it last did, and how many links between boards answer now (the map needs them)."""
+        with self.lock:
+            ws = (self.wv or {}).get('wires', [])
+            bl = sum(1 for w in ws if self._is_board(w['a']) and self._is_board(w['b']) and w.get('state') != 'off')
+            boards = len([k for k, b in (self.bstates or {}).items() if b.get('state') != 'gone'])
+            peer_on = self._peer_on()
+        return dict(dots=len(rows), last_dot=rows[-1][0] if rows else None, board_links=bl, boards=boards,
+                    peer_on=peer_on, up_s=round(time.time() - self.started))
 
     def sound_command(self, what, c, now=None):
         """The smarter buzzer: sound_test (a preset on one board), quiet (quiet hours), mute
@@ -2248,7 +2268,9 @@ class Dashboard:
 
         def run():
             try:
-                moved, note = autofit.fit(layout, snaps, lambda k, over: self._ends_for(layout, k, over), skip, heard)
+                t_fit = time.time()
+                moved, note = self._autofit_run(layout, snaps, skip, heard)
+                print(f"router fit: {note} ({len(moved)} to move, {time.time() - t_fit:.0f} s in its own process)", flush=True)
                 with self.lock:
                     self.autofit_state = dict(at=time.time(), note=note, moved={})
                     if moved:
@@ -2273,22 +2295,22 @@ class Dashboard:
                 self._autofit_busy = False
         threading.Thread(target=run, daemon=True).start()
 
-    def _ends_for(self, layout, key, over):
-        """A link end's spots for the fit: a candidate spot when it's being tried, else as tracking uses it."""
-        if key in over:
-            return [End(*over[key], 0.0)]
-        nodes = {n['key']: n for n in layout.get('nodes', [])}
-        fh, hub_fl = layout.get('floor_h', 3.0), layout.get('hub_floor', 1)
-        if key == 'hub':
-            return [End(0, 0, 0, layout.get('hub_facing'))]
-        n = nodes.get(key)
-        if not n:
-            return None
-        z = ((n.get('floor') or hub_fl) - hub_fl) * fh
-        if n.get('placed') or key.startswith('sat:'):
-            return [End(n['x'], n['y'], z, n.get('facing'))]
-        cx, cy = (n['hint'][0], n['hint'][1]) if n.get('hint') else (n['x'], n['y'])
-        return [End(cx, cy, z)]
+    @staticmethod
+    def _autofit_run(layout, snaps, skip, heard):
+        """autofit.fit in its own process (autofit.py's _main): the fit's number crunching
+        in this one starved the thread reading the hub, so every board read 'not heard'
+        each time it finished. ({}, why) when it can't run; never fitted in this process."""
+        try:
+            payload = json.dumps(dict(layout=layout, snaps=snaps, skip=sorted(skip), heard=heard), default=float)
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'autofit.py')],
+                               input=payload, capture_output=True, text=True, timeout=600)
+            if r.returncode == 0:
+                d = json.loads(r.stdout)
+                return {k: (v[0], v[1]) for k, v in d['moved'].items()}, d['note']
+            print(f"automatic router fit: its process failed: {r.stderr.strip()[-400:]}", file=sys.stderr, flush=True)
+        except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as e:
+            print(f"automatic router fit: {e}", file=sys.stderr, flush=True)
+        return {}, 'not fitted this time'
 
     def _sat_policy(self):
         """What the other boards may poke, from the settings (the hub's own pokes
@@ -2381,6 +2403,8 @@ class Dashboard:
         if now - getattr(self, '_peer_at', 0.0) < 5:
             return
         self._peer_at = now
+        if self._peer_on() != self.s.devices.allow_boards:   # automatic: the map or an alert changed
+            self.s.outbox += self.s.devices.set_boards(self._peer_on())
         pol = self._sat_policy()
         key = (pol['devices'], pol['boards'], tuple(sorted(pol['manual'])) if pol['manual'] is not None else None)
         if key != getattr(self, '_pol_key', key):
@@ -2477,7 +2501,10 @@ class Dashboard:
                 cands = sorted((m for m, e in heard.items() if e['kind'] == 'board' and m in boards and m != sat
                                 and now - e['at'] < 60 and e['rssi'] > PEER_MIN_RSSI),
                                key=lambda m: (m == hub, -heard[m]['rssi'])) if pol['boards'] else []
-                linked = {m for m in self.sat_links.get(sat, {}) if m in boards}
+                linked = {m for m, ln in self.sat_links.get(sat, {}).items() if m in boards
+                          and ln.at is not None and now - ln.at < 300}   # reporting now (a dead one is asked again)
+                for m in linked:
+                    self.peer_tries.pop((sat, m), None)  # it took: a later drop gets its full retries
                 picks = sorted(m for m in (pol['manual'] or ()) if m in heard and heard[m]['kind'] == 'device'
                                and now - heard[m]['at'] < 60 and m not in self.sat_links.get(sat, {}))
                 free = MAX_DEVS - self.sats[sat].get('links', 0)
@@ -2774,6 +2801,9 @@ class Dashboard:
     def _peer_may(self, sat, other, now):
         """A link not asked for too often: PEER_TRIES times, PEER_RETRY_S apart."""
         n, at = self.peer_tries.get((sat, other), (0, 0.0))
+        if n >= PEER_TRIES and now - at >= PEER_RESET_S and other not in self.picker_off.get(sat, {}):
+            self.peer_tries.pop((sat, other), None)          # a fresh try (not a slot freed on purpose)
+            n = 0
         return n < PEER_TRIES and now - at >= PEER_RETRY_S
 
     def _switch_network(self, line, what):
@@ -2930,7 +2960,7 @@ class Dashboard:
                 continue
             names = ', '.join(self.bstates[k]['name'] for k in self.trig.state[r['id']]['boards'] if k in self.bstates)
             where = next((w['text'] for w in (self.wv or {}).get('words', [])), '')
-            ws = ', '.join(f"{self.bstates[k]['name']} {self.bstates[k].get('where') or 'unclear'}"
+            ws = ', '.join(f"{self.bstates[k]['name']} {self.trig.where_seen.get(k) or 'unclear'}"
                            for k in self.trig.state[r['id']]['boards'] if k in self.bstates)
             if r.get('lines'):                           # a line alert: which of its lines, and near what
                 lit = [ln for ln in r['lines'] if (self._wire_states().get(triggers.wire_key(*ln)) or {}).get('on')]
@@ -2958,11 +2988,25 @@ class Dashboard:
         return any(r.get('on') and any(self._is_board(a) and self._is_board(b) for a, b in r.get('lines') or [])
                    for r in self.cfg.get('rules') or [])
 
+    def map_tracks(self):
+        """The map places people: two or more boards on it that tracking uses. It needs
+        the links between boards (2026-12-08: with them off for 13 h nobody was placed and
+        History had no walks)."""
+        try:
+            m = self._layout()
+        except Exception:                                # (before the map's first read)
+            return False
+        off = set(m.get('track_off') or [])
+        n = sum(1 for nd in m.get('nodes') or [] if str(nd.get('key', '')).startswith('sat:') and nd['key'] not in off
+                and isinstance(nd.get('x'), (int, float)) and isinstance(nd.get('y'), (int, float)))
+        return n + ('hub' not in off) >= 2 and n >= 1
+
     def _peer_on(self):
-        """Links between boards: automatic (on only while an alert uses a line between two
-        boards: they cost the router links some airtime, ~10-20 % measured 12-05), or by hand."""
+        """Links between boards: automatic (on while the map places people, or an alert uses
+        a line between two boards; off otherwise: they cost the router links some airtime,
+        ~10-20 % measured 12-05), or by hand."""
         if self.cfg.get('peer_auto', True):
-            return self.board_lines_wanted()
+            return self.board_lines_wanted() or self.map_tracks()
         return bool(self.cfg.get('peer_links', True))
 
     def _peer_apply(self):
@@ -3009,7 +3053,8 @@ class Dashboard:
             rows.append(('sat:' + m, self.board_label(m), now - d['at'] <= SAT_GONE_S, d['calibrated'], bool(d['motion']),
                          dict(acks=d['acks'], router_rssi=d['router_rssi'], weak=d['weak'], via=d.get('via', 'air'),
                               heard_rssi=d.get('rssi'), slots=d.get('links', 0),
-                              level=round(max(d['k_short'], d['k_long']), 2), up_s=d.get('up_s'))))
+                              level=round(max(d['k_short'], d['k_long']), 2), up_s=d.get('up_s'),
+                              k_short=d['k_short'])))
         out = {}
         names = {e: (wv['ends'].get(e) or {}).get('name', e) for e in wv['ends']}
         for k, name, online, cal, own, extra in rows:
@@ -3029,6 +3074,8 @@ class Dashboard:
             # (people don't vanish); the learned model and breathing alone don't say still or empty:
             # in that test a person at the desk read 75-90 % empty and an empty room read breathing.
             moving = online and cal and (own or any((wv['ends'].get(far(w)) or {}).get('kind') != 'board' for w in moving_w))
+            if k.startswith('sat:'):
+                moving = self._fast_end(k, moving, extra.get('k_short'), now)
             if moving:
                 self.last_moving[k] = now
             ago = now - self.last_moving[k] if k in self.last_moving else None
@@ -3055,6 +3102,25 @@ class Dashboard:
                                                 if model else None), p=ml['p'] if model else None,
                           breathing=breathing, breathing_rate=br_rate, **extra)
         return out
+
+    def _fast_end(self, k, moving, k_short, now):
+        """A satellite: end a movement that the fast window started FAST_END_TAIL_S after
+        that window drops, even while the slow window still holds it; it comes back as soon
+        as the fast window rises again."""
+        st = self.fast_end.setdefault(k, dict(seen=False, off_at=None, cut=False))
+        if not moving or k_short is None:
+            st.update(seen=False, off_at=None, cut=False)
+            return moving
+        if k_short >= FAST_END_OFF:
+            st.update(seen=True, off_at=None, cut=False)
+            return True
+        if not st['seen']:
+            return True                          # slow-window-only movement: as before
+        if st['off_at'] is None:
+            st['off_at'] = now
+        if now - st['off_at'] >= FAST_END_TAIL_S:
+            st['cut'] = True
+        return not st['cut']
 
     def _src_key(self, src):
         """A link's key as the Map page and the alerts list name it."""
@@ -3405,7 +3471,7 @@ class Dashboard:
                 self._peer_at = 0.0                  # the boards are brought in line at the next tick
                 words = {'per_link': ('Per-link analysis on (experimental)', 'Per-link analysis off'),
                          'peer_links': ('Links between boards on', 'Links between boards off: the boards stop poking each other'),
-                         'peer_auto': ('Links between boards: automatic (on while an alert uses a line between two boards)',
+                         'peer_auto': ('Links between boards: automatic (on while the map places people or an alert uses a line between two boards)',
                                        'Links between boards: set by hand'),
                          'hub_devices': ('The hub pokes devices too', 'The hub pokes only routers and boards (recommended)')}
                 msg = ' · '.join(words[k][0 if v else 1] for k, v in changed.items())
@@ -3766,6 +3832,17 @@ class Dashboard:
         ob = self.others.get(key)
         return ob.clock.wall(int(t * 1e6)) if ob else None
 
+    def _acts_now(self):
+        """Each board's recognised activity now (the one that held ACT_HOLD_S), for Home's
+        board cards: {board key: dict(state, name, since)}."""
+        out = {}
+        for key, tr in self.acts.items():
+            cur = getattr(tr, 'cur', None)
+            if not cur or cur[1] in ACT_NOT_KEPT or not isinstance(cur[1], str):
+                continue
+            out[key] = dict(state=cur[1], name=label_info(cur[1])['name'], since=r2(cur[0]))
+        return out
+
     def _activity_fast(self, key='hub'):
         """The live activity, recording progress and recent events (4 times a second)."""
         key = self._act_key(key) or 'hub'
@@ -3888,6 +3965,7 @@ class Dashboard:
                        clock12=sensors.CLOCK12, clock=self.cfg.get('clock', 'auto'),
                        wires=self.wv or self._wires_view(),
                        bstates=list(self.bstates.values()),
+                       acts_now=self._acts_now(),
                        sensors=self.sensorlog.view(time.time()),
                        sat_settings={m: self._sat_settings_view(m) for m in self.sats},
                        sat_cmds={m: self._sat_cmd_view(m) for m in self.sats},
@@ -3901,7 +3979,7 @@ class Dashboard:
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],
                        board_settings=self._board_settings(), primary=self.primary or self.s.me,
                        pairing=self.pair.status(self.pair.me == self.cfg['hub'], self._hub_boards()),
-                       settings=self.cfg, peer_on=self._peer_on(), sound=s.sound, sens=s.sens, led=s.led, gates=self._gates(),
+                       settings=self.cfg, peer_on=self._peer_on(), map_tracks=self.map_tracks(), sound=s.sound, sens=s.sens, led=s.led, gates=self._gates(),
                        thresholds=self._thresholds(), today=self._today_totals(),
                        radio=self._radio(), channel=s.channel[0] if s.channel else None,
                        act=self._activity_slow(abo))

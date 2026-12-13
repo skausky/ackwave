@@ -71,49 +71,91 @@
   // neighbourhood with names, for the pop-up.
   const isBoard = (n) => String(n.key || '').startsWith('sat:') && Number.isFinite(n.x) && Number.isFinite(n.y);
   const isRouter = (n) => String(n.key || '').startsWith('r:') && Number.isFinite(n.x) && Number.isFinite(n.y);
+  // 2026-12-09: framed on the whole house (every board, the hub at 0,0, and the path), so
+  // every snapshot has the same scale and shows where in the house it was; routers off the
+  // frame are an edge marker with their name and distance (big) or left out (small); labels
+  // never sit on each other; a scale bar in the map's unit.
   function draw(v, big) {
-    const W = big ? 640 : 112, Hh = big ? 440 : 80, u = big ? 3.2 : 1;
+    const W = big ? 720 : 112, Hh = big ? 480 : 80, u = big ? 3 : 1;
     const svg = sv('svg', { class: big ? 'vs-big' : 'vs-thumb', viewBox: `0 0 ${W} ${Hh}`, 'aria-hidden': big ? null : 'true', role: big ? 'img' : null });
-    const nodes = ((map && map.nodes) || []).filter(isBoard);
+    const nodes = [{ key: 'hub', name: 'Hub', x: 0, y: 0 }, ...((map && map.nodes) || []).filter(isBoard)];
     const routers = ((map && map.nodes) || []).filter(isRouter);
     const mine = nodes.filter((n) => (v.boards || []).includes(n.name || n.key));
-    const pts = v.path || [];
-    const box = [...pts, ...(pts.length ? [] : mine.map((n) => [n.x, n.y]))];
-    if (!box.length) { svg.append(sv('circle', { cx: W / 2, cy: Hh / 2, r: 5 * u, class: 'vs-sensor' })); return svg; }
-    let ext = box;
-    if (big) {                                     // the boards, and routers within 25 m, for reference
-      const c0 = [box.reduce((s, p) => s + p[0], 0) / box.length, box.reduce((s, p) => s + p[1], 0) / box.length];
-      ext = [...box, ...nodes.map((n) => [n.x, n.y]), ...routers.filter((n) => Math.hypot(n.x - c0[0], n.y - c0[1]) < 25).map((n) => [n.x, n.y])];
-    }
+    const pts = (v.path || []).filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+    const ext = [...pts, ...nodes.map((n) => [n.x, n.y])];
     let x0 = Math.min(...ext.map((p) => p[0])), x1 = Math.max(...ext.map((p) => p[0]));
     let y0 = Math.min(...ext.map((p) => p[1])), y1 = Math.max(...ext.map((p) => p[1]));
-    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, pad = big ? 1.6 : 1;
-    const half = Math.max(2.5, (x1 - x0) / 2 + pad, ((y1 - y0) / 2 + pad) * (W / Hh));
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, pad = big ? 2.2 : 1.2;
+    const half = Math.max(3, (x1 - x0) / 2 + pad, ((y1 - y0) / 2 + pad) * (W / Hh));
     x0 = cx - half; x1 = cx + half;
     const halfY = half * Hh / W; y0 = cy - halfY; y1 = cy + halfY;
-    const sx = (x) => ((x - x0) / (x1 - x0)) * W, sy = (y) => ((y - y0) / (y1 - y0)) * Hh;
-    const label = (X, Y, t, cls) => svg.append(sv('text', { x: X, y: Y, class: cls, 'text-anchor': X > W * 0.8 ? 'end' : X < W * 0.2 ? 'start' : 'middle' }, document.createTextNode(t)));
+    const k = W / (x1 - x0);                               // px per metre, same on both axes
+    const sx = (x) => (x - x0) * k, sy = (y) => (y - y0) * k;
+    const placed = [];                                     // label boxes so far (big)
+    const label = (X, Y, t, cls) => {
+      const w = t.length * 7 + 6, h = 15;
+      let anchor = X > W * 0.8 ? 'end' : X < W * 0.2 ? 'start' : 'middle';
+      const left = (xx) => (anchor === 'end' ? xx - w : anchor === 'middle' ? xx - w / 2 : xx);
+      let yy = Y;
+      for (let n = 0; n < 6 && placed.some((b) => left(X) < b[0] + b[2] && b[0] < left(X) + w && yy - h < b[1] && b[1] - b[3] < yy); n++) yy += h;
+      placed.push([left(X), yy, w, h]);
+      svg.append(sv('text', { x: X, y: yy, class: cls, 'text-anchor': anchor }, document.createTextNode(t)));
+    };
     for (const z of (map && map.zones) || []) {
       if (z.watch || !z.w || !z.h) continue;
-      svg.append(sv('rect', { x: sx(z.x), y: sy(z.y), width: (z.w / (x1 - x0)) * W, height: (z.h / (y1 - y0)) * Hh, class: 'vs-zone', rx: 2 * u }));
+      svg.append(sv('rect', { x: sx(z.x), y: sy(z.y), width: z.w * k, height: z.h * k, class: 'vs-zone', rx: 2 * u }));
       if (big && z.name) label(sx(z.x + z.w / 2), sy(z.y + z.h / 2) + 4, z.name, 'vs-lbl zone');
     }
-    for (const n of routers) {                     // a triangle; off the little map: pinned to its edge, faint
-      let X = sx(n.x), Y = sy(n.y);
+    const unit = (map && map.unit) === 'ft' ? 'ft' : 'm';
+    const dist = (m) => (unit === 'ft' ? `${Math.round(m * 3.281)} ft` : `${m < 10 ? m.toFixed(1) : Math.round(m)} m`);
+    const edge = [];
+    for (const n of routers) {
+      const X = sx(n.x), Y = sy(n.y);
       const off = X < 0 || X > W || Y < 0 || Y > Hh;
-      if (off && big) continue;
-      X = Math.min(W - 4 * u, Math.max(4 * u, X)); Y = Math.min(Hh - 4 * u, Math.max(4 * u, Y));
-      const r = (off ? 2.6 : 3.4) * u;
-      svg.append(sv('polygon', { points: `${X},${Y - r} ${X + r},${Y + r * 0.8} ${X - r},${Y + r * 0.8}`, class: `vs-router${off ? ' off' : ''}` },
-        sv('title', {}, document.createTextNode(n.name || 'router'))));
-      if (big) label(X, Y + r + 13, n.name || 'router', 'vs-lbl router');
+      if (off && !big) continue;                           // small: only what is in the house's frame
+      const r = 3.4 * u;
+      if (!off) {
+        svg.append(sv('polygon', { points: `${X},${Y - r} ${X + r},${Y + r * 0.8} ${X - r},${Y + r * 0.8}`, class: 'vs-router' },
+          sv('title', {}, document.createTextNode(n.name || 'router'))));
+        if (big) label(X, Y + r + 14, n.name || 'router', 'vs-lbl router');
+        continue;
+      }
+      // big, off the frame: collected, then one arrow per direction on the edge (below)
+      const a = Math.atan2(Y - Hh / 2, X - W / 2);
+      const tx = Math.abs(Math.cos(a)) > 1e-6 ? (W / 2 - 14) / Math.abs(Math.cos(a)) : Infinity;
+      const ty = Math.abs(Math.sin(a)) > 1e-6 ? (Hh / 2 - 14) / Math.abs(Math.sin(a)) : Infinity;
+      const t = Math.min(tx, ty);
+      edge.push({ name: n.name || 'router', a, ex: W / 2 + Math.cos(a) * t, ey: Hh / 2 + Math.sin(a) * t, d: Math.hypot(n.x - cx, n.y - cy) });
+    }
+    // routers off the frame in about the same direction share one arrow (on the real map
+    // three routers to the north landed 13-29 px apart): their names and the distance range
+    edge.sort((p, q) => p.a - q.a);
+    const groups = [];
+    for (const r of edge) {
+      const g = groups[groups.length - 1];
+      if (g && Math.hypot(r.ex - g[g.length - 1].ex, r.ey - g[g.length - 1].ey) < 70) g.push(r); else groups.push([r]);
+    }
+    for (const g of groups) {
+      const ex = g.reduce((t, r) => t + r.ex, 0) / g.length, ey = g.reduce((t, r) => t + r.ey, 0) / g.length;
+      const a = Math.atan2(ey - Hh / 2, ex - W / 2), c = Math.cos(a), sn = Math.sin(a), L = 9;
+      const names = g.slice().sort((p, q) => p.d - q.d).map((r) => r.name);
+      const ds = g.map((r) => r.d), lo = Math.min(...ds), hi = Math.max(...ds);
+      svg.append(sv('polygon', { points: `${ex + c * L},${ey + sn * L} ${ex - sn * L * 0.6},${ey + c * L * 0.6} ${ex + sn * L * 0.6},${ey - c * L * 0.6}`, class: 'vs-router off' },
+        sv('title', {}, document.createTextNode(`${names.join(', ')}: off the map, ${dist(lo)}${hi - lo > 1 ? `–${dist(hi)}` : ''} away`))));
+      const nm = names.length > 2 ? `${names.slice(0, 2).join(', ')} +${names.length - 2}` : names.join(', ');
+      label(ex - c * 16, ey - sn * 16 + 4, `${nm} · ${hi - lo > 1 ? `${dist(lo).replace(/ (m|ft)$/, '')}–${dist(hi)}` : dist(lo)}`, 'vs-lbl router');
     }
     for (const n of nodes) {
-      const X = sx(n.x), Y = sy(n.y);
-      if (X < -4 || X > W + 4 || Y < -4 || Y > Hh + 4) continue;
-      const b = 2.8 * u;
+      const X = sx(n.x), Y = sy(n.y), b = 2.8 * u;
       svg.append(sv('rect', { x: X - b, y: Y - b, width: 2 * b, height: 2 * b, rx: u, class: mine.includes(n) ? 'vs-board on' : 'vs-board' }));
-      if (big) label(X, Y - b - 5, n.name || n.key, 'vs-lbl board');
+      if (big) label(X, Y - b - 6, n.name || n.key, 'vs-lbl board');
+    }
+    if (big) {                                             // a scale bar: a round length about a fifth across
+      const want = (x1 - x0) / 5 * (unit === 'ft' ? 3.281 : 1);
+      const step = [1, 2, 5, 10, 20, 25, 50, 100].find((q) => q >= want * 0.6) || 100;
+      const px = step / (unit === 'ft' ? 3.281 : 1) * k;
+      svg.append(sv('path', { d: `M14,${Hh - 14} h${px} M14,${Hh - 19} v10 M${14 + px},${Hh - 19} v10`, class: 'vs-scale' }));
+      label(14 + px / 2, Hh - 22, `${step} ${unit}`, 'vs-lbl scale');
     }
     if (!pts.length) { for (const n of mine) svg.append(sv('circle', { cx: sx(n.x), cy: sy(n.y), r: 6 * u, class: 'vs-sensor' })); return svg; }
     svg.append(sv('polyline', { points: pts.map((p) => `${sx(p[0]).toFixed(1)},${sy(p[1]).toFixed(1)}`).join(' '), class: `vs-path ${v.kind || 'walk'}`, 'stroke-width': big ? 4 : null }));
@@ -130,7 +172,7 @@
       el('div', { className: 'vs-pop-card' },
         el('div', { className: 'vs-pop-head' }, el('b', { textContent: title }), el('button', { type: 'button', className: 'ghost', textContent: '✕', 'aria-label': 'Close' })),
         draw(v, true),
-        el('div', { className: 'muted small', textContent: '○ start · ● end · ■ boards (bright: saw it) · ▲ routers · shaded: your zones' })));
+        el('div', { className: 'muted small', textContent: '○ start · ● end · ■ boards (bright: saw it) · ▲ routers (an arrow on the edge: off the map, how far) · shaded: your zones' })));
     const close = () => { pop.remove(); document.removeEventListener('keydown', esc); };
     const esc = (e) => { if (e.key === 'Escape') close(); };
     pop.onclick = close;
@@ -255,6 +297,35 @@
       : [el('p', { className: 'muted small', textContent: 'No walks from one place to another in this range.' })]));
   }
 
+  // Why no walks show: the map places people only with links between boards (2026-12-08: they
+  // stopped for 13 h and nothing was placed). null when nothing is wrong.
+  function placeProblem(d) {
+    const h = d && d.health;
+    if (!h || !d.tracking) return null;
+    if (h.boards >= 2 && h.board_links === 0) {
+      if (h.peer_on === false) {
+        return 'Links between boards are switched off (Settings → Your boards), so the map can\'t place anyone and no walks are found.';
+      }
+      if ((h.up_s || 0) < 300) return null;      // just started: the boards are still linking up
+      return 'Your boards are not linked to each other right now, so the map can\'t place anyone and no walks are found. '
+        + 'They keep being asked again (every 2 min, then every 30 min); a board that stays unlinked may need a restart.';
+    }
+    if (!h.dots) return 'The map has not placed anyone in this range (it needs two or more boards to see you at once), so there are no walks to show.';
+    return null;
+  }
+
+  function healthNote(box, d, n) {
+    if (!box) return;
+    const old = box.parentElement && box.parentElement.querySelector('.mo-health');
+    if (old) old.remove();
+    const msg = placeProblem(d);
+    let text = msg;
+    if (!text && !n && d.health) text = `No walks yet: the map placed someone ${d.health.dots} times in this range, but never from one place to another.`;
+    if (!text) return;
+    if (!n) box.replaceChildren();                // the note says why: no second "no walks" line
+    box.after(el('p', { className: `mo-health small ${msg ? 'warn' : 'muted'}`, textContent: text }));
+  }
+
   // Home: the latest few stories of the last 12 hours
   async function home() {
     const box = $v('#vs-home-list');
@@ -265,8 +336,15 @@
     routes = d.routes || routes;
     const mc = $v('#mo-home-card'), ml = $v('#mo-home-list');
     if (mc && ml) {
-      mc.hidden = !(d.moments || []).length;
+      mc.hidden = !d.tracking;                  // empty, it says why (placeProblem)
       momentsInto(ml, $v('#mo-home-sum'), d.moments || [], Date.now() / 1000, { home: true, n: 4 });
+      healthNote(ml, d, (d.moments || []).length);
+    }
+    const warn = $v('#ov-warn');
+    if (warn) {
+      const msg = placeProblem(d);
+      warn.hidden = !msg || !(d.health && d.health.board_links === 0);
+      warn.textContent = msg || '';
     }
     const sig = JSON.stringify([d.now, d.visits.length, d.visits[0] && d.visits[0].t1]);
     if (box.dataset.sig === sig) return;
@@ -300,7 +378,10 @@
     routes = d.routes || routes;
     routesBox(d, now);
     const ms = (d.moments || []).filter((m) => m.t1 >= a && m.t0 <= b && (!ST.board || m.boards.includes(ST.board)));
-    if ($v('#mo-list')) momentsInto($v('#mo-list'), $v('#mo-sum'), ms, now, { teach: true, n: 40 });
+    if ($v('#mo-list')) {
+      momentsInto($v('#mo-list'), $v('#mo-sum'), ms, now, { teach: true, n: 40 });
+      healthNote($v('#mo-list'), d, ms.length);
+    }
     const vs = d.visits.filter((v) => v.t1 >= a && v.t0 <= b && (!ST.board || v.boards.includes(ST.board)));
     const sig = JSON.stringify([d.now, ST, vs.length, vs[0] && vs[0].t1]);
     if (box.dataset.sig === sig) return;

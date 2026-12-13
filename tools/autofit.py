@@ -202,4 +202,45 @@ def _xy(nodes, key, over):
     return (n['hint'][0], n['hint'][1]) if n.get('hint') else (n['x'], n['y'])
 
 
-__all__ = ['fit', 'misfit', 'End']
+def ends_for(layout, key, over):
+    """A link end's spots for the fit: a candidate spot when it's being tried, else as
+    tracking uses it (the hub at 0, 0; boards and placed routers where they are)."""
+    if key in over:
+        return [End(*over[key], 0.0)]
+    nodes = {n['key']: n for n in layout.get('nodes', [])}
+    fh, hub_fl = layout.get('floor_h', 3.0), layout.get('hub_floor', 1)
+    if key == 'hub':
+        return [End(0, 0, 0, layout.get('hub_facing'))]
+    n = nodes.get(key)
+    if not n:
+        return None
+    z = ((n.get('floor') or hub_fl) - hub_fl) * fh
+    if n.get('placed') or key.startswith('sat:'):
+        return [End(n['x'], n['y'], z, n.get('facing'))]
+    cx, cy = (n['hint'][0], n['hint'][1]) if n.get('hint') else (n['x'], n['y'])
+    return [End(cx, cy, z)]
+
+
+def _main():
+    """Run as its own process (web.py, every 15 min): JSON in on stdin (layout, snaps, skip,
+    heard), JSON out ({moved: {key: [x, y]}, note}). In the dashboard's process the fit's
+    seconds of number crunching starved the thread reading the hub (Python runs one thread
+    at a time), so every board read 'not heard' each time it finished (2026-12-09)."""
+    import json
+    import os
+    import sys
+    try:
+        os.nice(10)                               # the dashboard and the hub's data come first
+    except OSError:
+        pass
+    d = json.load(sys.stdin)
+    layout = d['layout']
+    moved, note = fit(layout, d['snaps'], lambda k, over: ends_for(layout, k, over),
+                      set(d.get('skip') or ()), d.get('heard'))
+    json.dump(dict(moved={k: [float(v[0]), float(v[1])] for k, v in moved.items()}, note=str(note)), sys.stdout)
+
+
+__all__ = ['fit', 'misfit', 'End', 'ends_for']
+
+if __name__ == '__main__':
+    _main()

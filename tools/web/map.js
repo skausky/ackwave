@@ -45,6 +45,21 @@ window.AckMap = (() => {
   const PLAN_IDS = ['p1', 'p2', 'p3', 'p4'];
   let tool = null;                          // {kind: 'move'|'scale'|'align', id, pts: [], step}
   let readOnly = false;                     // on Home: look, pan and zoom; nothing is moved or saved
+  // Map page lock (2026-12-09): locked each time the page opens. Locked, a drag only pans: boards,
+  // routers, zones and arrows can't be moved by accident. Draw a zone, the picture tools and the
+  // walk check still work. (Nothing is kept in the browser: the map lives on the Pi.)
+  let locked = true;
+  function setLocked(on) {
+    locked = !!on;
+    const b = document.getElementById('map-lock');
+    if (b) {
+      b.setAttribute('aria-pressed', String(locked));
+      b.classList.toggle('on', !locked);
+      b.textContent = locked ? '🔒 Locked' : '🔓 Editing';
+      b.title = locked ? 'The map is locked: dragging only moves the view. Click to edit boards, routers and zones.'
+        : 'Editing: drag boards, routers and zones. Click to lock again.';
+    }
+  }
   let stageMark = null;                     // where the map lives on the Map page (it visits Home)
   let pageView = null, homeFit = false, homeTouched = false;   // homeTouched: you moved Home's view     // the Map page's view, kept while Home shows its own
   let radio = [], channel = 6, boardMotion = false, hubAct = null;   // hubAct: the hub's activity, 1 = its threshold
@@ -2289,7 +2304,7 @@ window.AckMap = (() => {
     det.append(add, nearSel, el('p', { className: 'muted small', textContent:
       'A zone near a router or board lights up when the links that meet there react together: motion at that end, from any board, even if you never placed the router. ' +
       'If any zone "turns on the light", the light follows only those zones (alerts keep the whole house).' }), el('p', { className: 'muted small', textContent:
-      'Drag a zone to move it, its corner dot to resize it. When someone walks in, the live stream says so. The phone and the light are set on Home → Alerts. Tracking is about 2 m accurate, so make zones room-sized.' }));
+      'Drag a zone to move it, its corner dot to resize it. When someone walks in, the live stream says so. The phone and the light are set in Settings → Alerts. Tracking is about 2 m accurate, so make zones room-sized.' }));
     zonesEl = det;
     return det;
   }
@@ -2324,6 +2339,11 @@ window.AckMap = (() => {
     if (tool && tool.kind === 'move') {
       const p = plan(tool.id);
       drag = { layer: p, x0: x, y0: y, lx: p.x, ly: p.y };
+      return;
+    }
+    if (locked && !tool) {                          // locked: a drag moves the view, never the map's things
+      drag = { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
+      autoFit = false; viewByUser = true;
       return;
     }
     const fh = tool ? null : facingHit(x, y);       // a board's arrow: aim it
@@ -3050,6 +3070,7 @@ window.AckMap = (() => {
     $('#map-fit').onclick = () => { fit(); viewByUser = true; scheduleSave(); };
     $('#map-walk').onclick = walkToggle;
     $('#map-zone').onclick = () => setZoneDraw(!zoneDraw);
+    if ($('#map-lock')) { $('#map-lock').onclick = () => setLocked(!locked); setLocked(locked); }
     $('#map-walkfit').onclick = async () => { $('#map-walkfit').disabled = true; try { await fitWalk(false); } finally { $('#map-walkfit').disabled = false; } };
     $('#map-selffit').onclick = async () => { $('#map-selffit').disabled = true; try { await fitWalk(true); } finally { $('#map-selffit').disabled = false; } };
     $('#map-acc').onclick = () => { toggleAcc(); $('#map-acc').classList.toggle('on', !!acc); };

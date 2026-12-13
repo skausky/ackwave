@@ -1021,9 +1021,12 @@ def pages_and_debug(tmp):
     mapjs = open(os.path.join(here, 'map.js')).read()
     html = open(os.path.join(here, 'index.html')).read()
     # Names from the network (devices, networks, labels) only ever go in as text
-    homejs = open(os.path.join(here, 'home.js')).read()
-    for bad in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval('):
-        assert bad not in js and bad not in mapjs and bad not in homejs, bad
+    for f in sorted(os.listdir(here)):                   # every page script, new ones too
+        if f.endswith('.js'):
+            src = open(os.path.join(here, f)).read()
+            for bad in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval('):
+                assert bad not in src, (f, bad)
+            assert f'<script src="{f}"></script>' in html, f'{f} is never loaded by the page'
     assert '<script src="home.js"></script>' in html
     routes = ['home', 'classic', 'activity', 'graphs', 'stats', 'links', 'map', 'debug', 'settings']
     for r in routes:

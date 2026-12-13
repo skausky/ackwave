@@ -255,6 +255,36 @@ def sat_links():
     assert d.surveys[S][FIRST]['rssi'] == -58
 
 
+def quick_end_and_auto_links():
+    """A satellite stops 'moving' FAST_END_TAIL_S after its fast window drops (movement only
+    the slow window saw is kept); links between boards on automatic follow the map too."""
+    import tempfile
+    from web import Dashboard
+    d = Dashboard(State(60), settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    k, T = 'sat:' + mac(0xc4, 0x9e, 0x7e, 1, 1, 1), web.FAST_END_TAIL_S
+    assert d._fast_end(k, True, 1.3, 100.0)                     # the fast window over its threshold
+    assert d._fast_end(k, True, 0.4, 101.0), "just dropped: the tail isn't cut at once"
+    assert not d._fast_end(k, True, 0.4, 101.0 + T), "ended FAST_END_TAIL_S after the fast window dropped"
+    assert not d._fast_end(k, True, 0.3, 105.0), "the slow window alone doesn't bring it back"
+    assert d._fast_end(k, True, 0.9, 106.0), "the fast window rising again does"
+    assert not d._fast_end(k, False, 0.2, 107.0)
+    k2 = 'sat:' + mac(0xc4, 0x9e, 0x7e, 2, 2, 2)                          # gentle: the fast window never rose
+    assert all(d._fast_end(k2, True, 0.3, 200.0 + i) for i in range(10)), "slow-window movement as before"
+    # automatic: off with no line alert and nothing on the map; on once two boards place people
+    d.cfg['peer_auto'] = True
+    assert not d.board_lines_wanted() and not d.map_tracks() and not d._peer_on()
+    assert d.map_save(dict(nodes=[dict(key=k, name='A', x=1.0, y=2.0, placed=True)]))[0]
+    d._layout_at = -9.0
+    assert d.map_tracks() and d._peer_on(), "one board on the map and the hub: the map places people"
+    d.map_save(dict(nodes=[dict(key=k, name='A', x=1.0, y=2.0, placed=True)], track_off=['hub'], edits=['track_off']))
+    d._layout_at = -9.0
+    assert not d.map_tracks() and not d._peer_on(), "one board alone can't place anyone"
+    d.cfg['peer_auto'] = False
+    d.cfg['peer_links'] = False
+    d._layout_at = -9.0
+    assert not d._peer_on(), "by hand: off stays off"
+
+
 def follow_network():
     """A new network for the hub: the other boards are told first through the
     hub (SATCMD), the hub switches once they confirmed or after the wait; a
@@ -331,9 +361,15 @@ def follow_network():
     sent.clear(); d._peer_at = 0; d.tick()
     assert f'SATCMD,{S1},POKE,{FIRST}' in sent, sent        # then the hub
     d.feed(f'SATCMD,{S1},done,31\n')
-    d.peer_tries[(S1, FIRST)] = (3, 0.0)                    # older firmware: never linked, given up after 3
+    d.peer_tries[(S1, FIRST)] = (3, time.time())            # older firmware: never linked, given up after 3
     sent.clear(); d._peer_at = 0; d.tick()
     assert not any('POKE' in c for c in sent), sent
+    # ...for PEER_RESET_S only: then 3 fresh tries (links that dropped once stayed off until a restart)
+    d.peer_tries[(S1, FIRST)] = (3, time.time() - web.PEER_RESET_S - 1)
+    sent.clear(); d._peer_at = 0; d.tick()
+    assert f'SATCMD,{S1},POKE,{FIRST}' in sent, sent
+    d.feed(f'SATCMD,{S1},done,32\n')
+    d.peer_tries[(S1, FIRST)] = (3, time.time())
     d.feed('NETWORK,chosen,HomeNet\n')                # the other boards onto the hub's network; the hub stays
     sent.clear()
     ok, _ = d.command(dict(cmd='net_sync'))
@@ -673,6 +709,7 @@ if __name__ == '__main__':
     comparing()
     house()
     sat_links()
+    quick_end_and_auto_links()
     follow_network()
     poke_policy()
     wires_and_rules()

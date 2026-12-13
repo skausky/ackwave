@@ -134,6 +134,7 @@ class Triggers:
     def __init__(self, rules=None):
         self.rules = list(rules or [])
         self.seen = {}                 # (board, where) -> last time it counted
+        self.where_seen = {}           # board -> where its last movement was ('yours' / 'over' / None), for the log
         self.state = {}                # rule id -> dict(on, since, until, boards, pend)
         self.yours_at = -1e9           # the last time any board saw movement right by it
         self.hist = {}                 # rule id -> dict(day, n, secs, last_start, last_end): Home's places
@@ -160,7 +161,10 @@ class Triggers:
         self.changed = True
 
     def history(self):
-        return {k: dict(v, times=list(v.get('times') or [])) for k, v in self.hist.items()}
+        """Today's counts for the alerts that still exist (a deleted alert's are dropped,
+        so the file doesn't keep every alert ever made: 25 of 27 entries were, 2026-12-09)."""
+        ids = {r['id'] for r in self.rules or []}
+        return {k: dict(v, times=list(v.get('times') or [])) for k, v in self.hist.items() if not ids or k in ids}
 
     def load_history(self, d):
         """What history() gave (a file): kept only where it makes sense."""
@@ -189,6 +193,7 @@ class Triggers:
             if b.get('moving'):
                 self.seen[(k, 'moving')] = now
                 where = b['where'] if 'where' in b else ('yours' if b.get('near_me') else 'over')
+                self.where_seen[k] = where if where in ('yours', 'over') else None
                 if where == 'yours':
                     self.yours_at = now
                 c = b.get('conf', 1.0)

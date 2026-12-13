@@ -14,7 +14,7 @@ const ctx = { console, setTimeout: () => 0, clearTimeout: () => {}, setInterval:
   addEventListener: () => {}, alert: () => {}, confirm: () => false, prompt: () => null };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'buzzer.js']) {
+for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js']) {
   try { vm.runInContext(fs.readFileSync(path.join(__dirname, 'web', f), 'utf8'), ctx, { filename: f }); }
   catch (e) {
     if (e instanceof ReferenceError || e instanceof SyntaxError || /before initialization/.test(e.message)) {
@@ -28,10 +28,12 @@ if (typeof ctx.Episodes !== 'object') { console.error('episodes.js loaded but se
 if (typeof ctx.Sensors !== 'object') { console.error('sensors.js loaded but set no Sensors'); process.exit(1); }
 if (typeof ctx.Buzzer !== 'object') { console.error('buzzer.js loaded but set no Buzzer'); process.exit(1); }
 if (typeof ctx.Visits !== 'object') { console.error('visits.js loaded but set no Visits'); process.exit(1); }
+if (typeof ctx.Night !== 'object') { console.error('night.js loaded but set no Night'); process.exit(1); }
+if (typeof ctx.StatsLive !== 'object') { console.error('stats-live.js loaded but set no StatsLive'); process.exit(1); }
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {
   ctx.__slow = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-  try { vm.runInContext('slow = __slow; Overview.render(); Overview.rules(); Sensors.logPage(slow);', ctx);
+  try { vm.runInContext('slow = __slow; Overview.render(); Overview.render(); Overview.rules(); Sensors.logPage(slow); Sensors.heroSig(slow); Visits.build.draw({ path: [[0, 0], [1, 1]], boards: [] }, true);', ctx);
   // the tripwire editor opens, both ways (it once threw: a new tripwire has no board list)
   vm.runInContext('Overview.newAlert(); Overview.newAlert("boards"); if (slow.wires && slow.wires.wires.length) Overview.addTrip([slow.wires.wires[0].a, slow.wires.wires[0].b]);', ctx); }
   catch (e) { console.error(`home.js fails to render: ${e.stack}`); process.exit(1); }

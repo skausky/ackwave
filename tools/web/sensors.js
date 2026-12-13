@@ -130,8 +130,105 @@
       inflight);
   }
 
+  // Home: one card per board in the classic hero's style (2026-12-09): the state big, how
+  // sure, what it is doing (its trained activity), its motion meter against the threshold,
+  // its last 12 hours in three numbers, and its own Recalibrate. Built when something in it
+  // changes (home.js heroSig); the meter, the durations and the link line are updated in
+  // place every second (heroLive), so taps and hover text survive.
+  const HERO_STATE = { moving: 'motion', still: 'still', calibrating: 'calibrating', gone: 'gone', weak: 'gone' };
+  const ACT_PLAIN = ['empty', 'still', 'moving', 'quiet'];
+  function heroAct(b, state, sl) {
+    // a trained activity only when it says more than the state word (sleeping, sitting, walked
+    // into the bedroom...), and never from a board that isn't heard
+    if (state === 'gone' || state === 'calibrating') return null;
+    const a = ((sl && sl.acts_now) || {})[b.key.startsWith('sat:') ? b.key.slice(4) : 'hub'];
+    return a && !ACT_PLAIN.includes(a.state) ? a : null;
+  }
+  function heroSig(sl) {                       // what a rebuild is for: not the numbers that tick
+    const now = Object.fromEntries(((sl.sensors || {}).now || []).map((s) => [s.key, s]));
+    return (sl.bstates || []).map((b) => {
+      const s = now[b.key];
+      const act = heroAct(b, s ? s.state : b.state, sl);
+      return [b.key, b.name, s ? [s.state, s.grade, s.since] : b.state, b.where, b.near_me, b.agree, b.by, b.breathing,
+        b.state === 'moving', quality(b).q, b.weak, act && [act.state, act.since]];
+    });
+  }
+  function heroCard(b, s, st, sl) {
+    const state = s ? s.state : b.state;
+    const short = shortCard(b, s, st);                     // its where / breathing / problem lines
+    const extra = [...short.children].slice(2).filter((n) => n.textContent);
+    const mac = b.key.startsWith('sat:') ? b.key.slice(4) : null;
+    const act = heroAct(b, state, sl);
+    const p = b.p || null;
+    const learned = b.model && b.learned && p ? `${b.learned} ${p[['empty', 'still', 'moving'].indexOf(b.learned)]}%` : '';
+    const mv = periods(sl, 12).filter((e) => e.key === b.key && e.state === 'moving' && e.grade !== 'possible');
+    if (state === 'moving' && s && s.since && !mv.some((e) => e.t0 === s.since)) mv.push({ t0: s.since, t1: Date.now() / 1000 });   // now counts too
+    const mins = mv.reduce((a, e) => a + Math.max(0, e.t1 - e.t0), 0) / 60;
+    const art = el('article', { className: `card hero bh-card ${state}`, dataset: { state: HERO_STATE[state] || 'quiet', key: b.key }, title: HELP[state] || '' },
+      el('div', { className: 'bh-name', textContent: b.name }),
+      el('div', { className: 'hero-top' }, el('span', { className: 'state-dot' }),
+        el('span', { className: 'hero-word bh-word', textContent: (WORD[state] || state).toUpperCase() })),
+      el('div', { className: 'hero-sub bh-sub' }),
+      ...extra,
+      act ? el('div', { className: 'bh-act', title: learned ? `its on-board model: ${learned}` : '' },
+        el('span', { className: 'muted', textContent: 'Doing ' }), el('b', { textContent: act.name }),
+        el('span', { className: 'muted bh-act-for' })) : null,
+      el('div', { className: 'meter', title: 'How close this board is to its motion threshold right now' },
+        el('div', { className: 'meter-label' }, el('span', { textContent: 'Motion level' }), el('b', { className: 'bh-lvl' })),
+        el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill' }), el('div', { className: 'meter-mark' })),
+        el('div', { className: 'meter-scale muted' }, el('span', { textContent: 'quiet' }),
+          el('span', { className: 'mark-label', textContent: 'threshold' }), el('span', { textContent: '2×' }))),
+      el('div', { className: 'stats3 bh-stats' },
+        el('div', { className: 'stat' }, el('b', { textContent: String(mv.length) }), el('span', { textContent: 'moves, 12 h' })),
+        el('div', { className: 'stat' }, el('b', { textContent: mins < 10 ? mins.toFixed(1) : String(Math.round(mins)) }), el('span', { textContent: 'min moving' })),
+        el('div', { className: 'stat' }, el('b', { className: 'bh-last', dataset: { t: mv.length ? String(Math.max(...mv.map((e) => e.t1))) : '' } }),
+          el('span', { textContent: 'last move' }))),
+      el('div', { className: 'hero-row bottom bh-foot' },
+        el('span', { className: 'small sn-q bh-q' }),
+        state === 'gone' ? null : el('button', { type: 'button', className: 'ghost small', textContent: 'Recalibrate',
+          title: 'Measure its quiet level again: step away for 5 s',
+          onclick: () => {
+            if (typeof cmd !== 'function' || !window.confirm(`Recalibrate ${b.name}? Step away from it for 5 seconds.`)) return;
+            cmd(mac ? { cmd: 'cal', board: mac } : { cmd: 'cal' });
+          } })));
+    heroLive(art, b, s, act);
+    return art;
+  }
+  // the numbers that tick: how long, the motion level, the last move, the router link
+  function heroLive(art, b, s, act) {
+    const nowS = Date.now() / 1000;
+    const state = s ? s.state : b.state;
+    const set = (q, text) => { const n = art.querySelector(q); if (n && n.textContent !== text) n.textContent = text; };
+    set('.bh-sub', [s && s.since ? `for ${span(nowS - s.since)}` : '', s && s.grade && state === 'moving' ? `${s.grade} ${s.conf}%` : '']
+      .filter(Boolean).join(' · '));
+    if (act) set('.bh-act-for', act.since ? ` · ${span(nowS - act.since)}` : '');
+    const lvl = typeof b.level === 'number' && state !== 'gone' ? b.level : null;
+    const meter = art.querySelector('.meter'), fill = art.querySelector('.meter-fill');
+    if (meter) meter.classList.toggle('off', lvl === null);
+    if (fill) {
+      fill.style.width = `${lvl === null ? 0 : Math.min(100, lvl / 2 * 100)}%`;
+      fill.style.background = lvl !== null && lvl >= 1 ? 'var(--motion)' : '';
+    }
+    set('.bh-lvl', lvl === null ? '–' : lvl >= 1 ? `×${lvl.toFixed(2)} · over` : `${Math.round(lvl * 100)}%`);
+    const last = art.querySelector('.bh-last');
+    if (last) set('.bh-last', state === 'moving' ? 'now' : last.dataset.t ? `${span(nowS - Number(last.dataset.t))} ago` : '–');
+    const qv = quality(b);
+    const q = art.querySelector('.bh-q');
+    if (q) q.className = `small sn-q bh-q ${qv.q}`;
+    set('.bh-q', `Router link: ${qv.text}${b.via === 'usb' ? ' · USB' : ''}`);
+  }
+  // every second on Home: the cards built last time, given this second's numbers
+  function heroTick(box, sl) {
+    const now = Object.fromEntries(((sl.sensors || {}).now || []).map((s) => [s.key, s]));
+    const bs = Object.fromEntries((sl.bstates || []).map((b) => [b.key, b]));
+    for (const art of box.querySelectorAll('.bh-card')) {
+      const b = bs[art.dataset.key];
+      if (b) heroLive(art, b, now[b.key], heroAct(b, now[b.key] ? now[b.key].state : b.state, sl));
+    }
+  }
+
   function cards(sl, opt) {
-    const make = opt && opt.compact ? (b, s, st) => shortCard(b, s, st) : card;
+    const make = opt && opt.compact ? (b, s, st) => heroCard(b, s, st, sl) : card;
     const now = Object.fromEntries(((sl.sensors || {}).now || []).map((s) => [s.key, s]));
     const boards = Object.fromEntries((sl.boards || []).map((b) => [`sat:${b.mac}`, b]));
     return (sl.bstates || []).map((b) => {
@@ -198,6 +295,7 @@
       const open = ((sl.sensors || {}).now || []).filter((s) => s.key === k).map((s) => ({ state: s.state, t0: s.since, t1: nowS, grade: s.grade, conf: s.conf, by: s.by }));
       for (const e of [...all.filter((e) => e.key === k), ...open]) {
         if (e.state === 'quiet') continue;        // the background is quiet
+        if (e.state === 'gone' && e.t1 - e.t0 < 5) continue;   // a 1 s 'not heard' blip (the hub busy a moment): noise
         const a = x(e.t0), b = Math.max(x(e.t1), a + 1.5);
         g.append(sv('rect', { x: a, y, width: b - a, height: RH - 8, class: `sn-p ${e.state} ${e.grade || ''}` },
           sv('title', {}, document.createTextNode(`${names.get(k)}: ${(WORD[e.state] || e.state).toLowerCase()} ${hhmm(e.t0)} → ${hhmm(e.t1)} (${span(e.t1 - e.t0)}, ${e.grade || ''} ${e.conf != null ? e.conf + '%' : ''})${e.by && e.by.length ? ' · on ' + e.by.join(', ') : ''}`))));
@@ -281,7 +379,7 @@
       }
       $s('#ep-log-list').replaceChildren(...(out.length ? out : [el('p', { className: 'muted', textContent: 'No movement in this range.' })]));
     }
-    const list = all.filter((e) => (!LOG.key || e.key === LOG.key)
+    const list = all.filter((e) => !(e.state === 'gone' && e.t1 - e.t0 < 5) && (!LOG.key || e.key === LOG.key)
       && (LOG.state === 'all' || (LOG.state === 'notquiet' ? e.state !== 'quiet' : e.state === LOG.state)));
     const tot = {};
     for (const e of list) tot[e.state] = (tot[e.state] || 0) + (e.t1 - e.t0);
@@ -421,5 +519,5 @@
     st.onchange = () => { LOG.state = st.value; logPage(slow); };
   }
 
-  window.Sensors = { cards, homeLog, logPage, bindLog, quality, allPeriods, load, breath };
+  window.Sensors = { cards, heroSig, heroTick, homeLog, logPage, bindLog, quality, allPeriods, load, breath };
 }());
