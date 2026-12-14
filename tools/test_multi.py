@@ -414,6 +414,12 @@ def pi_places_radios():
     g = d.located[R2]
     assert g['outside'] and not g['in_area'] and g['warn'][0].startswith('outside the area'), g
     assert g['x'] > 3.0 + 1.0, g                              # beyond the area's right edge
+    # just after a restart the hub's router link has no address yet ('ap:0'): never a second router
+    from web import Dashboard as _D
+    d2 = _D(State(60), settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    d2._radio = lambda: [dict(key='ap:0', node=None, rssi=-49), dict(key='ap:0', node='r:' + mac(0xaa, 0xbb, 0xcc, 1, 2, 3), rssi=-49)]
+    h2 = d2._hearings()
+    assert 'ap:0' not in h2 and h2['r:' + mac(0xaa, 0xbb, 0xcc, 1, 2, 3)] == [['hub', -49]], h2
     v = d.slow_view() if hasattr(d, 'slow_view') else None
     if v is not None:
         assert 'located' in v and 'loc_check' in v

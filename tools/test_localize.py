@@ -98,11 +98,18 @@ def main():
     w, sus = honesty(rows)
     assert sus == ['a'] and 1.3 < w < 1.6, (w, sus)
     assert honesty(rows[:2]) == (1.0, []), 'too few checks'
+    # live, the next run: Stairs 10.1 m, the rest 2.4-4 m: flagged (2.5x the median)
+    live2 = [dict(key='hub', err_m=4.0, radius=4.25), dict(key='st', err_m=10.14, radius=2.94),
+             dict(key='nb', err_m=2.38, radius=1.08), dict(key='mb', err_m=3.0, radius=2.76)]
+    assert honesty(live2)[1] == ['st']
+    # flagged before: stays while over 2x the median, not flapping at the line
+    near = [dict(r, err_m=7.5) if r['key'] == 'st' else r for r in live2]
+    assert honesty(near)[1] == [] and honesty(near, was={'st'})[1] == ['st']
     assert honesty([dict(key=k, err_m=0.5, radius=2.0) for k in 'xyz']) == (1.0, []), 'never narrower'
     # a board flagged as far off (as Stairs was live): named, left out of the mean and of the others' checks
     import localize as L
     real_h = L.honesty
-    L.honesty = lambda rows: (1.0, ['sat:c']) if any(r['key'] == 'sat:c' for r in rows) else real_h(rows)
+    L.honesty = lambda rows, was=(): (1.0, ['sat:c']) if any(r['key'] == 'sat:c' for r in rows) else real_h(rows, was)
     try:
         boards, hearings, layout = house()
         for t, obs in hearings.items():           # sat:c behind something: heard 15 dB weaker by all

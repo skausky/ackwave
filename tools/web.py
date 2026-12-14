@@ -2308,8 +2308,10 @@ class Dashboard:
             heard.setdefault(key, []).append([by, round(v, 1)])
         floor_h, hub_floor = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1
         area = next((z for z in layout.get('zones', []) if z.get('watch')), None)
+        heard = {k: v for k, v in heard.items() if not k.startswith('ap:')}   # kept from before the fix above
         try:                                     # first the check: it says which boards to trust
-            self.loc_check = localize.check(layout, heard, area)
+            was = set((self.loc_check or {}).get('suspect') or [])
+            self.loc_check = localize.check(layout, heard, area, was=was)
         except Exception as e:
             print(f"placement check: {e}", file=sys.stderr)
             self.loc_check = None
@@ -2341,7 +2343,7 @@ class Dashboard:
                                      box=box, step=0.25 if box else 0.5)
                 outside = False
                 for _grow in range(2):           # stuck on the edge of the area you drew: it's beyond it
-                    if not (got and box and not hint and localize.on_edge(got, box)):
+                    if not (got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box)):
                         break
                     box = dict(x=box['x'] - box['w'], y=box['y'] - box['h'], w=3 * box['w'], h=3 * box['h'])
                     got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, box=box, step=0.5)
@@ -3419,7 +3421,10 @@ class Dashboard:
         add = lambda key, by, rssi: rssi and -100 < rssi < 0 and key != by and \
             out.setdefault(key, []).append([by, int(rssi)])
         for r in self._radio():
-            add(r.get('node') or r['key'], 'hub', r['rssi'])
+            key = r.get('node') or r['key']
+            if key.startswith('ap:'):            # the router before the hub said its address (just after a
+                continue                         # restart): the same router as its r:<mac>, never a second one
+            add(key, 'hub', r['rssi'])
         for mac, d in self.sats.items():
             if now - d['at'] > SAT_GONE_S:
                 continue

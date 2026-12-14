@@ -220,7 +220,7 @@ def anchors_of(layout):
     return out
 
 
-def check(layout, hearings, area=None):
+def check(layout, hearings, area=None, was=()):
     """Every target whose real spot is known, located from the others as if it weren't:
     each placed board (and the hub) from the rest, and each router you placed yourself.
     area: the area you drew around the house (dict x, y, w, h): searched inside it, like the
@@ -233,7 +233,7 @@ def check(layout, hearings, area=None):
         if n.get('placed') and (k.startswith('r:') or k.startswith('ap:')):
             targets.append((k, 'router', dict(key=k, x=float(n['x']), y=float(n['y']), floor=n.get('floor') or hub_floor)))
     rows = _check_rows(targets, anchors, hearings, floor_h, hub_floor, area)
-    widen, suspect = honesty(rows)
+    widen, suspect = honesty(rows, was)
     if suspect:                                  # the others again, without the boards that look misplaced
         keep = {k: a for k, a in anchors.items() if k not in suspect}
         rows = [r for r in rows if r['key'] in suspect] + \
@@ -279,21 +279,25 @@ def on_edge(got, box, margin=1.0):
                                      got['y'] - box['y'], box['y'] + box['h'] - got['y']) < margin
 
 
-SUSPECT_M = 4.0                  # a check this far off, and 3x the typical one: that board's own spot looks wrong
+SUSPECT_M = 4.0                  # a check this far off, and 2.5x the typical one: that board's own spot looks wrong
+SUSPECT_IN, SUSPECT_STAY = 2.5, 2.0   # x the median: flagged above IN, stays flagged while above STAY (no flapping)
 WIDEN_MAX = 6.0
 
 
-def honesty(rows):
+def honesty(rows, was=()):
     """What the check says about the error radii: (widen, suspect).
     widen: how much every radius must grow so it covers what the check really measured
     (the RMS of error / radius, never below 1: walls fade the signal more unevenly than
     the model knows). suspect: the keys located far worse than the rest (more than
-    SUSPECT_M and 3x the median), most likely put in the wrong spot, floor or facing;
-    they are left out of widen. Needs 3 checks or more, else (1.0, [])."""
+    SUSPECT_M and SUSPECT_IN x the median; one flagged before (was) stays while over
+    SUSPECT_STAY x), most likely put in the wrong spot, floor or facing; they are left
+    out of widen. Needs 3 checks or more, else (1.0, [])."""
     if len(rows) < 3:
         return 1.0, []
     med = float(np.median([r['err_m'] for r in rows]))
-    suspect = [r['key'] for r in rows if r['err_m'] > max(SUSPECT_M, 3 * med)]
+    suspect = [r['key'] for r in rows
+               if r['err_m'] > max(SUSPECT_M * (0.75 if r['key'] in was else 1),
+                                   (SUSPECT_STAY if r['key'] in was else SUSPECT_IN) * med)]
     ok = [r for r in rows if r['key'] not in suspect and r.get('radius')]
     if not ok:
         return 1.0, suspect
