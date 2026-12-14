@@ -2149,6 +2149,39 @@ window.AckMap = (() => {
   // links. Only the first and last are rebuilt on every update; the floors
   // panel stays in the page (moving it closes an open picker on a phone).
   let listParts = null, forceList = false;
+  // The Map page's summary: what is placed and how surely, and which layers to trust most
+  function renderSummary() {
+    const box = $('#map-sum');
+    if (!box || readOnly) return;
+    const nodes = [...M.nodes.values()].filter((n) => n.key !== 'light' && !String(n.key).startsWith('old:'));
+    const boards = nodes.filter((n) => n.board), placedB = boards.filter((n) => n.placed).length;
+    const routers = nodes.filter((n) => !n.board && n !== HUB && (n.key.startsWith('r:') || n.key.startsWith('ap:')));
+    const devs = nodes.filter((n) => !n.board && n !== HUB && !n.key.startsWith('r:') && !n.key.startsWith('ap:') && hearings[n.key]);
+    const byPi = (list) => list.filter((n) => !n.placed && located[n.key]);
+    const meanErr = (list) => { const e = list.map((n) => located[n.key].err_m); return e.length ? e.reduce((a, b) => a + b, 0) / e.length : null; };
+    const rP = byPi(routers), dP = byPi(devs);
+    const rows = [
+      ['Boards', `${placedB} of ${boards.length} placed by you` + (placedB < boards.length ? ': drag the others to where they are' : ''), placedB >= 2 ? 'good' : 'warn'],
+      ['Routers', `${routers.filter((n) => n.placed).length} placed by you, ${rP.length} by the Pi` + (rP.length ? ` (within about ${fmtLen(meanErr(rP))})` : ''), ''],
+      ['Devices', dP.length ? `${dP.length} placed by the Pi from their signal (within about ${fmtLen(meanErr(dP))})` : 'none heard by two placed boards yet', ''],
+    ];
+    const t = placeCheckText();
+    if (t) rows.push(['Check', t, locCheck && locCheck.mean_err <= 1.5 ? 'good' : locCheck && locCheck.mean_err > 3 ? 'warn' : '']);
+    else if (placedB < 2) rows.push(['Check', 'place two boards and the Pi checks how well signal places things here', 'warn']);
+    if (!watchZone()) rows.push(['Area', 'draw the area around your house (Draw a zone, tick "watch"): routers and devices are then kept inside it', 'warn']);
+    const sig = JSON.stringify(rows);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(
+      el('div', { className: 'ms-rows' }, ...rows.map(([k, v, c]) => el('div', { className: `ms-row ${c}` }, el('b', { textContent: k }), el('span', { textContent: v })))),
+      el('div', { className: 'ms-trust' },
+        el('b', { textContent: 'Trust most, in this order' }),
+        el('ol', {},
+          el('li', { textContent: "A board's own cone turning red: that board itself sees movement (what its buzzer and LED follow)." }),
+          el('li', { textContent: 'The red dot: two or more boards agree where someone is.' }),
+          el('li', { textContent: 'A link glowing: someone near that line, somewhere along it.' }),
+          el('li', { textContent: 'Dashed rings: where signal strength alone puts a router or device (the ring is its error).' }))));
+  }
   function renderList() {
     const root = $('#map-links');
     if (!listParts || listParts.top.parentNode !== root) {
@@ -3277,7 +3310,7 @@ window.AckMap = (() => {
       }
       if (!visible || !loaded) return;
       dirty = true;
-      if (!quick) renderList();
+      if (!quick) { renderList(); renderSummary(); }
     },
     focus: focusKey,
     showPath,
