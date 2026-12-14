@@ -1,0 +1,87 @@
+"""Someone here, from every signal that has earned it, per board.
+
+Movement starts it: the board's own verdict, or its lines to routers and
+devices (that includes a device of yours being handled: its line moves). Once
+someone is here, quieter signs keep them here:
+  - small movements under the motion threshold (typing, fidgeting), held a few seconds;
+  - breathing on the board's router line ('clear' only).
+None of those starts presence on its own: an empty room once read breathing,
+and a quiet room's long window sits close to its threshold. They keep it at
+most KEEP_MAX_S after the last real movement, so a false breathing reading
+can't hold it for ever. Without them it ends HOLD_S after the last movement
+(people don't vanish: the old 'still' rule).
+
+The learned model stays out: in the 12-08 test it said 75-90 % empty with
+someone at the desk.
+"""
+
+HOLD_S = 15 * 60        # after real movement: still here this long
+SMALL_K = 0.85          # a small movement: the board's level at 85 % of its threshold or more
+SMALL_RUN_S = 3.0       # ... for this long without a break (a blip is shorter)
+SMALL_KEEP_S = 10 * 60  # a small movement keeps it this long
+BREATH_KEEP_S = 5 * 60  # a breathing reading keeps it this long
+KEEP_MAX_S = 60 * 60    # the quiet signs keep it at most this long after real movement
+
+
+class Presence:
+    """One per board. step() once a reading; returns the board's presence:
+    dict(here, moving, why, since, until) with why naming what keeps it."""
+
+    def __init__(self):
+        self.last_move = None       # when it last moved for real
+        self.until = 0.0            # here until then
+        self.since = None           # here since (None: not here)
+        self.run_at = None          # since when the level stays over SMALL_K
+        self.kept = {}              # what kept it: 'small' / 'breathing' -> when last
+
+    def step(self, now, moving, level=None, breathing=None):
+        if moving:
+            self.last_move = now
+            self.until = max(self.until, now + HOLD_S)
+            self.run_at = None
+        here = now < self.until
+        if not moving:
+            if level is not None and level >= SMALL_K:
+                self.run_at = now if self.run_at is None else self.run_at
+            else:
+                self.run_at = None
+        cap = (self.last_move + KEEP_MAX_S) if self.last_move is not None else 0
+        if here and not moving and now < cap:
+            if self.run_at is not None and now - self.run_at >= SMALL_RUN_S:
+                self.until = max(self.until, min(cap, now + SMALL_KEEP_S))
+                self.kept['small'] = now
+            if breathing == 'clear':
+                self.until = max(self.until, min(cap, now + BREATH_KEEP_S))
+                self.kept['breathing'] = now
+        here = now < self.until
+        if here and self.since is None:
+            self.since = now
+        elif not here:
+            self.since = None
+            self.kept.clear()
+        why = []
+        if moving:
+            why.append('moving')
+        elif here:
+            if self.last_move is not None:
+                why.append('moved')
+            why += [k for k in ('small', 'breathing') if now - self.kept.get(k, -1e18) < 60]
+        return dict(here=here, moving=bool(moving), why=why, since=self.since,
+                    until=self.until if here else None,
+                    moved_ago=None if self.last_move is None else now - self.last_move)
+
+
+def describe(p, fmt_age=lambda s: f'{round(s / 60)} min'):
+    """A short sentence for the page: why someone is here, or not."""
+    if not p or not p['here']:
+        return 'nobody here'
+    if p['moving']:
+        return 'moving now'
+    parts = []
+    if p.get('moved_ago') is not None:
+        parts.append(f"moved {fmt_age(p['moved_ago'])} ago")
+    if 'small' in p['why']:
+        parts.append('small movements')
+    if 'breathing' in p['why']:
+        parts.append('breathing')
+    return 'someone still here' + (f" ({', '.join(parts)})" if parts else '')

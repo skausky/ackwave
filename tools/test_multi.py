@@ -285,6 +285,69 @@ def quick_end_and_auto_links():
     assert not d._peer_on(), "by hand: off stays off"
 
 
+def presence_leds():
+    """Presence on a board's LED: LEDPRES is saved per board and sent through the hub;
+    PRES,<secs> goes when someone is here and each minute while it lasts, PRES,0 when
+    they leave; a refusal (older firmware) stops it until it is set again; the hub
+    shows presence once it reports LEDPRES itself."""
+    import tempfile
+    from web import Dashboard
+    S1 = mac(0xc4, 0x9e, 0x7e, 1, 1, 1)
+    sent = []
+    d = Dashboard(State(60), send=sent.append, settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    d.feed(f'ME,{FIRST}\n')
+    d.feed(f'SAT,{S1},-40,1,2,20,15,96,-57,2,60,{mac(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf1)},6\n')
+    d.tick()
+    assert 'presence' in d.bstates['sat:' + S1] and 'text' in d.bstates['sat:' + S1]['presence']
+    assert not d.command(dict(cmd='ledpres', board=S1, pattern='wobble', color='#00a0ff'))[0]
+    assert not d.command(dict(cmd='ledpres', board=S1, pattern='glow', color='blue'))[0]
+    sent.clear()
+    ok, msg = d.command(dict(cmd='ledpres', board=S1, pattern='breathe', color='#00A0FF'))
+    assert ok and 'on' in msg, msg
+    assert f'SATCMD,{S1},LEDPRES,breathe,00a0ff' in sent, sent
+    assert d.cfg['board_cfg'][S1]['LEDPRES'] == 'LEDPRES,breathe,00a0ff'
+    d.feed(f'SATCMD,{S1},done,2\n')
+    assert d._pres_leds() == {'sat:' + S1: True}, "the hub reports no LEDPRES: only the board"
+
+    def step(t, here):
+        sent.clear()
+        d.bstates = {'sat:' + S1: dict(presence=dict(here=here))}
+        d._pres_led_step(t)
+        d._flush()
+        return [c for c in sent if ',PRES,' in c or c.startswith('PRES,')]
+    assert step(1000.0, True) == [f'SATCMD,{S1},PRES,{web.PRES_HOLD_S}']
+    d.feed(f'SATCMD,{S1},done,3\n')
+    assert step(1010.0, True) == [], "held on the board: not sent each second"
+    assert step(1000.0 + web.PRES_EVERY_S, True) == [f'SATCMD,{S1},PRES,{web.PRES_HOLD_S}'], "again each minute"
+    d.feed(f'SATCMD,{S1},done,4\n')
+    assert step(1100.0, False) == [f'SATCMD,{S1},PRES,0'], "they left: off at once"
+    d.feed(f'SATCMD,{S1},done,5\n')
+    assert step(1110.0, False) == []
+    assert not any(e['text'].endswith('(pres)') for e in d.events), "no event each minute"
+    # an older hub or board refuses it: not sent again until set again
+    step(1200.0, True)
+    d.feed(f'SATCMD,{S1},error,not-allowed\n')
+    assert step(1300.0, True) == [] and d._pres_leds() == {}
+    assert d._sat_settings_view(S1)['LEDPRES']['refused']
+    d.command(dict(cmd='ledpres', board=S1, pattern='glow', color='#00ff00'))
+    assert d._pres_leds() == {'sat:' + S1: True}
+    # off: no PRES any more
+    d.command(dict(cmd='ledpres', board=S1, pattern='off'))
+    assert d.cfg['board_cfg'][S1]['LEDPRES'] == 'LEDPRES,off' and d._pres_leds() == {}
+    # the hub: once it reports LEDPRES (new firmware), straight over USB
+    d.feed('LEDPRES,glow,00ff00\n')
+    assert d.s.ledpres == dict(on=True, pattern='glow', color='#00ff00')
+    sent.clear()
+    d.bstates = {'hub': dict(presence=dict(here=True))}
+    d._pres_led_step(2000.0)
+    d._flush()
+    assert f'PRES,{web.PRES_HOLD_S}' in sent, sent
+    d.feed('LEDPRES,off\n')
+    assert d.s.ledpres == dict(on=False) and 'hub' not in d._pres_leds()
+    sent.clear()
+    assert d.command(dict(cmd='ledpres', pattern='breathe', color='#123456'))[0] and 'LEDPRES,breathe,123456' in sent
+
+
 def follow_network():
     """A new network for the hub: the other boards are told first through the
     hub (SATCMD), the hub switches once they confirmed or after the wait; a
@@ -710,6 +773,7 @@ if __name__ == '__main__':
     house()
     sat_links()
     quick_end_and_auto_links()
+    presence_leds()
     follow_network()
     poke_policy()
     wires_and_rules()

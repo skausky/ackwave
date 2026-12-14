@@ -40,6 +40,7 @@ import espectre_prior
 from activity import LABELS, LITE_LABELS, Activities, label_info
 from analyze import MAX_APS, MotionDetector, open_port, parse_line
 from breathing import Breathing
+from presence import Presence, describe as presence_text
 from timeline import Timeline
 from keys import SECRET_RE, Pairing, new_secret, redact
 from boards import HOUSE_RULES, HOUSE_TEXT, House, OtherBoard, SatLink, Travel, split_tag
@@ -59,7 +60,7 @@ import wires
 import triggers
 import selfcheck
 import sensors
-from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTERNS, LONG_C, MOTION_C,
+from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTERNS, PRES_PATTERNS, LONG_C, MOTION_C,
                  SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, STAT_RATES, WINDOWS, State, reader, thin)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -103,11 +104,12 @@ LINK_MIN_RATE, LINK_OK_RATE = 15.0, 20.0
 LINK_EVENTS = 400                           # device-link motion periods remembered
 ALERT_MAX = 8                               # device links that may drive the alerts
 EXT_EVERY_S = 1.0                           # EXT,1 repeated this often (the board holds it 5 s)
+PRES_HOLD_S, PRES_EVERY_S = 150, 60          # PRES,<secs> to a board showing presence: held 150 s, sent each minute
 ACT_LABEL_RE = re.compile(r'[a-z0-9_]{1,24}')  # an activity's key (own names allowed)
 ROUTER_NAME_MAX, ROUTER_NAMES_MAX = 24, 32    # nicknames you give routers (by BSSID)
 BOARD_NAMES_MAX = 16                           # ...and other ackwave boards (by MAC), same length
 OVERLOAD_DROPS_S = 100                         # hub frames thrown away per second: overloaded
-STILL_S = 15 * 60                                  # a board that moved this recently, quiet since: someone still there
+STILL_S = 15 * 60                                  # a board that moved this recently, quiet since: someone still there (presence.HOLD_S)
 SAT_GONE_S = 10                                # another board not heard this long: gone
 # Fast end (2026-12-09): a satellite stops 'moving' FAST_END_TAIL_S after its fast (0.5 s) window
 # drops, instead of waiting for the slow 4 s window to decay. Against the bedroom radar the two
@@ -140,7 +142,7 @@ def out_line(c):
 
 SAT_CMD_WAIT_S = 150                           # a command the hub never answered for: tried again (the hub gives up at 120 s)
 SAT_CMD_TRIES = 3                              # a command that failed this often is dropped (and said)
-BOARD_CFG_KINDS = ('SENS', 'LEDSET', 'SOUND', 'OUT', 'DEVHZ')   # settings kept per board here and applied again
+BOARD_CFG_KINDS = ('SENS', 'LEDSET', 'LEDPRES', 'SOUND', 'OUT', 'DEVHZ')   # settings kept per board here and applied again
 FOLLOW_WAIT_S = 25                             # a network switch waits this long for the boards to confirm
 OTHERS_HOLD_S = 15.0
 EVENTS_MAX = 300                               # events kept for the live stream
@@ -149,6 +151,16 @@ TEACH_DELAY_S = dict(empty=15, still=5, moving=5)   # the countdown before a tea
 TEACH_GOAL_S = 60                                  # seconds of each state per board that make a good model
 ACT_HOLD_S = 8.0                              # an activity counts once it lasts this long (no flicker)
 ACT_NOT_KEPT = ('uncalibrated', 'no-data', 'unknown')   # shown, but not filed in the timeline
+
+
+def ledpres_line(c):
+    """LEDPRES,off or LEDPRES,<pattern>,<rrggbb> from the page's {pattern, color}, or None."""
+    if c.get('pattern') == 'off':
+        return 'LEDPRES,off'
+    color = c.get('color')
+    if c.get('pattern') not in PRES_PATTERNS or not isinstance(color, str) or not re.fullmatch(r'#?[0-9a-fA-F]{6}', color):
+        return None
+    return f"LEDPRES,{c['pattern']},{color.lstrip('#').lower()}"
 
 
 def det_level(det, now_s):
@@ -373,6 +385,9 @@ class Dashboard:
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
+        self.presence = {}                       # board key -> Presence (movement, then small moves and breathing)
+        self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
+        self._pres_refused = set()               # boards whose hub or firmware refused PRES (older firmware)
         self.fast_end = {}                       # satellite key -> dict(seen, off_at, cut) (_fast_end)
         self._route_rec = None                   # recording a named walk: dict(t0)
         self._visits_lock = threading.Lock()     # History's stories: the tracking log's index (visits.py)
@@ -1058,7 +1073,7 @@ class Dashboard:
             if line.startswith(('STATE,', 'STATS,', 'CALIB,')) or mac not in self.sats:
                 self.sats[mac] = ob.report()
 
-    BOARD_CMDS = ('cal', 'sound', 'sens', 'led', 'out', 'restart')
+    BOARD_CMDS = ('cal', 'sound', 'sens', 'led', 'ledpres', 'out', 'restart')
 
     def _board_command(self, mac, c):
         """A command for another board: recalibrate, buzzer, sensitivity, LED.
@@ -1083,6 +1098,13 @@ class Dashboard:
                 if not got:
                     return False, 'bad light output setting'
                 line, msg = got[0], f'{name}: {got[1]}'
+            elif what == 'ledpres':
+                got = ledpres_line(c)
+                if not got:
+                    return False, 'bad presence LED setting'
+                line, msg = got, f"{name}: presence on its LED {'off' if got == 'LEDPRES,off' else 'on'}"
+                self._pres_refused.discard(mac)
+                self._pres_sent.pop('sat:' + mac, None)
             elif what == 'sound':
                 if c.get('test'):
                     line, msg = 'SOUND,test', f'{name}: playing the motion sound'
@@ -2850,10 +2872,17 @@ class Dashboard:
         mac, st = p[1].lower(), p[2]
         if st not in ('queued', 'done', 'failed', 'error'):
             return
-        print(f"{self.board_label(mac)}: command {st} {p[3] if len(p) > 3 else ''}", flush=True)   # the add-on's log
         c = self.sat_cmds.setdefault(mac, dict(line='', at=time.time()))
         c['state'], c['detail'] = st, p[3] if len(p) > 3 else ''
         kind = c.get('kind') or self._cmd_kind(c.get('line', ''))
+        if kind != 'PRES' or st == 'error':              # presence goes each minute: only a refusal is news
+            print(f"{self.board_label(mac)}: command {st} {p[3] if len(p) > 3 else ''}", flush=True)   # the add-on's log
+        if kind in ('PRES', 'LEDPRES') and st == 'error':
+            self._pres_refused.add(mac)                  # an older hub or board: not sent again until set again
+        if kind == 'PRES' and st in ('done', 'queued'):
+            if st == 'done':
+                self._sat_pump(mac, time.time())
+            return
         if kind in BOARD_CFG_KINDS and st in ('done', 'error'):
             self.sat_applied.setdefault(mac, {})[kind] = 'done' if st == 'done' else 'failed'
         if st == 'failed':
@@ -2865,7 +2894,7 @@ class Dashboard:
             self._sat_pump(mac, time.time())
             if c.get('line', '').startswith('MLW'):
                 return
-        if st in ('done', 'failed', 'error') and not self.follow:
+        if st in ('done', 'failed', 'error') and not self.follow and kind != 'PRES':
             self._event('health', f"{self.board_label(mac)}: " + {
                 'done': f"done ({c.get('line', '').split(',')[0].lower() or 'command'})",
                 'failed': 'never confirmed the command (older firmware? reflash it)',
@@ -2925,6 +2954,8 @@ class Dashboard:
             self._walk_watch(time.time())
         self.wv = self._wires_view(now)
         self.bstates = self._board_states(self.wv, time.time())
+        if self.send:
+            self._pres_led_step(time.time())
         self._wires_log(self.wv, time.time())
         for kind, e in self.sensorlog.update(self.bstates, time.time()):
             if kind == 'close' and (e['state'] in ('moving', 'gone') or e['t1'] - e['t0'] >= 60):
@@ -3070,17 +3101,20 @@ class Dashboard:
             # moving: what the buzzer follows (its own verdict) or its lines to routers and devices
             # (the board alerts' rule). A line between two boards alone doesn't: it stays over its
             # threshold while someone sits still between them (2026-12-08 test) and it is the line
-            # alerts' to report. Someone still: it moved here within STILL_S and has been quiet since
-            # (people don't vanish); the learned model and breathing alone don't say still or empty:
-            # in that test a person at the desk read 75-90 % empty and an empty room read breathing.
+            # alerts' to report. Someone still: presence.py (it moved here, quiet since; small movements
+            # and breathing keep it, never start it); the learned model and breathing alone don't say still
+            # or empty: in that test a person at the desk read 75-90 % empty and an empty room read breathing.
             moving = online and cal and (own or any((wv['ends'].get(far(w)) or {}).get('kind') != 'board' for w in moving_w))
             if k.startswith('sat:'):
                 moving = self._fast_end(k, moving, extra.get('k_short'), now)
             if moving:
                 self.last_moving[k] = now
             ago = now - self.last_moving[k] if k in self.last_moving else None
+            # someone here: movement starts it, small movements and breathing keep it (presence.py)
+            pres = self.presence.setdefault(k, Presence()).step(
+                now, moving, extra.get('level') if online and cal else None, breathing if online and cal else None)
             state = ('gone' if not online else 'calibrating' if not cal else 'moving' if moving else
-                     'still' if ago is not None and ago < STILL_S else 'quiet')
+                     'still' if pres['here'] else 'quiet')
             was = self.board_since.get(k)
             if not was or was[0] != state:
                 self.board_since[k] = (state, now)
@@ -3100,8 +3134,44 @@ class Dashboard:
                           wires=[dict(to=names.get(far(w), far(w)), state=w['state'], level=w['level']) for w in mine],
                           model=model, learned=(('empty', 'still', 'moving')[max(range(3), key=lambda i: ml['p'][i])]
                                                 if model else None), p=ml['p'] if model else None,
-                          breathing=breathing, breathing_rate=br_rate, **extra)
+                          breathing=breathing, breathing_rate=br_rate,
+                          presence=dict(here=pres['here'] and online, why=pres['why'], since=r2(pres['since']) if pres['since'] else None,
+                                        until=r2(pres['until']) if pres['until'] else None,
+                                        text=presence_text(pres, fmt_age) if online else 'not heard'),
+                          **extra)
         return out
+
+    def _pres_leds(self):
+        """The boards whose LED shows presence: {key: True}. The hub from what it reports
+        (LEDPRES), the others from the setting you gave them here."""
+        out = {}
+        lp = getattr(self.s, 'ledpres', None)
+        if lp and lp.get('on') and 'hub' not in self._pres_refused:
+            out['hub'] = True
+        for mac, d in self.cfg['board_cfg'].items():
+            if d.get('LEDPRES', 'LEDPRES,off') != 'LEDPRES,off' and mac not in self._pres_refused and mac in self.sats:
+                out['sat:' + mac] = True
+        return out
+
+    def _pres_led_step(self, now):
+        """Tell each board that shows presence whether someone is here: PRES,<secs> when it
+        starts and each minute while it lasts (the board holds it PRES_HOLD_S, so a stopped
+        Pi never leaves it lit), PRES,0 when it ends."""
+        for k in self._pres_leds():
+            b = self.bstates.get(k) or {}
+            here = bool((b.get('presence') or {}).get('here'))
+            was = self._pres_sent.get(k)
+            if here and (not was or not was[0] or now - was[1] >= PRES_EVERY_S):
+                line = f'PRES,{PRES_HOLD_S}'
+            elif not here and was and was[0]:
+                line = 'PRES,0'
+            else:
+                continue
+            self._pres_sent[k] = (here, now)
+            if k == 'hub':
+                self.s.outbox.append(line)
+            else:
+                self._sat_send(k[4:], line, 'presence on its LED')
 
     def _fast_end(self, k, moving, k_short, now):
         """A satellite: end a movement that the fast window started FAST_END_TAIL_S after
@@ -3276,6 +3346,11 @@ class Dashboard:
         else:
             buzzer = None                                        # unknown (older firmware)
         out['HW'] = dict(buzzer=buzzer)
+        if 'LEDPRES' in out:                             # presence on its LED: refused = older firmware
+            out['LEDPRES']['refused'] = mac in self._pres_refused
+            lp = ob.s.ledpres if ob is not None and ob.send else None
+            if lp:
+                out['LEDPRES']['have'] = 'LEDPRES,off' if not lp['on'] else f"LEDPRES,{lp['pattern']},{lp['color'].lstrip('#')}"
         pol = self._sat_policy()
         out['POLICY'] = dict(line=f"devices {'on' if pol['devices'] else 'off'}, board links {'on' if pol['boards'] else 'off'}",
                              state=('verified' if (c['devices'], c['boards']) == self._fw_policy(pol) else 'pending')
@@ -3723,6 +3798,15 @@ class Dashboard:
                         return False, 'bad LED setting'
                     self.s.outbox.append(f"LEDSET,{c['mode']},{bright},{c['pattern']},{color.lstrip('#').lower()}")
                     msg = {'off': 'LED off', 'motion': 'LED: motion only', 'status': 'LED: status'}[c['mode']]
+            elif what == 'ledpres':
+                if not self.send:
+                    return False, 'the LED needs a board'
+                got = ledpres_line(c)
+                if not got:
+                    return False, 'bad presence LED setting'
+                self.s.outbox.append(got)
+                self._pres_sent.pop('hub', None)
+                msg = f"Hub: presence on its LED {'off' if got == 'LEDPRES,off' else 'on'}"
             elif what == 'act_prior':
                 on = c.get('on')
                 if c.get('rebuild'):
@@ -3979,7 +4063,7 @@ class Dashboard:
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],
                        board_settings=self._board_settings(), primary=self.primary or self.s.me,
                        pairing=self.pair.status(self.pair.me == self.cfg['hub'], self._hub_boards()),
-                       settings=self.cfg, peer_on=self._peer_on(), map_tracks=self.map_tracks(), sound=s.sound, sens=s.sens, led=s.led, gates=self._gates(),
+                       settings=self.cfg, peer_on=self._peer_on(), map_tracks=self.map_tracks(), sound=s.sound, sens=s.sens, led=s.led, ledpres=s.ledpres, ledpres_refused='hub' in self._pres_refused, gates=self._gates(),
                        thresholds=self._thresholds(), today=self._today_totals(),
                        radio=self._radio(), channel=s.channel[0] if s.channel else None,
                        act=self._activity_slow(abo))

@@ -587,7 +587,7 @@
       <div id="ov-rules" class="ov-rules"></div>
       <div id="ov-editor" class="ov-editor" hidden></div>
     </article>
-    <h2 class="group-h">Where alerts go<span>your phone, a smart plug, the buzzers</span></h2>
+    <h2 class="group-h">Where alerts go<span>your phone, a smart plug, the buzzers and lights</span></h2>
     <section class="card" id="notify-card">
       <div class="card-head">
         <h2>Phone notifications <span id="notify-state" class="muted small"></span></h2>
@@ -627,6 +627,11 @@
     <article class="card" id="bz-card">
       <div class="card-head"><h2>Buzzers <span class="muted small">quiet hours, a quick mute, and sounds for your alerts and named walks (no board needs flashing)</span></h2></div>
       <div id="bz-card-body"><p class="muted small">Loading…</p></div>
+    </article>
+    <article class="card" id="lt-card">
+      <div class="card-head"><h2>Board lights <span class="muted small">each board's LED: movement in one colour and effect, someone still here in another</span></h2></div>
+      <div id="lt-body"><p class="muted small">Loading…</p></div>
+      <details class="how"><summary>How this works</summary><p><b>Motion</b> is the board's own verdict, so it lights even with the Pi off. <b>Presence</b> means someone is here but not moving: the Pi decides it from the last movement (15 min), kept up to an hour by small movements or breathing, and tells each board you switch it on for. If the Pi stops, the presence light goes out within 3 minutes. Motion, a device's motion, calibrating and looking for the router all show over presence. Both are saved on the board. Presence needs the firmware from 2026-12-13 on the hub and on that board.</p></details>
     </article>
     <h2 class="group-h">Boards and network<span>how the boards work together</span></h2>
     <section class="card" id="house-card" hidden>
@@ -771,5 +776,6 @@
 <script src="night.js"></script>
 <script src="stats-live.js"></script>
 <script src="buzzer.js"></script>
+<script src="lights.js"></script>
 </body>
 </html>

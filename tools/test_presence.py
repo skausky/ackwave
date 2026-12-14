@@ -1,0 +1,71 @@
+"""presence.py: movement starts presence; small movements and breathing only keep it, never for ever."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from presence import (BREATH_KEEP_S, HOLD_S, KEEP_MAX_S, SMALL_KEEP_S, Presence,  # noqa: E402
+                      describe)
+
+
+def main():
+    # nothing ever moved: breathing and a high level never start it (an empty room read breathing)
+    p = Presence()
+    for t in range(0, 600):
+        r = p.step(t, False, level=0.95, breathing='clear')
+    assert not r['here'] and r['why'] == [] and describe(r) == 'nobody here', r
+
+    # movement, then quiet: here for HOLD_S, then gone
+    p = Presence()
+    r = p.step(0, True)
+    assert r['here'] and r['moving'] and r['why'] == ['moving'] and describe(r) == 'moving now'
+    r = p.step(HOLD_S - 1, False, level=0.1)
+    assert r['here'] and r['why'] == ['moved'] and r['since'] == 0, r
+    assert describe(r).startswith('someone still here (moved'), describe(r)
+    r = p.step(HOLD_S + 1, False, level=0.1)
+    assert not r['here'] and r['since'] is None, r
+
+    # a blip over SMALL_K is not a small movement; one held SMALL_RUN_S is
+    p = Presence()
+    p.step(0, True)
+    p.step(HOLD_S - 30, False, level=0.9)
+    r = p.step(HOLD_S - 29, False, level=0.2)
+    r = p.step(HOLD_S + 1, False, level=0.2)
+    assert not r['here'], 'one blip kept it'
+    p = Presence()
+    p.step(0, True)
+    for i in range(4):
+        r = p.step(HOLD_S - 30 + i, False, level=0.9)
+    assert r['here'] and 'small' in r['why'], r
+    r = p.step(HOLD_S - 27 + SMALL_KEEP_S - 5, False, level=0.1)
+    assert r['here'], 'small movements kept it'
+
+    # breathing keeps it, in 5-minute steps, but never past KEEP_MAX_S after real movement
+    p = Presence()
+    p.step(0, True)
+    t, last_here = 1, 0
+    while t < KEEP_MAX_S + 2 * BREATH_KEEP_S:
+        r = p.step(t, False, level=0.1, breathing='clear')
+        if r['here']:
+            last_here = t
+            assert t < HOLD_S or 'breathing' in r['why'], (t, r)
+        t += 10
+    assert KEEP_MAX_S - 20 <= last_here < KEEP_MAX_S, last_here
+    assert not p.step(KEEP_MAX_S + 1, False, breathing='clear')['here']
+    # 'possible' breathing doesn't keep it
+    p = Presence()
+    p.step(0, True)
+    for t in range(1, HOLD_S + 60, 10):
+        r = p.step(t, False, breathing='possible')
+    assert not r['here'], r
+
+    # moving again starts a new KEEP_MAX_S
+    p = Presence()
+    p.step(0, True)
+    p.step(KEEP_MAX_S - 100, True)
+    r = p.step(KEEP_MAX_S + 100, False, breathing='clear')
+    assert r['here'] and 'breathing' in r['why'], r
+    print('PRESENCE TESTS PASSED')
+
+
+if __name__ == '__main__':
+    main()

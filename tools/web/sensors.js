@@ -20,7 +20,7 @@
     calibrating: 'Calibrating', gone: 'Not heard' };
   const HELP = {
     moving: 'its own sensor (what its buzzer follows) or its line to a router or device sees movement',
-    still: 'it saw movement in the last 15 min and has been quiet since: probably someone still there (people don\'t vanish)',
+    still: 'it saw movement and has been quiet since: someone still there (people don\'t vanish). 15 min after the last movement, or up to an hour while small movements or breathing keep it',
     empty: 'its learned model said nobody was there (history from before 8 Dec 2026)',
     quiet: 'no movement here for 15 minutes or more',
     weak: 'its router answers too rarely or too faintly to judge movement',
@@ -85,6 +85,12 @@
       where ? el('div', { className: 'small sn-where', textContent: where }) : null,
       breath(b) ? el('div', { className: 'small sn-breath', textContent: breath(b) }) : null,
       problem ? el('div', { className: 'small err', textContent: problem }) : null);
+  }
+  // what keeps someone 'here' on a board now (presence.py): small movements, breathing
+  function keptBy(b) {
+    const w = (b && b.presence && b.presence.why) || [];
+    const parts = [w.includes('small') ? 'small movements' : '', w.includes('breathing') ? 'breathing' : ''].filter(Boolean);
+    return parts.length ? `kept by ${parts.join(' and ')}` : '';
   }
   // breathing on its router link: the strongest sign of a still person (shown while it is read)
   function breath(b) {
@@ -199,8 +205,8 @@
     const nowS = Date.now() / 1000;
     const state = s ? s.state : b.state;
     const set = (q, text) => { const n = art.querySelector(q); if (n && n.textContent !== text) n.textContent = text; };
-    set('.bh-sub', [s && s.since ? `for ${span(nowS - s.since)}` : '', s && s.grade && state === 'moving' ? `${s.grade} ${s.conf}%` : '']
-      .filter(Boolean).join(' · '));
+    set('.bh-sub', [s && s.since ? `for ${span(nowS - s.since)}` : '', s && s.grade && state === 'moving' ? `${s.grade} ${s.conf}%` : '',
+      state === 'still' ? keptBy(b) : ''].filter(Boolean).join(' · '));
     if (act) set('.bh-act-for', act.since ? ` · ${span(nowS - act.since)}` : '');
     const lvl = typeof b.level === 'number' && state !== 'gone' ? b.level : null;
     const meter = art.querySelector('.meter'), fill = art.querySelector('.meter-fill');

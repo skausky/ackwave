@@ -82,6 +82,7 @@ BRIEF_S = 2.0                                   # as record.py: shorter = brief 
 SOUND_MODES = ('off', 'beep', 'alarm')                 # the board's buzzer modes (SOUND)
 LED_MODES = ('status', 'motion', 'off')                # LEDSET: what the board's LED shows
 LED_PATTERNS = ('strength', 'steady', 'pulse', 'blink')  # how motion looks on it
+PRES_PATTERNS = ('glow', 'steady', 'breathe', 'blink')    # LEDPRES: how presence looks on it
 SENS_RANGE = (110, 300)                                # long threshold x100 the board accepts (SENS)
 COLORS = ['#4ea8ff', '#ffb547', '#b48cff', '#5fd4d0', '#ff7eb6', '#c3e88d', '#f78c6c', '#89ddff']
 
@@ -130,6 +131,7 @@ class State:
         self.net_confirmed = None                        # last network the board reported watching
         self.ap_list = None                              # access points chosen one by one (APS): [bssid]
         self.led = None                                  # the board's LED settings (LEDSET), saved on it
+        self.ledpres = None                              # its presence colour and effect (LEDPRES), newer firmware
         # Board settings the PC keeps applied (the board reports them every 5 s)
         self.sound = None                                # board's buzzer: dict(mode, vol, hz, buzzer)
         self.kept_sound = Kept(self, lambda w: 'SOUND,%s,%d,%d' % w, 'SOUND,default')
@@ -314,6 +316,13 @@ class State:
             return
         if line.startswith('SENS,'):
             self._sens_line(line.rstrip('\r\n'))
+            return
+        if line.startswith('LEDPRES,'):                  # LEDPRES,off / LEDPRES,<pattern>,<rrggbb>
+            p = line.strip().split(',')
+            if p[1:] == ['off']:
+                self.ledpres = dict(on=False)
+            elif len(p) == 3 and p[1] in PRES_PATTERNS and re.fullmatch(r'[0-9a-f]{6}', p[2]):
+                self.ledpres = dict(on=True, pattern=p[1], color='#' + p[2])
             return
         if line.startswith('LEDSET,'):                   # LEDSET,<mode>,<bright>,<pattern>,<rrggbb>
             p = line.strip().split(',')
