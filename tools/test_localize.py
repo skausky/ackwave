@@ -6,7 +6,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from localize import check, fit_env, geometry_warnings, solve  # noqa: E402
+from localize import check, fit_env, geometry_warnings, honesty, solve  # noqa: E402
 
 N, A, P_R = 2.8, -42.0, -36.0
 
@@ -92,6 +92,13 @@ def main():
             h2[t].append([o, A - 10 * N * math.log10(d) - 14.0 * abs(oa['floor'] - ta['floor'])])
     e2 = fit_env(up, h2)
     assert e2['measured_lf'] and abs(e2['lf'] - 14.0) < 0.5 and abs(e2['n'] - N) < 0.1, e2
+    # honesty: the radii grow to what the check measured; a far-off board is a suspect, left out
+    rows = [dict(key='hub', err_m=3.47, radius=4.62), dict(key='a', err_m=10.25, radius=2.37),
+            dict(key='b', err_m=1.85, radius=0.79), dict(key='c', err_m=1.65, radius=2.98)]
+    w, sus = honesty(rows)
+    assert sus == ['a'] and 1.3 < w < 1.6, (w, sus)
+    assert honesty(rows[:2]) == (1.0, []), 'too few checks'
+    assert honesty([dict(key=k, err_m=0.5, radius=2.0) for k in 'xyz']) == (1.0, []), 'never narrower'
     print('LOCALIZE TESTS PASSED')
 
 

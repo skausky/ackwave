@@ -324,6 +324,14 @@ def presence_leds():
     d.feed(f'SATCMD,{S1},done,5\n')
     assert step(1110.0, False) == []
     assert not any(e['text'].endswith('(pres)') for e in d.events), "no event each minute"
+    # a PRES that never arrived (the board out of reach): sent again at the next step, not a minute later
+    assert step(1120.0, True) == [f'SATCMD,{S1},PRES,{web.PRES_HOLD_S}']
+    d.feed(f'SATCMD,{S1},failed,6\n')
+    assert step(1121.0, True) == [f'SATCMD,{S1},PRES,{web.PRES_HOLD_S}'], "resent at once"
+    d.feed(f'SATCMD,{S1},done,7\n')
+    assert step(1122.0, True) == []
+    step(1123.0, False)
+    d.feed(f'SATCMD,{S1},done,8\n')
     # an older hub or board refuses it: not sent again until set again
     step(1200.0, True)
     d.feed(f'SATCMD,{S1},error,not-allowed\n')

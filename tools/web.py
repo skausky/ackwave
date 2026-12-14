@@ -2337,12 +2337,16 @@ class Dashboard:
             if got:
                 got.update(at=round(now), in_area=bool(box))
                 out[key] = got
-        self.located = out
         try:
             self.loc_check = localize.check(layout, heard, area)
         except Exception as e:
             print(f"placement check: {e}", file=sys.stderr)
             self.loc_check = None
+        widen = (self.loc_check or {}).get('widen') or 1.0
+        for got in out.values():                 # each radius as wide as the check says it really is
+            got['err_model'] = got['err_m']
+            got['err_m'] = round(got['err_m'] * widen, 2)
+        self.located = out
 
     def _autofit_step(self):
         """Every 15 min, in the background: the routers that may move (roughly placed
@@ -2954,6 +2958,8 @@ class Dashboard:
             if st == 'done':
                 self._sat_pump(mac, time.time())
             return
+        if kind == 'PRES' and st == 'failed':
+            self._pres_sent.pop('sat:' + mac, None)      # it never arrived: send it again at the next step, not in a minute
         if kind in BOARD_CFG_KINDS and st in ('done', 'error'):
             self.sat_applied.setdefault(mac, {})[kind] = 'done' if st == 'done' else 'failed'
         if st == 'failed':

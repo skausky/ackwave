@@ -1123,7 +1123,17 @@ window.AckMap = (() => {
     const worst = Math.max(...rows.map((r) => r.err_m));
     const boards = rows.filter((r) => r.kind === 'board').length, routers = rows.length - boards;
     return `Signal placement, checked on ${boards ? `${boards} board${boards > 1 ? 's' : ''}` : ''}${boards && routers ? ' and ' : ''}${routers ? `${routers} router${routers > 1 ? 's' : ''} you placed` : ''}: ` +
-      `off by ${fmtLen(locCheck.mean_err)} on average, ${fmtLen(worst)} at worst`;
+      `off by ${fmtLen(locCheck.mean_err)} on average, ${fmtLen(worst)} at worst` +
+      (locCheck.widen > 1.05 ? `; every error circle is drawn ${locCheck.widen.toFixed(1)}x wider to match` : '') + placeSuspectText();
+  }
+  // A board the check locates far from where you put it: most likely its spot, floor or facing is off
+  function placeSuspectText() {
+    const sus = ((locCheck && locCheck.suspect) || []).map((k) => {
+      const n = M.nodes.get(k), r = locCheck.rows.find((q) => q.key === k);
+      return `${(n && n.name) || (k === 'hub' ? 'Hub' : k.slice(-5))} (${fmtLen(r ? r.err_m : 0)} off)`;
+    });
+    if (!sus.length) return '';
+    return `. ${sus.join(', ')}: located far from where you put ${sus.length > 1 ? 'them' : 'it'}, so check ${sus.length > 1 ? 'their' : 'its'} spot, floor and facing on the map (or walls there fade the signal more than elsewhere)`;
   }
   // Where an auto-placed node probably is: a soft ellipse (about 1 sigma)
   function drawLikely() {
@@ -2178,7 +2188,8 @@ window.AckMap = (() => {
     const used = Object.values(devUse).map((e) => e.name);
     if (used.length) rows.push(['In use', `${used.join(', ')}: someone is holding or using ${used.length > 1 ? 'them' : 'it'} (its signal swings while the boards see nothing themselves)`, 'good']);
     const t = placeCheckText();
-    if (t) rows.push(['Check', t, locCheck && locCheck.mean_err <= 1.5 ? 'good' : locCheck && locCheck.mean_err > 3 ? 'warn' : '']);
+    if (t) rows.push(['Check', t, locCheck && locCheck.mean_err <= 1.5 && !(locCheck.suspect || []).length ? 'good'
+      : locCheck && (locCheck.mean_err > 3 || (locCheck.suspect || []).length) ? 'warn' : '']);
     else if (placedB < 2) rows.push(['Check', 'place two boards and the Pi checks how well signal places things here', 'warn']);
     if (!watchZone()) rows.push(['Area', 'draw the area around your house (Draw a zone, tick "watch"): routers and devices are then kept inside it', 'warn']);
     const sig = JSON.stringify(rows);

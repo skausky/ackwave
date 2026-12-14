@@ -256,4 +256,28 @@ def check(layout, hearings, area=None):
                          err_m=round(err, 2), radius=got['err_m'], resid=got['resid'], warn=got['warn'],
                          heard_by=len({a['key'] for a, _r in obs})))
     env = fit_env(anchors, hearings, floor_h, hub_floor)
-    return dict(env=env, rows=rows, mean_err=round(float(np.mean([r['err_m'] for r in rows])), 2) if rows else None)
+    widen, suspect = honesty(rows)
+    return dict(env=env, rows=rows, mean_err=round(float(np.mean([r['err_m'] for r in rows])), 2) if rows else None,
+                widen=widen, suspect=suspect)
+
+
+SUSPECT_M = 4.0                  # a check this far off, and 3x the typical one: that board's own spot looks wrong
+WIDEN_MAX = 6.0
+
+
+def honesty(rows):
+    """What the check says about the error radii: (widen, suspect).
+    widen: how much every radius must grow so it covers what the check really measured
+    (the RMS of error / radius, never below 1: walls fade the signal more unevenly than
+    the model knows). suspect: the keys located far worse than the rest (more than
+    SUSPECT_M and 3x the median), most likely put in the wrong spot, floor or facing;
+    they are left out of widen. Needs 3 checks or more, else (1.0, [])."""
+    if len(rows) < 3:
+        return 1.0, []
+    med = float(np.median([r['err_m'] for r in rows]))
+    suspect = [r['key'] for r in rows if r['err_m'] > max(SUSPECT_M, 3 * med)]
+    ok = [r for r in rows if r['key'] not in suspect and r.get('radius')]
+    if not ok:
+        return 1.0, suspect
+    k = math.sqrt(sum((r['err_m'] / max(r['radius'], 0.3)) ** 2 for r in ok) / len(ok))
+    return round(min(WIDEN_MAX, max(1.0, k)), 2), suspect
