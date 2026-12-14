@@ -27,6 +27,7 @@ SIGMA_P_BOARD = 6.0              # a board sends like the others: its power is k
 BACK = 0.45                      # a board's back: 45 % of the amplitude (track.BACK)
 STEP = 0.25                      # the grid (m)
 PAD = 8.0                        # how far beyond the boards the grid reaches (m)
+MAX_CELLS = 40000                # at most this many grid cells per target (the Pi solves dozens every 30 s)
 CUT = 6.0                        # the region around the best spot: misfit within this of it (~95 %)
 ALT_CUT = 3.0                    # a spot apart from it this close to the best is said as another answer
 LINE_RATIO = 0.15                # boards this close to a line (thin / long spread) can't tell sides
@@ -136,6 +137,9 @@ def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=
     p0 = A if p0 is None else p0
     tf = floor or hub_floor
     xs, ys = [a['x'] for a, _r in obs], [a['y'] for a, _r in obs]
+    span_x = box['w'] if box else max(xs) - min(xs) + 2 * PAD
+    span_y = box['h'] if box else max(ys) - min(ys) + 2 * PAD
+    step = max(step, math.sqrt(max(span_x * span_y, 0) / MAX_CELLS))   # a big area: a coarser grid, never a slow one
     if box:
         gx = np.arange(box['x'] + step / 2, box['x'] + box['w'], step)
         gy = np.arange(box['y'] + step / 2, box['y'] + box['h'], step)

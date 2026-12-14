@@ -1565,9 +1565,12 @@ window.AckMap = (() => {
     setZoneDraw(false);
     const x = Math.min(d.wx0, d.wx1), y = Math.min(d.wy0, d.wy1), w = Math.abs(d.wx1 - d.wx0), h = Math.abs(d.wy1 - d.wy0);
     if (w < 0.5 || h < 0.5) return;                  // a tap, not a rectangle
-    const name = (prompt('A name for this area (e.g. Kitchen, Front door)', `Area ${M.zones.length + 1}`) || '').slice(0, 32)
-      || `Area ${M.zones.length + 1}`;
-    M.zones.push({ id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: false, night: false, light: false, watch: false });
+    const first = !watchZone();                      // the first area: the house, where routers and devices go
+    const name = (prompt(first ? 'A name for the area around your house (the Pi places routers and devices inside it)'
+      : 'A name for this area (e.g. Kitchen, Front door)', first ? 'House' : `Area ${M.zones.length + 1}`) || '').slice(0, 32)
+      || (first ? 'House' : `Area ${M.zones.length + 1}`);
+    M.zones.push({ id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: false, night: false, light: false, watch: first });
+    if (first) { track.people = []; accNote(`${name} is the watched area: people are placed only inside it, and the Pi places your routers and devices inside it within a minute.`); }
     zonesOpen = true; zonesEl = null; dirty = true; renderList(); scheduleSave();
   }
   // Your side in the Watch view: a faint outline round your boards
