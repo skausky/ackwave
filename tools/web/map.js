@@ -72,6 +72,7 @@ window.AckMap = (() => {
   let hearings = {};                        // slow.hearings: target key -> [[observer key, dBm]]
   let located = {};                         // slow.located: the Pi's spot for each unplaced radio (localize.py)
   let locCheck = null;                      // slow.loc_check: how far off that is where the real spot is known
+  let devUse = {};                          // slow.devices_in_use: devices someone is holding or typing on
   const heardAvg = new Map();               // 'target|observer' -> smoothed dBm
   let locAt = 0;
   let routersInfo = [];                     // the hub's routers (slow.routers): idx -> bssid, for naming
@@ -2165,6 +2166,8 @@ window.AckMap = (() => {
       ['Routers', `${routers.filter((n) => n.placed).length} placed by you, ${rP.length} by the Pi` + (rP.length ? ` (within about ${fmtLen(meanErr(rP))})` : ''), ''],
       ['Devices', dP.length ? `${dP.length} placed by the Pi from their signal (within about ${fmtLen(meanErr(dP))})` : 'none heard by two placed boards yet', ''],
     ];
+    const used = Object.values(devUse).map((e) => e.name);
+    if (used.length) rows.push(['In use', `${used.join(', ')}: someone is holding or using ${used.length > 1 ? 'them' : 'it'} (its signal swings while the boards see nothing themselves)`, 'good']);
     const t = placeCheckText();
     if (t) rows.push(['Check', t, locCheck && locCheck.mean_err <= 1.5 ? 'good' : locCheck && locCheck.mean_err > 3 ? 'warn' : '']);
     else if (placedB < 2) rows.push(['Check', 'place two boards and the Pi checks how well signal places things here', 'warn']);
@@ -3280,7 +3283,7 @@ window.AckMap = (() => {
       if (slow && slow.wires) wireView = slow.wires;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; todayMap = slow.tracked.today || null; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
-      if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
+      if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; devUse = slow.devices_in_use || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {
         boardMotion = hubMoving(header);
         hubAct = header.activity && header.activity.pct !== undefined ? header.activity.pct / 100 : null;

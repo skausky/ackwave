@@ -389,6 +389,7 @@ class Dashboard:
         self.presence = {}                       # board key -> Presence (movement, then small moves and breathing)
         self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
         self._heard_avg = {}                     # (target, observer) -> (smoothed dBm, when last heard)
+        self.dev_use = {}                        # device key -> dict(name, since, last): someone handling it
         self.located = {}                        # unplaced radio -> its spot from signal (localize.solve)
         self.loc_check = None                    # how far off that is where the real spot is known
         self._pres_refused = set()               # boards whose hub or firmware refused PRES (older firmware)
@@ -3162,6 +3163,7 @@ class Dashboard:
                               k_short=d['k_short'])))
         out = {}
         names = {e: (wv['ends'].get(e) or {}).get('name', e) for e in wv['ends']}
+        in_use = self._devices_in_use(wv, {k: own and online for k, _n, online, _c, own, _x in rows}, now)
         for k, name, online, cal, own, extra in rows:
             mine = [w for w in wv['wires'] if k in (w['a'], w['b'])]
             moving_w = [w for w in mine if w['state'] == 'moving']
@@ -3185,8 +3187,10 @@ class Dashboard:
                 self.last_moving[k] = now
             ago = now - self.last_moving[k] if k in self.last_moving else None
             # someone here: movement starts it, small movements and breathing keep it (presence.py)
+            dev_used = any(far(w) in in_use for w in mine)
             pres = self.presence.setdefault(k, Presence()).step(
-                now, moving, extra.get('level') if online and cal else None, breathing if online and cal else None)
+                now, moving, extra.get('level') if online and cal else None, breathing if online and cal else None,
+                device=dev_used and online and cal)
             state = ('gone' if not online else 'calibrating' if not cal else 'moving' if moving else
                      'still' if pres['here'] else 'quiet')
             was = self.board_since.get(k)
@@ -3214,6 +3218,29 @@ class Dashboard:
                                         text=presence_text(pres, fmt_age) if online else 'not heard'),
                           **extra)
         return out
+
+    DEV_USE_HOLD_S = 20                          # a device stays 'in use' this long after its links last reacted
+
+    def _devices_in_use(self, wv, own, now):
+        """Devices someone is holding or typing on (Polite WiFi, Waterloo: a handled device's
+        ACKs swing): its links react (most of them, at least one) while no board that links
+        to it sees movement itself (that would be someone moving by the board, not the device).
+        {device key: dict(name, since, last)}, kept DEV_USE_HOLD_S after the last reaction."""
+        by_dev = {}
+        for w in wv.get('wires', []):
+            for d_end, b_end in ((w['b'], w['a']), (w['a'], w['b'])):
+                if (wv['ends'].get(d_end) or {}).get('kind') == 'device':
+                    by_dev.setdefault(d_end, []).append((w, b_end))
+        for d, ws in by_dev.items():
+            live = [(w, b) for w, b in ws if w['state'] != 'off']
+            react = [(w, b) for w, b in live if w['state'] == 'moving']
+            if live and react and len(react) >= 0.6 * len(live) and not any(own.get(b) for _w, b in live):
+                e = self.dev_use.get(d)
+                self.dev_use[d] = dict(name=(wv['ends'].get(d) or {}).get('name', d[-5:]),
+                                       since=e['since'] if e and now - e['last'] <= self.DEV_USE_HOLD_S else now, last=now)
+        for d in [d for d, e in self.dev_use.items() if now - e['last'] > self.DEV_USE_HOLD_S]:
+            del self.dev_use[d]
+        return self.dev_use
 
     def _pres_leds(self):
         """The boards whose LED shows presence: {key: True}. The hub from what it reports
@@ -4133,6 +4160,7 @@ class Dashboard:
                        sounds=self.sounds_view(),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
                        located=self.located, loc_check=self.loc_check,
+                       devices_in_use={k: dict(e, since=r2(e['since']), last=r2(e['last'])) for k, e in self.dev_use.items()},
                        selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],

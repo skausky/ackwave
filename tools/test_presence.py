@@ -64,6 +64,13 @@ def main():
     p.step(KEEP_MAX_S - 100, True)
     r = p.step(KEEP_MAX_S + 100, False, breathing='clear')
     assert r['here'] and 'breathing' in r['why'], r
+    # a device in use keeps it (never starts it)
+    p = Presence()
+    assert not p.step(0, False, device=True)['here']
+    p.step(10, True)
+    r = p.step(10 + HOLD_S - 5, False, device=True)
+    assert r['here'] and 'device' in r['why'] and 'a device in use' in describe(r), r
+    assert p.step(10 + HOLD_S + 60, False)['here'], 'kept past HOLD_S by the device'
     print('PRESENCE TESTS PASSED')
 
 

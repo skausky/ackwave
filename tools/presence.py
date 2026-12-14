@@ -4,7 +4,9 @@ Movement starts it: the board's own verdict, or its lines to routers and
 devices (that includes a device of yours being handled: its line moves). Once
 someone is here, quieter signs keep them here:
   - small movements under the motion threshold (typing, fidgeting), held a few seconds;
-  - breathing on the board's router line ('clear' only).
+  - breathing on the board's router line ('clear' only);
+  - a device it links to in use (its link reacts while the board itself sees
+    nothing: someone holding or typing on it, Polite WiFi's handled-device sign).
 None of those starts presence on its own: an empty room once read breathing,
 and a quiet room's long window sits close to its threshold. They keep it at
 most KEEP_MAX_S after the last real movement, so a false breathing reading
@@ -34,7 +36,7 @@ class Presence:
         self.run_at = None          # since when the level stays over SMALL_K
         self.kept = {}              # what kept it: 'small' / 'breathing' -> when last
 
-    def step(self, now, moving, level=None, breathing=None):
+    def step(self, now, moving, level=None, breathing=None, device=False):
         if moving:
             self.last_move = now
             self.until = max(self.until, now + HOLD_S)
@@ -53,6 +55,9 @@ class Presence:
             if breathing == 'clear':
                 self.until = max(self.until, min(cap, now + BREATH_KEEP_S))
                 self.kept['breathing'] = now
+            if device:
+                self.until = max(self.until, min(cap, now + SMALL_KEEP_S))
+                self.kept['device'] = now
         here = now < self.until
         if here and self.since is None:
             self.since = now
@@ -65,7 +70,7 @@ class Presence:
         elif here:
             if self.last_move is not None:
                 why.append('moved')
-            why += [k for k in ('small', 'breathing') if now - self.kept.get(k, -1e18) < 60]
+            why += [k for k in ('small', 'breathing', 'device') if now - self.kept.get(k, -1e18) < 60]
         return dict(here=here, moving=bool(moving), why=why, since=self.since,
                     until=self.until if here else None,
                     moved_ago=None if self.last_move is None else now - self.last_move)
@@ -84,4 +89,6 @@ def describe(p, fmt_age=lambda s: f'{round(s / 60)} min'):
         parts.append('small movements')
     if 'breathing' in p['why']:
         parts.append('breathing')
+    if 'device' in p['why']:
+        parts.append('a device in use')
     return 'someone still here' + (f" ({', '.join(parts)})" if parts else '')

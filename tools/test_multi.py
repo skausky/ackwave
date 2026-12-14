@@ -398,6 +398,27 @@ def pi_places_radios():
         assert 'located' in v and 'loc_check' in v
 
 
+def devices_in_use():
+    """A device someone handles: its links react while the boards that link to it see
+    nothing themselves; held a little after; a board moving itself doesn't count; it
+    keeps that board's presence."""
+    import tempfile
+    from web import Dashboard
+    d = Dashboard(State(60), settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    PH, LT = mac(0x5c, 0xaa, 0xfd, 9, 9, 9), mac(0x5c, 0xaa, 0xfd, 8, 8, 8)
+    S1 = 'sat:' + mac(0xc4, 0x9e, 0x7e, 1, 1, 1)
+    ends = {PH: dict(kind='device', name='phone'), LT: dict(kind='device', name='laptop'), 'hub': dict(kind='board'), S1: dict(kind='board')}
+    wv = lambda st_ph, st_lt: dict(ends=ends, wires=[dict(a='hub', b=PH, state=st_ph), dict(a=S1, b=PH, state=st_ph),
+                                                       dict(a=S1, b=LT, state=st_lt)])
+    got = d._devices_in_use(wv('moving', 'quiet'), {'hub': False, S1: False}, 100.0)
+    assert set(got) == {PH} and got[PH]['name'] == 'phone' and got[PH]['since'] == 100.0
+    assert set(d._devices_in_use(wv('quiet', 'quiet'), {}, 110.0)) == {PH}, "held a little"
+    assert d._devices_in_use(wv('quiet', 'quiet'), {}, 100.0 + d.DEV_USE_HOLD_S + 1) == {}
+    assert d._devices_in_use(wv('moving', 'moving'), {S1: True}, 200.0) == {}, "the board itself moving: not the device"
+    assert set(d._devices_in_use(wv('quiet', 'moving'), {'hub': True}, 300.0)) == {LT}, "the laptop only links to S1"
+    assert d._devices_in_use(wv('off', 'quiet'), {}, 400.0 + d.DEV_USE_HOLD_S) == {}
+
+
 def follow_network():
     """A new network for the hub: the other boards are told first through the
     hub (SATCMD), the hub switches once they confirmed or after the wait; a
@@ -825,6 +846,7 @@ if __name__ == '__main__':
     quick_end_and_auto_links()
     presence_leds()
     pi_places_radios()
+    devices_in_use()
     follow_network()
     poke_policy()
     wires_and_rules()

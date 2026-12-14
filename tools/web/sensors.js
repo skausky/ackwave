@@ -89,7 +89,8 @@
   // what keeps someone 'here' on a board now (presence.py): small movements, breathing
   function keptBy(b) {
     const w = (b && b.presence && b.presence.why) || [];
-    const parts = [w.includes('small') ? 'small movements' : '', w.includes('breathing') ? 'breathing' : ''].filter(Boolean);
+    const parts = [w.includes('small') ? 'small movements' : '', w.includes('breathing') ? 'breathing' : '',
+      w.includes('device') ? 'a device in use' : ''].filter(Boolean);
     return parts.length ? `kept by ${parts.join(' and ')}` : '';
   }
   // breathing on its router link: the strongest sign of a still person (shown while it is read)
