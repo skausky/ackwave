@@ -55,6 +55,7 @@ import sounds
 from mlfeat import Shadow
 import mltrain
 import autofit
+import localize
 import linkpick
 import wires
 import triggers
@@ -387,6 +388,9 @@ class Dashboard:
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
         self.presence = {}                       # board key -> Presence (movement, then small moves and breathing)
         self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
+        self._heard_avg = {}                     # (target, observer) -> (smoothed dBm, when last heard)
+        self.located = {}                        # unplaced radio -> its spot from signal (localize.solve)
+        self.loc_check = None                    # how far off that is where the real spot is known
         self._pres_refused = set()               # boards whose hub or firmware refused PRES (older firmware)
         self.fast_end = {}                       # satellite key -> dict(seen, off_at, cut) (_fast_end)
         self._route_rec = None                   # recording a named walk: dict(t0)
@@ -2272,6 +2276,72 @@ class Dashboard:
                 pass
 
     AUTOFIT_EVERY_S = 900
+    LOCATE_EVERY_S, HEARD_EVERY_S, HEARD_GONE_S = 30, 5, 600
+
+    def _locate_step(self):
+        """Every radio you haven't placed, placed by the Pi from how loudly your placed boards hear
+        it (localize.py), whether a page is open or not: every 5 s the levels are smoothed, every
+        30 s each spot is solved, with its error radius. Routers and devices your boards link to stay
+        inside the area you drew around the house. Also the check: each placed board (and any router
+        you placed) located from the others, its error in metres. Display only: no verdict uses it."""
+        now = time.time()
+        if now - getattr(self, '_heard_at', 0.0) >= self.HEARD_EVERY_S:
+            self._heard_at = now
+            for key, obs in self._hearings().items():
+                for by, dbm in obs:
+                    k = (key, by)
+                    old = self._heard_avg.get(k)
+                    self._heard_avg[k] = (dbm if not old else old[0] + 0.25 * (dbm - old[0]), now)
+            for k in [k for k, (_v, at) in self._heard_avg.items() if now - at > self.HEARD_GONE_S]:
+                del self._heard_avg[k]
+        if now - getattr(self, '_locate_at', 0.0) < self.LOCATE_EVERY_S:
+            return
+        self._locate_at = now
+        layout = self._layout()
+        anchors = localize.anchors_of(layout)
+        if len(anchors) < 2:                     # the hub alone: nothing to place from
+            self.located, self.loc_check = {}, None
+            return
+        heard = {}
+        for (key, by), (v, _at) in self._heard_avg.items():
+            heard.setdefault(key, []).append([by, round(v, 1)])
+        floor_h, hub_floor = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1
+        env = localize.fit_env(anchors, heard, floor_h, hub_floor)
+        area = next((z for z in layout.get('zones', []) if z.get('watch')), None)
+        linked = set((self.wv or {}).get('ends', {}))
+        out = {}
+        for n in layout.get('nodes', []):
+            key = n.get('key', '')
+            if n.get('placed') or key == 'light' or key.startswith('old:') or key in anchors:
+                continue
+            hint = n.get('hint')
+            if hint and hint[2] <= 1:            # your own spot
+                continue
+            obs = [(anchors[by], v) for by, v in heard.get(key, []) if by in anchors]
+            if not obs:
+                continue
+            box = None
+            if hint:                             # your rough circle bounds it
+                box = dict(x=hint[0] - hint[2], y=hint[1] - hint[2], w=2 * hint[2], h=2 * hint[2])
+            elif area and (key.startswith(('r:', 'ap:')) or key in linked):
+                box = dict(x=area['x'], y=area['y'], w=area['w'], h=area['h'])
+            router = key.startswith(('r:', 'ap:'))
+            try:
+                got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'),
+                                     p0=(env['A'] if env else None) if not router else (env['A'] + 3 if env else None),
+                                     box=box, step=0.25 if box else 0.5)
+            except Exception as e:               # placement must never stop the dashboard
+                print(f"placement: {key}: {e}", file=sys.stderr)
+                continue
+            if got:
+                got.update(at=round(now), in_area=bool(box))
+                out[key] = got
+        self.located = out
+        try:
+            self.loc_check = localize.check(layout, heard, area)
+        except Exception as e:
+            print(f"placement check: {e}", file=sys.stderr)
+            self.loc_check = None
 
     def _autofit_step(self):
         """Every 15 min, in the background: the routers that may move (roughly placed
@@ -2912,6 +2982,10 @@ class Dashboard:
             self._follow_step()
             self._peer_step()
             self._autofit_step()
+            try:
+                self._locate_step()
+            except Exception as e:               # placement must never stop the dashboard
+                print(f"placement: {e}", file=sys.stderr)
             self._picker_step()
             try:
                 self._track_step()
@@ -4058,6 +4132,7 @@ class Dashboard:
                                   light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
                        sounds=self.sounds_view(),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
+                       located=self.located, loc_check=self.loc_check,
                        selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],

@@ -1479,3 +1479,13 @@ label.led-row { grid-template-columns: 110px auto minmax(0, 1fr); }
 @media (max-width: 760px) {
   .lt-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Home's live map leads the page; its placement badge */
+.ov-map-card .card-head { gap: 8px 12px; flex-wrap: wrap; }
+.map-acc { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
+  color: var(--dim); background: var(--card2); white-space: nowrap; margin-left: auto; }
+.map-acc.good { color: var(--still, #3ddc97); border-color: currentColor; }
+#map-place.good { color: var(--fg); }
+@media (min-width: 1100px) { .ov-map-slot, .ov-map-slot .map-stage { height: min(62vh, 680px); } }
+.lt-part > .switch.lt-label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; margin: 0; }
+.lt-part > .switch.lt-label > span:last-child { white-space: nowrap; }

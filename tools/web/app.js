@@ -1079,6 +1079,18 @@ function timeTicks(t0, t1, px) {
 // Times are shown in the PC's time zone (the server says which), whatever
 // device views the page; the browser's own zone until it is known.
 let tzFmt = null, tzName = null, tzMemo = [NaN, null];
+// How well signal strength places things here (localize.py check): Home's badge, the Map's line
+function renderPlaceCheck(sel, badge) {
+  const e = $(sel);
+  if (!e || !window.AckMap || !window.AckMap.placeCheckText) return;
+  const c = slow && slow.loc_check, t = window.AckMap.placeCheckText();
+  e.hidden = !t;
+  if (!t) return;
+  const txt = badge ? `placement ±${window.AckMap.placeCheckMean()}` : `${t}. Tap Accuracy to see each check on the map.`;
+  if (e.textContent !== txt) e.textContent = txt;
+  e.title = t + (c && c.env ? ` · this house: signal fades with n = ${c.env.n.toFixed(1)} (${c.env.pairs} board pairs)` : '');
+  e.classList.toggle('good', !!(c && c.mean_err !== null && c.mean_err <= 1.5));
+}
 // The Map's self-check (tools/selfcheck.py): how close the dot is when someone is right by a board
 function renderSelfCheck() {
   const c = slow && slow.selfcheck, e = $('#map-check');
@@ -1523,12 +1535,12 @@ function renderSlow() {
   const n = slow.network;
   $('#net').textContent = n && n.ap_list && n.ap_list.length ? `${n.ap_list.length} chosen access point${n.ap_list.length > 1 ? 's' : ''}`
     : n && n.name ? `${n.name}${n.how === 'default' ? '' : n.how === 'chosen' ? ' · chosen' : ''}` : '';
-  if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); if (window.Buzzer) window.Buzzer.home(); }
+  if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); if (window.Buzzer) window.Buzzer.home(); renderPlaceCheck('#ov-map-acc', true); }
   else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); if (window.Visits) window.Visits.page(); if (window.Night) window.Night.render(); }
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') drawTimeline();
   else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
-  else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); }
+  else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); renderPlaceCheck('#map-place'); }
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
   else if (page === 'settings') { if (window.Overview) window.Overview.rules(); if (window.Buzzer) window.Buzzer.settings(); if (window.Lights) window.Lights.settings(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }

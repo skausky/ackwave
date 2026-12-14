@@ -348,6 +348,56 @@ def presence_leds():
     assert d.command(dict(cmd='ledpres', pattern='breathe', color='#123456'))[0] and 'LEDPRES,breathe,123456' in sent
 
 
+def pi_places_radios():
+    """The Pi places what you haven't, from how loudly the placed boards hear it, inside the
+    area you drew (a page needn't be open); the check locates each placed board from the others."""
+    import math
+    import tempfile
+    from web import Dashboard
+    A_, B_, C_ = ('sat:' + mac(0xc4, 0x9e, 0x7e, i, i, i) for i in (1, 2, 3))
+    R, DEV, FAR = 'r:' + mac(0xaa, 0xbb, 0xcc, 1, 2, 3), mac(0x5c, 0xaa, 0xfd, 9, 9, 9), mac(0x5c, 0xaa, 0xfd, 7, 7, 7)
+    spots = {'hub': (0.0, 0.0), A_: (7.0, 0.5), B_: (0.5, 6.0), C_: (6.5, 6.5)}
+    d = Dashboard(State(60), send=[].append, settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    nodes = [dict(key=k, name=k[-5:], x=x, y=y, placed=True) for k, (x, y) in spots.items() if k != 'hub']
+    nodes += [dict(key=R, name='router', x=20.0, y=20.0, placed=False), dict(key=DEV, name='phone', x=0.0, y=0.0, placed=False),
+              dict(key='old:ap', name='old', x=1.0, y=1.0, placed=False)]
+    assert d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='House', x=-1.0, y=-1.0, w=9.0, h=9.0, watch=True)]))[0]
+    d._layout_at = -9.0
+    lvl = lambda a, b, P: round(P - 28 * math.log10(max(0.5, math.dist(a, b))), 1)
+    truth = {R: ((3.0, 2.0), -36.0), DEV: ((5.0, 5.0), -45.0)}
+    heard = {t: [[o, lvl(spots[o], spots[t], -42.0)] for o in spots if o != t] for t in spots}
+    for k, (p_, P) in truth.items():
+        heard[k] = [[o, lvl(spots[o], p_, P)] for o in spots]
+    d._hearings = lambda: heard
+    d.wv = dict(ends={DEV: {}})                                # the hub links to the phone
+    d._locate_step()
+    assert set(d.located) == {R, DEV}, d.located
+    for k, (p_, _P) in truth.items():
+        g = d.located[k]
+        assert math.dist((g['x'], g['y']), p_) < 1.0 and g['in_area'] and g['err_m'] < 3, (k, g)
+    c = d.loc_check
+    assert {r['key'] for r in c['rows']} == {'hub', A_, B_, C_} and c['mean_err'] < 1.0, c
+    assert c['env'] and abs(c['env']['n'] - 2.8) < 0.1
+    # a device nobody links to: not held inside the area
+    heard[FAR] = [[o, lvl(spots[o], (14.0, 3.0), -45.0)] for o in spots]
+    nodes.append(dict(key=FAR, name='far', x=0.0, y=0.0, placed=False))
+    d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='House', x=-1.0, y=-1.0, w=9.0, h=9.0, watch=True)]))
+    d._layout_at = -9.0
+    d._locate_at = d._heard_at = 0.0
+    d._locate_step()
+    assert FAR in d.located and not d.located[FAR]['in_area']
+    # placed by you: left alone; the router you placed joins the check
+    nodes = [dict(n, placed=True, x=3.0, y=2.0) if n['key'] == R else n for n in nodes]
+    assert d.map_save(dict(nodes=nodes, edits=['node:' + R]))[0]
+    d._layout_at = -9.0
+    d._locate_at = d._heard_at = 0.0
+    d._locate_step()
+    assert R not in d.located and any(r['key'] == R and r['err_m'] < 1.0 for r in d.loc_check['rows']), d.loc_check
+    v = d.slow_view() if hasattr(d, 'slow_view') else None
+    if v is not None:
+        assert 'located' in v and 'loc_check' in v
+
+
 def follow_network():
     """A new network for the hub: the other boards are told first through the
     hub (SATCMD), the hub switches once they confirmed or after the wait; a
@@ -774,6 +824,7 @@ if __name__ == '__main__':
     sat_links()
     quick_end_and_auto_links()
     presence_leds()
+    pi_places_radios()
     follow_network()
     poke_policy()
     wires_and_rules()

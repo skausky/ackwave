@@ -66,6 +66,8 @@ window.AckMap = (() => {
   let others = [];                          // the other boards (slow.map_boards): each a point with its router
   let demoPeople = [];                      // demo only: the simulated people's real spots
   let hearings = {};                        // slow.hearings: target key -> [[observer key, dBm]]
+  let located = {};                         // slow.located: the Pi's spot for each unplaced radio (localize.py)
+  let locCheck = null;                      // slow.loc_check: how far off that is where the real spot is known
   const heardAvg = new Map();               // 'target|observer' -> smoothed dBm
   let locAt = 0;
   let routersInfo = [];                     // the hub's routers (slow.routers): idx -> bssid, for naming
@@ -416,7 +418,10 @@ window.AckMap = (() => {
         n.auto = { x: n.fit.x, y: n.fit.y, a: 1, b: 1, rot: 0, heardBy: 0, floor: n.floor || M.hubFloor }; moved = true; continue;
       }
       if (n.hint && n.hint.r <= 1) { n.x = n.hint.x; n.y = n.hint.y; n.auto = null; continue; }   // your spot
-      const s = solveOne(key, n);
+      // the Pi's spot (localize.py: this house's own fading, inside the area you drew), else this page's own
+      const pl = located[key];
+      const s = pl ? { x: pl.x, y: pl.y, a: pl.err_m, b: pl.err_m, rot: 0, heardBy: pl.heard_by, floor: n.floor || M.hubFloor,
+        pi: true, warn: pl.warn || [], alt: pl.alt || null, inArea: !!pl.in_area } : solveOne(key, n);
       if (!s) { n.auto = null; continue; }
       // calm: a new estimate within half its own uncertainty is the same
       // place (signals wobble); past that it glides there
@@ -903,7 +908,7 @@ window.AckMap = (() => {
     drawToday();
     drawAcc();
     drawZones();
-    if (!simple()) { grid(); drawLikely(); drawHints(); } else softGrid();
+    if (!simple()) { grid(); drawLikely(); drawHints(); if (acc) drawPlaceCheck(); } else softGrid();
     // The Watch view (Home, with a watched area): beams from your boards into the
     // watched house that glow when they see motion, a cloud where they agree, and
     // nothing drawn for your own house. No pinpoint the data can't back.
@@ -1080,6 +1085,34 @@ window.AckMap = (() => {
       ctx.fillStyle = alpha(css('--accent'), 0.04); ctx.fill();
     }
     ctx.restore();
+  }
+  // The placement check (Accuracy on): each spot you know, where signal alone puts it
+  // (a ring, its error radius) and a dashed line back to the real spot
+  function drawPlaceCheck() {
+    if (!locCheck || !locCheck.rows) return;
+    ctx.save();
+    ctx.font = '600 11px system-ui, sans-serif';
+    for (const r of locCheck.rows) {
+      const [rx, ry] = r.real, [gx, gy] = r.got;
+      const col = r.err_m <= 1.5 ? css('--ok') || '#3ddc97' : r.err_m <= 3 ? css('--warn') || '#f5b041' : css('--motion');
+      ctx.strokeStyle = alpha(col, 0.9); ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(X(rx), Y(ry)); ctx.lineTo(X(gx), Y(gy)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(X(gx), Y(gy), Math.max(5, r.radius * M.view.s), 0, Math.PI * 2);
+      ctx.fillStyle = alpha(col, 0.08); ctx.fill(); ctx.strokeStyle = alpha(col, 0.6); ctx.lineWidth = 1; ctx.stroke();
+      ctx.beginPath(); ctx.arc(X(gx), Y(gy), 3, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+      ctx.fillStyle = col; ctx.textAlign = 'left';
+      ctx.fillText(`signal says here · off ${fmtLen(r.err_m)}`, X(gx) + 7, Y(gy) - 6);
+    }
+    ctx.restore();
+  }
+  // One line for the page: how well signal strength places things in this house
+  function placeCheckText() {
+    const rows = (locCheck && locCheck.rows) || [];
+    if (!rows.length) return '';
+    const worst = Math.max(...rows.map((r) => r.err_m));
+    const boards = rows.filter((r) => r.kind === 'board').length, routers = rows.length - boards;
+    return `Signal placement, checked on ${boards ? `${boards} board${boards > 1 ? 's' : ''}` : ''}${boards && routers ? ' and ' : ''}${routers ? `${routers} router${routers > 1 ? 's' : ''} you placed` : ''}: ` +
+      `off by ${fmtLen(locCheck.mean_err)} on average, ${fmtLen(worst)} at worst`;
   }
   // Where an auto-placed node probably is: a soft ellipse (about 1 sigma)
   function drawLikely() {
@@ -2170,8 +2203,10 @@ window.AckMap = (() => {
       if (n !== HUB && !n.board && targetRouter(n.key)) rows.push(routerWhere(n));
       if (n !== HUB && !n.placed && !n.hint && !(targetRouter(n.key) && watchZone())) {
         const au = n.auto;
-        rows.push(au ? `Placed automatically from ${au.heardBy} board${au.heardBy > 1 ? 's' : ''} that hear it, within about ${fmtLen(au.a)}`
-          + (au.heardBy === 1 ? ' (one board gives only a distance: place more boards to pin it down)' : au.heardBy === 2 ? ' (two boards: it could be the mirror spot)' : '')
+        rows.push(au ? `Placed automatically${au.pi ? ' by the Pi' : ''} from ${au.heardBy} board${au.heardBy > 1 ? 's' : ''} that hear it, within about ${fmtLen(au.a)}`
+          + (au.inArea ? ', inside the area you drew' : '')
+          + (au.pi && au.warn && au.warn.length ? ` (${au.warn[0]})`
+            : au.heardBy === 1 ? ' (one board gives only a distance: place more boards to pin it down)' : au.heardBy === 2 ? ' (two boards: it could be the mirror spot)' : '')
           + '. Drag it if you know better.'
           : 'Placed from its signal (rough): drag it to where it really is, or place the boards that hear it.');
       } else if (n !== HUB && n.placed && !n.board && !r.ap && !(targetRouter(n.key) && watchZone())) {
@@ -3208,7 +3243,7 @@ window.AckMap = (() => {
       if (slow && slow.wires) wireView = slow.wires;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; todayMap = slow.tracked.today || null; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
-      if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
+      if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {
         boardMotion = hubMoving(header);
         hubAct = header.activity && header.activity.pct !== undefined ? header.activity.pct / 100 : null;
@@ -3257,6 +3292,8 @@ window.AckMap = (() => {
     _nodeRef: (k) => M.nodes.get(k),             // tests: one node itself
     zoomBy(k) { if (M.view) { zoomAt(W / 2, H / 2, k); homeTouched = true; } },   // Home's + / − buttons
     refit() { homeTouched = false; viewByUser = false; fit(); },                   // Home's fit button
+    placeCheckText,
+    placeCheckMean: () => (locCheck && locCheck.rows && locCheck.rows.length ? fmtLen(locCheck.mean_err) : ''),
     setDetails: (on) => { homeDetails = !!on; heatKey = ''; dirty = true; },
     setToday: (on) => { showToday = !!on; dirty = true; },
     viewFlags: () => ({ details: homeDetails, today: showToday }),

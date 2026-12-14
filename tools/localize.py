@@ -216,10 +216,11 @@ def anchors_of(layout):
     return out
 
 
-def check(layout, hearings):
+def check(layout, hearings, area=None):
     """Every target whose real spot is known, located from the others as if it weren't:
     each placed board (and the hub) from the rest, and each router you placed yourself.
-    Returns dict(env, rows=[dict(key, kind, real, got, err_m, radius, resid, warn)], mean_err)."""
+    area: the area you drew around the house (dict x, y, w, h): searched inside it, like the
+    live placement. Returns dict(env, rows=[dict(key, kind, real, got, err_m, radius, resid, warn)], mean_err)."""
     floor_h, hub_floor = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1
     anchors = anchors_of(layout)
     targets = [(k, 'board', a) for k, a in anchors.items()]
@@ -241,7 +242,9 @@ def check(layout, hearings):
             continue
         got = solve(obs, env, floor_h, hub_floor, floor=real.get('floor'),
                     p0=None if kind == 'board' else (env['A'] if env else None),
-                    sigma_p=SIGMA_P_BOARD if kind == 'board' else SIGMA_P)
+                    sigma_p=SIGMA_P_BOARD if kind == 'board' else SIGMA_P,
+                    box=area if area and area['x'] <= real['x'] <= area['x'] + area['w']
+                    and area['y'] <= real['y'] <= area['y'] + area['h'] else None)
         if not got:
             continue
         err = math.dist((got['x'], got['y']), (real['x'], real['y']))

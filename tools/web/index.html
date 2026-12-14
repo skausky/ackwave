@@ -50,13 +50,13 @@
     <article class="card ov-close" id="ov-close" hidden></article>
     <article class="card ov-trips" id="ov-trips" hidden></article>
     <div class="card ov-head quiet" id="ov-head"></div>
-    <div class="ov-boards" id="ov-boards"></div>
     <article class="card ov-map-card" id="ov-map-card">
       <div class="card-head"><h2>Live map <span class="muted small">where your boards see someone</span></h2>
-        <a href="#/map" class="small">Edit the map →</a></div>
+        <span class="map-acc" id="ov-map-acc" hidden></span><a href="#/map" class="small">Edit the map →</a></div>
       <div class="ov-map-slot" id="ov-map-slot"><div class="ov-map-zoom"><button type="button" id="ovm-in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" id="ovm-out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" id="ovm-fit" title="Back to all your boards" aria-label="Fit to your boards">⤢</button></div></div>
-      <div class="ov-map-legend muted small"><span class="ov-map-how">drag (two fingers on a phone) to move · Ctrl + scroll or pinch to zoom · boards don't move here</span><span><i class="lg-cone"></i>where a board listens (red: it sees motion)</span><span><i class="lg-dot"></i>someone, placed by two or more boards</span><span><i class="lg-still"></i>probably still there (its board saw motion, then went quiet)</span></div>
+      <div class="ov-map-legend muted small"><span class="ov-map-how">drag (two fingers on a phone) to move · Ctrl + scroll or pinch to zoom · boards don't move here</span><span><i class="lg-cone"></i>where a board listens (red: the board itself sees motion, the surest sign)</span><span><i class="lg-dot"></i>someone, placed by two or more boards</span><span><i class="lg-still"></i>probably still there (its board saw motion, then went quiet)</span></div>
     </article>
+    <div class="ov-boards" id="ov-boards"></div>
     <article class="card vs-card mo-card" id="mo-home-card" hidden>
       <div class="card-head"><h2>Walks · last 12 hours <span class="muted small" id="mo-home-sum"></span></h2><a href="#/log" class="small">Name a walk →</a></div>
       <div class="vs-list" id="mo-home-list"></div>
@@ -398,6 +398,7 @@
           </div>
         </div>
         <p class="map-check small" id="map-check"></p>
+        <p class="map-check small" id="map-place" hidden></p>
         <details class="muted small map-howto"><summary>How to read the map</summary><p class="cap">Every board (squares), router and poked device (dots), and each link between them. The glow is where a person changes that link's signal, an estimate: strongest inside the thin outline (the 1st Fresnel zone, drawn to scale), fading outward as reflections carry the change around the room, and strong right next to either end. It pulses red while that link sees motion. Walls and furniture bend it. While there is motion, a red haze with a dashed ring shows where it most likely is: every link votes by how strongly it sees motion (yes here, or not here), and a link whose far end is only estimated votes more vaguely, so the ring widens rather than guess. Place the hub and your boards (drag the squares) and aim each one: drag the arrow by its square to the way it faces (its antenna hears best ahead, least through the wall behind). Routers are optional: place any you know; the others are guessed roughly, and the tracking leans on the boards. Pinch or scroll to zoom, drag empty space to pan: the view stays where you leave it.</p></details>
         <p class="small acc-note" id="acc-note" hidden></p>
         <div class="map-stage"><canvas id="map-cv"></canvas><div class="overlay" id="map-msg"></div>
