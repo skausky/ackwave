@@ -1,0 +1,99 @@
+"""localize.py: the house's fading fitted from the boards, a spot from signal strength, the check."""
+import math
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from localize import check, fit_env, geometry_warnings, solve  # noqa: E402
+
+N, A, P_R = 2.8, -42.0, -36.0
+
+
+def level(a, b, P, rng=None, sd=0.0):
+    d = max(0.5, math.dist((a['x'], a['y']), (b['x'], b['y'])))
+    return round(P - 10 * N * math.log10(d) + (rng.normal(0, sd) if rng is not None else 0.0), 1)
+
+
+def house(rng=None, sd=0.0, router=(3.0, 2.0)):
+    boards = {'hub': dict(key='hub', x=0.0, y=0.0), 'sat:a': dict(key='sat:a', x=7.0, y=0.5),
+              'sat:b': dict(key='sat:b', x=0.5, y=6.0), 'sat:c': dict(key='sat:c', x=6.5, y=6.5)}
+    hearings = {}
+    for t, ta in boards.items():                 # boards hear each other (both ways)
+        hearings[t] = [[o, level(oa, ta, A, rng, sd)] for o, oa in boards.items() if o != t]
+    r = dict(x=router[0], y=router[1])
+    hearings['r:x'] = [[o, level(oa, r, P_R, rng, sd)] for o, oa in boards.items()]
+    layout = dict(floor_h=3.0, hub_floor=1, nodes=[dict(key=k, x=a['x'], y=a['y'], placed=True) for k, a in boards.items() if k != 'hub']
+                  + [dict(key='r:x', x=router[0], y=router[1], placed=True)])
+    return boards, hearings, layout
+
+
+def main():
+    boards, hearings, layout = house()
+    env = fit_env(boards, hearings)
+    assert env and abs(env['n'] - N) < 0.05 and abs(env['A'] - A) < 0.5 and env['rms'] < 0.2, env
+    assert fit_env({'hub': boards['hub'], 'sat:a': boards['sat:a']}, hearings) is None, "one pair can't fit"
+    # exact levels: the exact spot
+    obs = [(boards[o], r) for o, r in hearings['r:x']]
+    got = solve(obs, env, p0=env['A'])
+    assert math.dist((got['x'], got['y']), (3.0, 2.0)) <= 0.25 and got['err_m'] < 1.5, got
+    assert got['heard_by'] == 4 and all(abs(v) < 0.5 for v in got['resid'].values()), got
+    # with no area, a louder radio far outside fits nearly as well: said, with that spot
+    assert got['alt'] and math.dist(got['alt'], (3.0, 2.0)) > 5 and any('another spot' in w for w in got['warn']), got
+    # in the area you drew around the house: that far spot is ruled out
+    zone = dict(x=-1.0, y=-1.0, w=9.0, h=9.0)
+    inz = solve(obs, env, p0=env['A'], box=zone)
+    assert math.dist((inz['x'], inz['y']), (3.0, 2.0)) <= 0.25 and inz['alt'] is None and inz['warn'] == [], inz
+    assert solve(obs, env, box=dict(x=0, y=0, w=0, h=0)) is None
+    # noisy levels (6 dB of indoor scatter): still near, and the error radius says how near
+    errs, inside = [], 0
+    for seed in range(20):
+        b, h, _l = house(np.random.default_rng(seed), 6.0)
+        g = solve([(b[o], r) for o, r in h['r:x']], fit_env(b, h), box=dict(x=-1.0, y=-1.0, w=9.0, h=9.0))
+        e = math.dist((g['x'], g['y']), (3.0, 2.0))
+        errs.append(e)
+        inside += e <= 2 * g['err_m']
+    assert np.median(errs) < 3.0, errs
+    assert inside >= 14, f"the radius should cover the real spot most of the time ({inside}/20)"
+    # the check: every board from the others, and the placed router
+    c = check(layout, hearings)
+    keys = {r['key'] for r in c['rows']}
+    assert keys == {'hub', 'sat:a', 'sat:b', 'sat:c', 'r:x'}, keys
+    assert all(r['err_m'] < 1.0 for r in c['rows']), c['rows']
+    assert c['mean_err'] < 0.6 and c['env']['pairs'] == 12
+    rr = next(r for r in c['rows'] if r['key'] == 'r:x')
+    assert rr['kind'] == 'router' and rr['real'] == [3.0, 2.0] and set(rr['resid']) == {'hub', 'sat:a', 'sat:b', 'sat:c'}
+    # an unplaced router is not checked (its real spot isn't known)
+    layout2 = dict(layout, nodes=[dict(n, placed=False) if n['key'] == 'r:x' else n for n in layout['nodes']])
+    assert 'r:x' not in {r['key'] for r in check(layout2, hearings)['rows']}
+    # what the layout can't tell
+    line = [dict(x=float(i), y=0.05 * i) for i in range(4)]
+    assert any('in a line' in w for w in geometry_warnings(line, 1.0, 3.0))
+    assert any('mirror' in w for w in geometry_warnings(line[:2], 0.5, 1.0))
+    assert any('one board' in w for w in geometry_warnings(line[:1]))
+    sq = [dict(x=0.0, y=0.0), dict(x=6.0, y=0.0), dict(x=0.0, y=6.0), dict(x=6.0, y=6.0)]
+    assert geometry_warnings(sq, 3.0, 3.0) == []
+    assert any('outside' in w for w in geometry_warnings(sq, 12.0, 3.0))
+    far_obs = [(boards[o], level(boards[o], dict(x=14.0, y=3.0), P_R)) for o in boards]
+    far = solve(far_obs, env, p0=P_R, sigma_p=1.0)              # its power known: the spot outside
+    assert math.dist((far['x'], far['y']), (14.0, 3.0)) < 1.0 and any('outside' in w for w in far['warn']), far
+    vague = solve(far_obs, env, p0=env['A'])                     # its power a guess: said, not hidden
+    assert vague['err_m'] > 2 and any('look alike' in w for w in vague['warn']), vague
+    # floors: a board upstairs, the fit measures the floor's loss when pairs cross floors
+    up = {k: dict(a, floor=2 if k in ('sat:b', 'sat:c') else 1) for k, a in boards.items()}
+    h2 = {}
+    for t, ta in up.items():
+        h2[t] = []
+        for o, oa in up.items():
+            if o == t:
+                continue
+            d = math.dist((oa['x'], oa['y'], (oa['floor'] - 1) * 3), (ta['x'], ta['y'], (ta['floor'] - 1) * 3))
+            h2[t].append([o, A - 10 * N * math.log10(d) - 14.0 * abs(oa['floor'] - ta['floor'])])
+    e2 = fit_env(up, h2)
+    assert e2['measured_lf'] and abs(e2['lf'] - 14.0) < 0.5 and abs(e2['n'] - N) < 0.1, e2
+    print('LOCALIZE TESTS PASSED')
+
+
+if __name__ == '__main__':
+    main()

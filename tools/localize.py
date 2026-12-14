@@ -1,0 +1,252 @@
+"""Where a radio is, from how loudly the placed boards hear it (signal strength,
+dBm), and how far off that is where the real spot is known.
+
+Display and experiment only: nothing here changes a motion verdict.
+
+The model (log-distance fading, the Map page's):
+    dBm = P - 10 n log10(d) - lf * floors between + the board's facing gain
+P: the target's level at 1 m (unknown, solved per spot with a soft prior);
+n: how fast signal fades in this house and lf what a floor costs, both fitted
+from the placed boards hearing each other (fit_env), never assumed.
+
+solve() scores a grid of spots by the least-squares misfit of every board's
+level, takes the best, and gives an error radius from how flat the misfit is
+around it. check() locates every target whose real spot is known (each placed
+board from the others, a router you placed at its real spot) and reports the
+error in metres and each board's residual.
+"""
+import math
+
+import numpy as np
+
+FADE_N0, FLOOR_DB0 = 3.0, 10.0   # until fitted: indoor fading, a floor's loss
+SIGMA_DB = 6.0                   # a level's scatter indoors (walls, people, fading), until measured
+SIGMA_MIN, SIGMA_MAX = 2.0, 10.0 # the measured scatter (the boards' pairs' rms) kept within these
+SIGMA_P = 15.0                   # how far a target's power may be from typical
+SIGMA_P_BOARD = 6.0              # a board sends like the others: its power is known better
+BACK = 0.45                      # a board's back: 45 % of the amplitude (track.BACK)
+STEP = 0.25                      # the grid (m)
+PAD = 8.0                        # how far beyond the boards the grid reaches (m)
+CUT = 6.0                        # the region around the best spot: misfit within this of it (~95 %)
+ALT_CUT = 3.0                    # a spot apart from it this close to the best is said as another answer
+LINE_RATIO = 0.15                # boards this close to a line (thin / long spread) can't tell sides
+
+
+def gain_db(a, px, py):
+    """A board's antenna pattern towards (px, py) in dB: 0 ahead, about -7 behind."""
+    f = a.get('facing')
+    if f is None:
+        return np.zeros_like(np.asarray(px, dtype=float))
+    dx, dy = np.asarray(px, dtype=float) - a['x'], np.asarray(py, dtype=float) - a['y']
+    c = np.cos(np.arctan2(dy, dx) - f)
+    g = BACK + (1 - BACK) * ((1 + c) / 2) ** 1.5
+    return np.where(dx * dx + dy * dy < 0.09, 0.0, 20 * np.log10(g))
+
+
+def _z(a, floor_h, hub_floor):
+    return ((a.get('floor') or hub_floor) - 1) * floor_h
+
+
+def fit_env(anchors, hearings, floor_h=3.0, hub_floor=1, skip=()):
+    """The house's fading from boards whose spots you know hearing each other:
+    least squares for A (a board's level at 1 m), n and, when some pairs cross
+    floors, lf. anchors: {key: dict(x, y, floor, facing)}; hearings: {target:
+    [[observer, dBm], ...]}; skip: keys left out (the target of a check).
+    Returns dict(A, n, lf, pairs, rms, measured_lf) or None (too few pairs)."""
+    rows = []
+    for t, obs in hearings.items():
+        if t in skip or t not in anchors:
+            continue
+        ta = anchors[t]
+        for by, dbm in obs:
+            if by in skip or by not in anchors or by == t:
+                continue
+            a = anchors[by]
+            d = math.dist((a['x'], a['y'], _z(a, floor_h, hub_floor)), (ta['x'], ta['y'], _z(ta, floor_h, hub_floor)))
+            if d < 0.5:
+                continue
+            g = float(gain_db(a, ta['x'], ta['y'])) + float(gain_db(ta, a['x'], a['y']))
+            fl = abs((a.get('floor') or hub_floor) - (ta.get('floor') or hub_floor))
+            rows.append((dbm - g, d, fl))
+    if len(rows) < 3 or len({round(d) for _r, d, _f in rows}) < 2:
+        return None
+    cross = sum(1 for *_x, fl in rows if fl) and len(rows) >= 4
+    X = np.array([[1, -10 * math.log10(d)] + ([-fl] if cross else []) for _r, d, fl in rows])
+    y = np.array([r + (0 if cross else FLOOR_DB0 * fl) for r, _d, fl in rows])
+    sol, *_ = np.linalg.lstsq(X, y, rcond=None)
+    n = float(min(5.0, max(1.6, sol[1])))
+    lf = float(min(25.0, max(0.0, sol[2]))) if cross else FLOOR_DB0
+    A = float(np.mean([r + 10 * n * math.log10(d) + lf * fl for r, d, fl in rows]))
+    res = [r - (A - 10 * n * math.log10(d) - lf * fl) for r, d, fl in rows]
+    return dict(A=A, n=n, lf=lf, pairs=len(rows), rms=float(np.sqrt(np.mean(np.square(res)))), measured_lf=bool(cross))
+
+
+def _hull_contains(pts, x, y):
+    """(x, y) inside the convex hull of pts (3 or more), with a little slack."""
+    P = sorted(set(pts))
+    if len(P) < 3:
+        return False
+    cross = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for p in P:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(P):
+        while len(hi) >= 2 and cross(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    h = lo[:-1] + hi[:-1]
+    if len(h) < 3:
+        return False
+    return all(cross(h[i], h[(i + 1) % len(h)], (x, y)) >= -0.5 for i in range(len(h)))
+
+
+def geometry_warnings(anchors, x=None, y=None):
+    """What the boards' layout can't tell: too few, in a line, the spot outside them."""
+    pts = [(a['x'], a['y']) for a in anchors]
+    out = []
+    if len(pts) < 2:
+        out.append('one board: only a distance, no direction')
+    elif len(pts) == 2:
+        out.append('two boards: it could be the mirror spot across their line')
+    else:
+        c = np.array(pts) - np.mean(pts, axis=0)
+        sv = np.linalg.svd(c, compute_uv=False)
+        if sv[0] > 0 and sv[-1] / sv[0] < LINE_RATIO:
+            out.append('the boards are nearly in a line: sides of that line look alike')
+        elif x is not None and not _hull_contains(pts, x, y):
+            out.append('outside the boards: the distance is surer than the direction')
+    return out
+
+
+def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=SIGMA_P, step=STEP, box=None):
+    """One target from its levels: obs = [(anchor dict(key, x, y, floor, facing), dBm), ...].
+    env: fit_env's answer (or the defaults); floor: the target's floor (None: the hub's);
+    p0: its likely level at 1 m (None: the boards' own, env A); box: dict(x, y, w, h), the
+    area it must be in (the house you drew around the router: far spots that fit by a
+    louder power are ruled out).
+    Returns dict(x, y, err_m, resid {key: dB}, P, heard_by, warn) or None."""
+    obs = [(a, float(r)) for a, r in obs if r is not None]
+    if not obs:
+        return None
+    n = env['n'] if env else FADE_N0
+    lf = env['lf'] if env else FLOOR_DB0
+    A = env['A'] if env else -40.0
+    p0 = A if p0 is None else p0
+    tf = floor or hub_floor
+    xs, ys = [a['x'] for a, _r in obs], [a['y'] for a, _r in obs]
+    if box:
+        gx = np.arange(box['x'] + step / 2, box['x'] + box['w'], step)
+        gy = np.arange(box['y'] + step / 2, box['y'] + box['h'], step)
+    else:
+        gx = np.arange(min(xs) - PAD, max(xs) + PAD + 1e-9, step)
+        gy = np.arange(min(ys) - PAD, max(ys) + PAD + 1e-9, step)
+    if not len(gx) or not len(gy):
+        return None
+    PX, PY = np.meshgrid(gx, gy)
+    tz = (tf - 1) * floor_h
+    sd = min(SIGMA_MAX, max(SIGMA_MIN, env['rms'])) if env and env.get('rms') is not None else SIGMA_DB
+    wm, wp = 1 / sd ** 2, 1 / sigma_p ** 2       # this house's own scatter: the error radius means what it says
+    L = []                                       # each board's loss to every spot (dB)
+    for a, _r in obs:
+        d = np.sqrt((PX - a['x']) ** 2 + (PY - a['y']) ** 2 + (tz - _z(a, floor_h, hub_floor)) ** 2)
+        L.append(10 * n * np.log10(np.maximum(0.5, d)) + lf * abs(tf - (a.get('floor') or hub_floor)) - gain_db(a, PX, PY))
+    R = np.array([r for _a, r in obs])[:, None, None]
+    L = np.array(L)
+    P = ((R + L).sum(0) * wm + p0 * wp) / (len(obs) * wm + wp)   # its power at each spot, solved
+    J = ((R - (P[None] - L)) ** 2).sum(0) * wm + (P - p0) ** 2 * wp
+    i = np.unravel_index(np.argmin(J), J.shape)
+    bx, by, jb = float(PX[i]), float(PY[i]), float(J[i])
+    # the error radius: the likely spots around the best one (the region joined to it), and a
+    # second region apart from it that fits nearly as well said as such, not blurred into one circle
+    near = _region(J - jb < CUT, i)
+    w = np.where(near, np.exp(-(J - jb) / 2), 0.0)
+    w /= w.sum()
+    spread = float(np.sqrt((w * ((PX - bx) ** 2 + (PY - by) ** 2)).sum()))
+    alt = None
+    far = (J - jb < ALT_CUT) & ~_region(J - jb < CUT, i, grow=2)
+    if far.any():
+        j = np.unravel_index(np.argmin(np.where(far, J, np.inf)), J.shape)
+        alt = [round(float(PX[j]), 2), round(float(PY[j]), 2)]
+    res = {}
+    for k, (a, r) in enumerate(obs):             # each board's misfit there (both directions averaged)
+        res.setdefault(a.get('key', str(k)), []).append(r - float(P[i] - L[k][i]))
+    resid = {k: round(float(np.mean(v)), 1) for k, v in res.items()}
+    warn = geometry_warnings([a for a, _r in obs], bx, by)
+    if box and any(w.startswith('outside the boards') for w in warn):
+        warn = [w for w in warn if not w.startswith('outside the boards')] + ['in the area you drew, outside the boards: the distance is surer than the direction']
+    span = max(max(xs) - min(xs), max(ys) - min(ys), 1.0)
+    if spread > 0.4 * span:                      # a far loud radio and a near quiet one look alike
+        warn.append('loud and far or quiet and near look alike here: anywhere in a wide area')
+    if alt:
+        warn.append('another spot fits nearly as well (a louder radio farther away, or a quieter one nearer)')
+    return dict(x=round(bx, 2), y=round(by, 2), err_m=round(max(spread, step / 2), 2), resid=resid,
+                P=round(float(P[i]), 1), heard_by=len(obs), warn=warn, alt=alt)
+
+
+def _region(mask, i, grow=0):
+    """The cells of mask joined to cell i (4 neighbours), grown by grow more cells."""
+    comp = np.zeros_like(mask)
+    if not mask[i]:
+        return comp
+    comp[i] = True
+    while True:
+        g = comp.copy()
+        g[1:] |= comp[:-1]; g[:-1] |= comp[1:]; g[:, 1:] |= comp[:, :-1]; g[:, :-1] |= comp[:, 1:]
+        g &= mask
+        if (g == comp).all():
+            break
+        comp = g
+    for _ in range(grow):
+        g = comp.copy()
+        g[1:] |= comp[:-1]; g[:-1] |= comp[1:]; g[:, 1:] |= comp[:, :-1]; g[:, :-1] |= comp[:, 1:]
+        comp = g
+    return comp
+
+
+def anchors_of(layout):
+    """The spots you know: the hub (at 0, 0 unless placed otherwise) and every board you placed."""
+    hub_floor = layout.get('hub_floor') or 1
+    out = {'hub': dict(key='hub', x=0.0, y=0.0, floor=hub_floor, facing=layout.get('hub_facing'))}
+    for n in layout.get('nodes', []):
+        if n.get('key', '').startswith('sat:') and n.get('placed'):
+            out[n['key']] = dict(key=n['key'], x=float(n['x']), y=float(n['y']), floor=n.get('floor') or hub_floor,
+                                 facing=n.get('facing'))
+    return out
+
+
+def check(layout, hearings):
+    """Every target whose real spot is known, located from the others as if it weren't:
+    each placed board (and the hub) from the rest, and each router you placed yourself.
+    Returns dict(env, rows=[dict(key, kind, real, got, err_m, radius, resid, warn)], mean_err)."""
+    floor_h, hub_floor = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1
+    anchors = anchors_of(layout)
+    targets = [(k, 'board', a) for k, a in anchors.items()]
+    for n in layout.get('nodes', []):
+        k = n.get('key', '')
+        if n.get('placed') and (k.startswith('r:') or k.startswith('ap:')):
+            targets.append((k, 'router', dict(key=k, x=float(n['x']), y=float(n['y']), floor=n.get('floor') or hub_floor)))
+    rows = []
+    for k, kind, real in targets:
+        others = {kk: a for kk, a in anchors.items() if kk != k}
+        env = fit_env(others, hearings, floor_h, hub_floor)
+        obs = [(others[by], dbm) for by, dbm in hearings.get(k, []) if by in others]
+        # a board answers too: what it hears of the others says as much as what they hear of it
+        if kind == 'board':
+            for by, lst in hearings.items():
+                if by in others:
+                    obs += [(others[by], dbm) for o, dbm in lst if o == k]
+        if len({a['key'] for a, _r in obs}) < 2:
+            continue
+        got = solve(obs, env, floor_h, hub_floor, floor=real.get('floor'),
+                    p0=None if kind == 'board' else (env['A'] if env else None),
+                    sigma_p=SIGMA_P_BOARD if kind == 'board' else SIGMA_P)
+        if not got:
+            continue
+        err = math.dist((got['x'], got['y']), (real['x'], real['y']))
+        rows.append(dict(key=k, kind=kind, real=[round(real['x'], 2), round(real['y'], 2)], got=[got['x'], got['y']],
+                         err_m=round(err, 2), radius=got['err_m'], resid=got['resid'], warn=got['warn'],
+                         heard_by=len({a['key'] for a, _r in obs})))
+    env = fit_env(anchors, hearings, floor_h, hub_floor)
+    return dict(env=env, rows=rows, mean_err=round(float(np.mean([r['err_m'] for r in rows])), 2) if rows else None)
