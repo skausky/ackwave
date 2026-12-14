@@ -665,9 +665,10 @@
       </div>
       <details class="how"><summary>How this works</summary><p>Pick your own router: <b>Watch</b> uses every access point with that name on the board's channel. To combine several routers (any names), tick their access points instead. The board listens on one channel, so set those routers to the same 2.4 GHz channel in their own settings. The board only listens and never joins, so no password is needed. The choice is saved on the board, which restarts and recalibrates (about 15 s).</p></details>
     </section>
-    <h2 class="group-h">Display<span>time zone and clock</span></h2>
+    <h2 class="group-h">Display<span>light or dark, time zone and clock</span></h2>
     <article class="card" id="tz-card">
-      <div class="card-head"><h2>Time <span class="muted small">the zone and clock every page, alert and log uses</span></h2></div>
+      <div class="card-head"><h2>Display <span class="muted small">the theme on this browser; the zone and clock every page, alert and log uses</span></h2></div>
+      <div class="led-row"><span>Theme</span><div class="seg theme-seg" id="theme-seg"><button type="button" data-t="auto">Automatic</button><button type="button" data-t="light">Light</button><button type="button" data-t="dark">Dark</button></div></div>
       <div class="led-row"><span>Zone</span><select id="tz-sel" aria-label="Time zone"></select></div>
       <div class="led-row"><span>Clock</span><select id="clock-sel" aria-label="Clock"><option value="auto">Automatic</option><option value="12">12-hour (3:05 PM)</option><option value="24">24-hour (15:05)</option></select></div>
       <p class="muted small" id="tz-now"></p>

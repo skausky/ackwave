@@ -23,7 +23,11 @@ window.AckMap = (() => {
     const n = performance.now();
     if (n - cssAt > 2000) { cssMemo.clear(); cssAt = n; }
     let x = cssMemo.get(v);
-    if (x === undefined) { x = getComputedStyle(document.documentElement).getPropertyValue(v).trim(); cssMemo.set(v, x); }
+    if (x === undefined) {                 // from the map's own box: it stays dark in the light theme too
+      let at = document.documentElement;
+      try { if (cv && cv.parentElement) at = cv.parentElement; } catch (e) { /* not made yet */ }
+      x = getComputedStyle(at).getPropertyValue(v).trim(); cssMemo.set(v, x);
+    }
     return x;
   };
   const $ = (s) => document.querySelector(s);

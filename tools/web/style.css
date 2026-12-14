@@ -1489,3 +1489,224 @@ label.led-row { grid-template-columns: 110px auto minmax(0, 1fr); }
 @media (min-width: 1100px) { .ov-map-slot, .ov-map-slot .map-stage { height: min(62vh, 680px); } }
 .lt-part > .switch.lt-label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; margin: 0; }
 .lt-part > .switch.lt-label > span:last-child { white-space: nowrap; }
+
+
+/* =====================================================================
+   Design system (2026-12-13). One set of tokens for every page, in light
+   and dark. Light follows the system unless Settings > Display picks one
+   (html[data-theme]). The map and the web of links stay dark in both: a
+   radar screen, its glows and heat drawn for it. Type: 11.5 / 13 / 14.5 /
+   17 / 22 / 26 px; space: 4 8 12 16 24 32. State colours always come with
+   a word, never colour alone.
+   ===================================================================== */
+:root {
+  --bg: #070a0f;
+  --card: rgba(20, 27, 36, .72);
+  --card2: rgba(28, 37, 48, .78);
+  --line: rgba(160, 190, 220, .09);
+  --grid: rgba(120, 160, 200, .06);
+  --fg: #e9eef4;
+  --muted: #8794a5;
+  --text-2: #a7b3c2;
+  --accent: #39e1d9;
+  --accent-soft: rgba(57, 225, 217, .14);
+  --accent-glow: rgba(57, 225, 217, .35);
+  --motion: #ff5d55;
+  --still: #3ecf8e;
+  --ok: #3ecf8e;
+  --warn: #ffb547;
+  --brief: #ffb547;
+  --present: #b18cff;
+  --empty: #5b6878;
+  --scan: #9aa5b8;
+  --cal: #7d8794;
+  --long: #f2f4f7;
+  --blue: #4ea8ff;
+  --surface-hover: #222b36;
+  --line-strong: #34404d;
+  --control: rgba(10, 14, 19, .6);
+  --control-line: rgba(160, 190, 220, .14);
+  --seg-bg: rgba(10, 14, 19, .45);
+  --seg-on: #2a3542;
+  --track: #2a3542;
+  --knob-on: #04211f;
+  --on-accent: #061113;
+  --scrim: rgba(0, 0, 0, .65);
+  --popover: #18202b;
+  --topbar: rgba(7, 10, 15, .78);
+  --navbar: rgba(13, 17, 22, .96);
+  --nav-on: #1e2731;
+  --thead: rgba(18, 24, 33, .95);
+  --card-hi: rgba(255, 255, 255, .035);
+  --card-shadow: inset 0 1px 0 rgba(255, 255, 255, .045), 0 18px 40px -24px rgba(0, 0, 0, .8);
+  --glow-1: rgba(57, 225, 217, .07);
+  --glow-2: rgba(78, 168, 255, .05);
+  --fs-xs: 11.5px; --fs-sm: 13px; --fs-md: 14.5px; --fs-lg: 17px; --fs-xl: 22px; --fs-2xl: 26px;
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+  --bg: #f4f6f9;
+  --card: #ffffff;
+  --card2: #eef2f6;
+  --line: #dde3ea;
+  --grid: #e7ecf1;
+  --fg: #121821;
+  --muted: #5a6676;
+  --text-2: #3b4654;
+  --accent: #08766f;
+  --accent-soft: rgba(8, 118, 111, .10);
+  --accent-glow: rgba(8, 118, 111, .25);
+  --motion: #c9302a;
+  --still: #12805a;
+  --ok: #12805a;
+  --warn: #a85f00;
+  --brief: #a85f00;
+  --present: #6d45c8;
+  --empty: #6f7c8b;
+  --scan: #5f6b7c;
+  --cal: #5f6b7c;
+  --long: #121821;
+  --blue: #1d66c4;
+  --surface-hover: #e4e9ef;
+  --line-strong: #c5cfda;
+  --control: #ffffff;
+  --control-line: #cdd6e0;
+  --seg-bg: #eef2f6;
+  --seg-on: #ffffff;
+  --track: #c3ccd7;
+  --knob-on: #ffffff;
+  --knob-off: #ffffff;
+  --on-accent: #ffffff;
+  --scrim: rgba(20, 28, 38, .45);
+  --popover: #ffffff;
+  --topbar: rgba(244, 246, 249, .86);
+  --navbar: rgba(255, 255, 255, .96);
+  --nav-on: #e3f2f1;
+  --thead: #f3f6f9;
+  --card-hi: rgba(255, 255, 255, 0);
+  --card-shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 10px 28px -18px rgba(16, 24, 40, .22);
+  --glow-1: rgba(8, 118, 111, .05);
+  --glow-2: rgba(29, 102, 196, .04);
+  color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f4f6f9;
+  --card: #ffffff;
+  --card2: #eef2f6;
+  --line: #dde3ea;
+  --grid: #e7ecf1;
+  --fg: #121821;
+  --muted: #5a6676;
+  --text-2: #3b4654;
+  --accent: #08766f;
+  --accent-soft: rgba(8, 118, 111, .10);
+  --accent-glow: rgba(8, 118, 111, .25);
+  --motion: #c9302a;
+  --still: #12805a;
+  --ok: #12805a;
+  --warn: #a85f00;
+  --brief: #a85f00;
+  --present: #6d45c8;
+  --empty: #6f7c8b;
+  --scan: #5f6b7c;
+  --cal: #5f6b7c;
+  --long: #121821;
+  --blue: #1d66c4;
+  --surface-hover: #e4e9ef;
+  --line-strong: #c5cfda;
+  --control: #ffffff;
+  --control-line: #cdd6e0;
+  --seg-bg: #eef2f6;
+  --seg-on: #ffffff;
+  --track: #c3ccd7;
+  --knob-on: #ffffff;
+  --knob-off: #ffffff;
+  --on-accent: #ffffff;
+  --scrim: rgba(20, 28, 38, .45);
+  --popover: #ffffff;
+  --topbar: rgba(244, 246, 249, .86);
+  --navbar: rgba(255, 255, 255, .96);
+  --nav-on: #e3f2f1;
+  --thead: #f3f6f9;
+  --card-hi: rgba(255, 255, 255, 0);
+  --card-shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 10px 28px -18px rgba(16, 24, 40, .22);
+  --glow-1: rgba(8, 118, 111, .05);
+  --glow-2: rgba(29, 102, 196, .04);
+  color-scheme: light;
+}
+/* the map and the web of links: always dark */
+.map-stage, .ov-web, .map-dark, .ov-map-zoom, .ov-map-slot {
+  --bg: #070a0f;
+  --card: rgba(20, 27, 36, .72);
+  --card2: rgba(28, 37, 48, .78);
+  --line: rgba(160, 190, 220, .09);
+  --grid: rgba(120, 160, 200, .06);
+  --fg: #e9eef4;
+  --muted: #8794a5;
+  --text-2: #a7b3c2;
+  --accent: #39e1d9;
+  --accent-soft: rgba(57, 225, 217, .14);
+  --accent-glow: rgba(57, 225, 217, .35);
+  --motion: #ff5d55;
+  --still: #3ecf8e;
+  --ok: #3ecf8e;
+  --warn: #ffb547;
+  --brief: #ffb547;
+  --present: #b18cff;
+  --empty: #5b6878;
+  --scan: #9aa5b8;
+  --cal: #7d8794;
+  --long: #f2f4f7;
+  --blue: #4ea8ff;
+  --surface-hover: #222b36;
+  --line-strong: #34404d;
+  --control: rgba(10, 14, 19, .6);
+  --popover: #18202b;
+  color-scheme: dark;
+}
+
+/* the components, on the tokens */
+html, body { background: radial-gradient(1200px 700px at 70% -10%, var(--glow-1), transparent 60%),
+  radial-gradient(900px 600px at -10% 110%, var(--glow-2), transparent 60%), var(--bg); background-attachment: fixed; color: var(--fg); }
+.card { background: linear-gradient(180deg, var(--card-hi), transparent), var(--card); box-shadow: var(--card-shadow); }
+.top { background: var(--topbar); }
+.nav { background: var(--navbar); }
+.nav a.on { background: var(--nav-on); }
+button:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+.link:hover, .act-board:hover { border-color: var(--line-strong); }
+.tip { background: var(--popover); border-color: var(--line-strong); color: var(--fg); }
+.seg { background: var(--seg-bg); border-color: var(--control-line); }
+.seg button.on { background: var(--seg-on); }
+.switch .track { background: var(--track); }
+.switch .knob { background: var(--knob-off, var(--fg)); box-shadow: 0 1px 2px rgba(0, 0, 0, .18); }
+.switch input:checked + .track .knob { background: var(--knob-on); }
+input[type="checkbox"]:checked::after { background: var(--knob-on); }
+.ov-act.on { color: var(--on-accent); }
+button.primary:hover { background: var(--accent-soft); filter: brightness(1.08); }
+input[type="text"], input[type="password"], input[type="number"], input[type="search"], input[type="time"], select, textarea,
+.field input, .field select, .ov-editor input[type=text], .ov-editor select, .map-card select, .act-own input {
+  color: var(--fg); background-color: var(--control); border-color: var(--control-line); }
+dialog::backdrop, .vs-pop { background: var(--scrim); }
+.vs-pop-card { background: var(--popover); }
+th { background: var(--thead); }
+.ov-legend .lg { background: var(--line-strong); }
+.ov-legend .lg.off { background: repeating-linear-gradient(90deg, var(--line-strong) 0 3px, transparent 3px 7px); }
+.muted, .small.muted { color: var(--muted); }
+.page-head h1 { font-size: var(--fs-2xl); }
+.card h2 { font-size: var(--fs-lg); }
+.group-h { font-size: var(--fs-xs); }
+/* light: the dark-only glass details go */
+:root[data-theme="light"] .top, :root[data-theme="light"] .nav { backdrop-filter: saturate(1.2) blur(10px); }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .hero, :root:not([data-theme="dark"]) .bh-card { box-shadow: var(--card-shadow); }
+}
+:root[data-theme="light"] .hero, :root[data-theme="light"] .bh-card { box-shadow: var(--card-shadow); }
+
+/* the theme picker (Settings > Display) */
+.theme-seg { display: inline-flex; }
+/* a switch and its words stay on one line; the words wrap beside it, not under it */
+label.bz-row { flex-wrap: nowrap; align-items: flex-start; }
+label.bz-row > span { min-width: 0; padding-top: 1px; }

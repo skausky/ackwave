@@ -9,11 +9,29 @@
 
 const $ = (s) => document.querySelector(s);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const C = {
-  grid: css('--grid'), line: css('--line'), muted: css('--muted'), fg: css('--fg'),
-  motion: css('--motion'), still: css('--still'), brief: css('--brief'), scan: css('--scan'),
-  cal: css('--cal'), long: css('--long'), blue: css('--blue'), card: css('--card'), card2: css('--card2'),
-};
+// Light, dark or the system's (Settings > Display): a choice of this browser only
+let themePick = 'auto';
+try { themePick = localStorage.getItem('ackwave.theme') || 'auto'; } catch (e) { /* private mode */ }
+function applyTheme(t) {
+  themePick = ['light', 'dark'].includes(t) ? t : 'auto';
+  if (themePick === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = themePick;
+  try { localStorage.setItem('ackwave.theme', themePick); } catch (e) { /* private mode */ }
+  if (typeof C === 'object') readColors();
+}
+if (themePick !== 'auto') document.documentElement.dataset.theme = themePick;
+const C = {};
+function readColors() {                            // the charts' colours, from the theme in use
+  Object.assign(C, {
+    grid: css('--grid'), line: css('--line'), muted: css('--muted'), fg: css('--fg'),
+    motion: css('--motion'), still: css('--still'), brief: css('--brief'), scan: css('--scan'),
+    cal: css('--cal'), long: css('--long'), blue: css('--blue'), card: css('--card'), card2: css('--card2'),
+  });
+}
+readColors();
+try {
+  window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (themePick === 'auto') readColors(); });
+} catch (e) { /* an old browser: the colours at load */ }
 const FONT = '11px ui-sans-serif, system-ui, sans-serif';
 const ROUTES = ['home', 'log', 'classic', 'activity', 'graphs', 'stats', 'links', 'map', 'debug', 'settings'];
 
@@ -2632,6 +2650,9 @@ $('#led-bright').onchange = () => { delete $('#led-bright').dataset.drag; setLed
 $('#led-color').oninput = showLedValues;
 $('#led-color').onchange = () => setLed({});
 $('#led-default').onclick = () => cmd({ cmd: 'led', mode: 'default' });
+for (const b of $('#theme-seg').children) b.onclick = () => { applyTheme(b.dataset.t); showTheme(); };
+function showTheme() { for (const b of $('#theme-seg').children) b.classList.toggle('on', b.dataset.t === themePick); }
+showTheme();
 $('#set-peer-hz').onchange = (ev) => cmd({ cmd: 'peer_hz', hz: +ev.target.value });
 $('#snd-default').onclick = () => cmd({ cmd: 'sound', mode: 'default' });
 $('#set-per-link').onchange = (e) => cmd({ cmd: 'settings', per_link: e.target.checked });
