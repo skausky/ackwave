@@ -760,6 +760,48 @@ int main(void) {
             // EXT commands
             CHECK(parse_ext("EXT,1") == 1 && parse_ext("EXT,0\r\n") == 0 && parse_ext("EXT,2") == -1);
             CHECK(parse_ext("EXT,10") == -1 && parse_ext("EXT,") == -1 && parse_ext("EXT") == -1 && parse_ext("EXTX,1") == -1);
+            // Presence on the LED: LEDPRES (its colour and effect), PRES,<secs> (from the Pi)
+            led_pres_t lp = {0}, lpk;
+            CHECK(parse_ledpres("LEDPRES", &lp) == LED_QUERY && parse_ledpres("LEDPRES\r\n", &lp) == LED_QUERY);
+            CHECK(parse_ledpres("LEDPRES,off", &lp) == LED_DEFAULT && parse_ledpres("LEDPRES,default\n", &lp) == LED_DEFAULT);
+            CHECK(parse_ledpres("LEDPRES,breathe,00A0ff", &lp) == LED_SET && lp.on == 1 && lp.pattern == PRES_PAT_BREATHE && lp.rgb == 0x00a0ff);
+            lpk = lp;
+            const char *pbad[] = {"LEDPRES,", "LEDPRES,pulse,00ff00", "LEDPRES,glow", "LEDPRES,glow,00ff0", "LEDPRES,glow,00ff00x",
+                                  "LEDPRES,glow,0gff00", "LEDPRESX", "LEDSET,glow,00ff00", "LEDPRES,offx"};
+            for (size_t i = 0; i < sizeof pbad / sizeof *pbad; i++) CHECK(parse_ledpres(pbad[i], &lp) == LED_BAD);
+            CHECK(memcmp(&lp, &lpk, sizeof lp) == 0);
+            CHECK(parse_pres("PRES,0") == 0 && parse_pres("PRES,120\r\n") == 120 && parse_pres("PRES,3600") == 3600);
+            CHECK(parse_pres("PRES,3601") == -1 && parse_pres("PRES,") == -1 && parse_pres("PRES,1x") == -1 &&
+                  parse_pres("PRES") == -1 && parse_pres("PRESX,1") == -1 && parse_pres("PRES,-1") == -1);
+            CHECK(order_allowed("PRES,60") && order_allowed("LEDPRES,glow,00ff00") && order_allowed("LEDPRES,off") &&
+                  !order_allowed("PRESX") && !order_allowed("LEDPRESX"));
+            {
+                led_cfg_t dp = led_cfg_default(40), mo2 = dp, off2 = dp;
+                mo2.mode = LED_MODE_MOTION; off2.mode = LED_MODE_OFF;
+                led_pres_t g = { 1, PRES_PAT_STEADY, {0, 0}, 0x00ff00 }, none = {0};
+                // absent, off or not here: exactly as before
+                CHECK(led_pick_pres(&dp, NULL, true, false, false, false, false, 0, 0, 0, 1000) == led_pick(&dp, false, false, false, false, 0, 0, 0, 1000));
+                CHECK(led_pick_pres(&dp, &none, true, false, false, false, false, 0, 990, 0, 1000) == led_pick(&dp, false, false, false, false, 0, 990, 0, 1000));
+                CHECK(led_pick_pres(&dp, &g, false, false, false, false, false, 0, 990, 0, 1000) == led_pick(&dp, false, false, false, false, 0, 990, 0, 1000));
+                // here: its colour, over the amber fade, in both modes; never when the LED is off
+                CHECK(led_pick_pres(&dp, &g, true, false, false, false, false, 0, 990, 0, 1000) == 40u << 8);
+                CHECK(led_pick_pres(&mo2, &g, true, false, false, false, false, 0, 0, 0, 1000) == 40u << 8);
+                CHECK(led_pick_pres(&off2, &g, true, false, false, false, false, 0, 0, 0, 1000) == 0);
+                // motion, a device link's motion, looking and calibrating win
+                CHECK(led_pick_pres(&dp, &g, true, false, false, true, false, 30, 0, 0, 1000) == 40u << 16);
+                CHECK(led_pick_pres(&dp, &g, true, false, false, false, true, 0, 0, 0, 1000) == led_pick(&dp, false, false, false, true, 0, 0, 0, 1000));
+                CHECK(led_pick_pres(&dp, &g, true, true, false, false, false, 0, 0, 0, 1000) == (uint32_t)(8 << 16 | 8 << 8));
+                CHECK((led_pick_pres(&dp, &g, true, false, true, false, false, 0, 0, 0, 1000) & 0xff) > 0);
+                // the effects: glow a quarter, breathe B/8..B/2 over 4 s, blink 150 ms in 3 s
+                g.pattern = PRES_PAT_GLOW;
+                CHECK(led_pick_pres(&dp, &g, true, false, false, false, false, 0, 0, 0, 1000) == 10u << 8);
+                g.pattern = PRES_PAT_BREATHE;
+                CHECK(led_pick_pres(&dp, &g, true, false, false, false, false, 0, 0, 0, 0) == 5u << 8 &&
+                      led_pick_pres(&dp, &g, true, false, false, false, false, 0, 0, 0, 2000) == 20u << 8);
+                g.pattern = PRES_PAT_BLINK;
+                CHECK(led_pick_pres(&dp, &g, true, false, false, false, false, 0, 0, 0, 3100) == 40u << 8 &&
+                      led_pick_pres(&dp, &g, true, false, false, false, false, 0, 0, 0, 3200) == 0);
+            }
         }
         {   // SOUND: buzzer settings at run time
             int sm, sv, sh;

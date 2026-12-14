@@ -652,6 +652,32 @@ static volatile uint32_t led_ended_ms;       // when motion last ended, 0 = neve
 // What the LED shows (LEDSET): saved on the board, so it also holds on a power bank.
 // Written by run_cmd (control task, like led_update), read by led_update.
 static led_cfg_t led_cfg;
+static led_pres_t led_pres;                  // presence's colour and effect (LEDPRES), its own key "ledp"
+static volatile uint32_t pres_until_ms;      // PRES from the Pi: someone here until then, 0 = no
+
+static void led_pres_load(void) {
+    memset(&led_pres, 0, sizeof led_pres);
+    nvs_handle_t h;
+    led_pres_t c;
+    size_t n = sizeof c;
+    if (nvs_open("ackwave", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_blob(h, "ledp", &c, &n) == ESP_OK && n == sizeof c && c.pattern <= PRES_PAT_BLINK)
+            led_pres = c;
+        nvs_close(h);
+    }
+}
+static bool led_pres_save(const led_pres_t *c) {     // NULL: forget it (off)
+    nvs_handle_t h;
+    if (nvs_open("ackwave", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t e = c ? nvs_set_blob(h, "ledp", c, sizeof *c) : nvs_erase_key(h, "ledp");
+    bool ok = (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+static void print_led_pres(void) {
+    if (!led_pres.on) printf("LEDPRES,off\n");
+    else printf("LEDPRES,%s,%06" PRIx32 "\n", PRES_PAT_NAMES[led_pres.pattern], led_pres.rgb);
+}
 
 static void led_load(void) {
     led_cfg = led_cfg_default(LED_BRIGHT);
@@ -737,8 +763,10 @@ static bool ext_on(void) {
 static void led_update(bool searching) {
     static uint32_t shown = UINT32_MAX;      // last colour sent, 0x00RRGGBB
     if (!led_ok) return;
-    uint32_t c = led_pick(&led_cfg, searching, led_cal, led_motion, ext_on(), led_strength,
-                          led_ended_ms, led_blip_ms, clock_ms());
+    uint32_t now = clock_ms(), pu = pres_until_ms;
+    bool pres = pu && (int32_t)(pu - now) > 0;
+    uint32_t c = led_pick_pres(&led_cfg, &led_pres, pres, searching, led_cal, led_motion, ext_on(), led_strength,
+                               led_ended_ms, led_blip_ms, now);
     if (c != shown && led_rgb((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c))
         shown = c;                           // else retry next poll
 }
@@ -1267,6 +1295,8 @@ static void run_cmd(const char *line) {
     uint8_t newkey[16], pmac[6];
     ap_list_t new_aps;
     led_cfg_t new_led;
+    led_pres_t new_pres;
+    int presc, pres_s;
     if (glide_ms > 0) {
         tune_t t = {{{(uint16_t)hz, (uint16_t)glide_ms, (uint16_t)hz2}}, (uint8_t)vol};
         buzzer_play(&t);
@@ -1353,6 +1383,14 @@ static void run_cmd(const char *line) {
         if (ledc != LED_QUERY && !led_save(ledc == LED_SET ? &led_cfg : NULL))
             printf("LEDSET,error,not-saved\n");
         print_led();
+    } else if ((presc = parse_ledpres(line, &new_pres)) != LED_BAD) {
+        if (presc == LED_SET) led_pres = new_pres;
+        else if (presc == LED_DEFAULT) memset(&led_pres, 0, sizeof led_pres);
+        if (presc != LED_QUERY && !led_pres_save(presc == LED_SET ? &led_pres : NULL))
+            printf("LEDPRES,error,not-saved\n");
+        print_led_pres();
+    } else if ((pres_s = parse_pres(line)) >= 0) {
+        pres_until_ms = pres_s ? (clock_ms() + (uint32_t)pres_s * 1000u) | 1 : 0;
     } else if ((mlc = parse_mlw(line, &mla, &mlb, mlv, &mln)) != MLW_BAD) {
         if (mlc == MLW_BEGIN) {
             memset(&ml_load, 0, sizeof ml_load);
@@ -1628,6 +1666,8 @@ static void settings_reset(void) {
     snd_hz = BUZZER_HZ;
     if (sens_build_x100) sens_x100 = sens_build_x100;
     led_cfg = led_cfg_default(LED_BRIGHT);
+    led_pres_save(NULL);
+    memset(&led_pres, 0, sizeof led_pres);
     out_mode = OUT_MODE; out_secs = OUT_OFF_S;   // out_update applies it at the next poll
     for (int k = 0; k < MAX_DEVS; k++) dev_clear(&nodes, k);
     printf("BUTTON,reset-settings\n");
@@ -1636,7 +1676,7 @@ static void settings_reset(void) {
         led_rgb(0, 0, 0); vTaskDelay(pdMS_TO_TICKS(150));
     }
     buzzer_auto(&TUNE_READY);
-    print_sound(); print_sens(); print_led(); print_out();
+    print_sound(); print_sens(); print_led(); print_led_pres(); print_out();
     printf("UNPOKED,all\n");
 }
 
@@ -1751,6 +1791,7 @@ static void control_task(void *arg) {
     print_network();
     print_aps();
     print_led();
+    print_led_pres();
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
         poll_cmds();
@@ -1841,6 +1882,7 @@ static void control_task(void *arg) {
             print_network();
             print_aps();
             print_led();
+            print_led_pres();
             print_sound();                   // so the PC sees a change it missed (e.g. a restart)
             print_out();
             if (sens_x100) print_sens();
@@ -2147,6 +2189,7 @@ void app_main(void) {
     build_load();
     ssid_load();
     led_load();
+    led_pres_load();
     out_load();
     out_init();                              // never fatal; inactive until out_update
     snd_saved_t sv;                          // the buzzer as last set (saved), else the build's

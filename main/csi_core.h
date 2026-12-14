@@ -829,6 +829,82 @@ static inline uint32_t led_pick(const led_cfg_t *c, bool searching, bool cal, bo
     return (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
 }
 
+// ---------- Presence on the LED ----------
+// Someone is here but not moving (the Pi decides: movement, then small moves,
+// breathing, a device in use). Its own colour and effect, saved on the board
+// (LEDPRES), shown while the Pi's PRES,<secs> lasts. Below motion, a device
+// link's motion, looking for the router and calibrating; above the amber fade.
+// glow = dim steady (a quarter), steady, breathe (a slow 4 s swell, never dark),
+// blink = a short flash every 3 s.
+enum { PRES_PAT_GLOW = 0, PRES_PAT_STEADY, PRES_PAT_BREATHE, PRES_PAT_BLINK };
+static const char *const PRES_PAT_NAMES[] = {"glow", "steady", "breathe", "blink"};
+typedef struct {
+    uint8_t on, pattern, pad[2];
+    uint32_t rgb;                    // presence colour 0xRRGGBB
+} led_pres_t;
+#define PRES_MAX_S 3600              // the longest one PRES,<secs> holds
+
+// LEDPRES (query), LEDPRES,off / LEDPRES,default (off), LEDPRES,<pattern>,<rrggbb>
+static inline int parse_ledpres(const char *line, led_pres_t *out) {
+    if (!line || strncmp(line, "LEDPRES", 7) != 0) return LED_BAD;
+    const char *s = line + 7;
+#define LP_END(c) ((c) == '\0' || (c) == '\r' || (c) == '\n')
+    if (LP_END(*s)) return LED_QUERY;
+    if (*s++ != ',') return LED_BAD;
+    if ((strncmp(s, "off", 3) == 0 && LP_END(s[3])) || (strncmp(s, "default", 7) == 0 && LP_END(s[7]))) return LED_DEFAULT;
+    size_t n = strcspn(s, ",\r\n");
+    int p = led_name_index(s, n, PRES_PAT_NAMES, 4);
+    if (p < 0 || s[n] != ',') return LED_BAD;
+    s += n + 1;
+    uint32_t rgb = 0;
+    for (int i = 0; i < 6; i++) {
+        char ch = *s++;
+        int h = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10
+              : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+        if (h < 0) return LED_BAD;
+        rgb = rgb << 4 | (uint32_t)h;
+    }
+    if (!LP_END(*s)) return LED_BAD;
+#undef LP_END
+    led_pres_t c = { 1, (uint8_t)p, {0, 0}, rgb };
+    *out = c;
+    return LED_SET;
+}
+
+// PRES,<secs>: someone is here for the next secs (0 = not any more); -1 if not one
+static inline int parse_pres(const char *line) {
+    if (!line || strncmp(line, "PRES,", 5) != 0) return -1;
+    const char *s = line + 5;
+    int v = 0, digits = 0;
+    while (*s >= '0' && *s <= '9' && digits < 5) { v = v * 10 + (*s++ - '0'); digits++; }
+    if (!digits || (*s != '\0' && *s != '\r' && *s != '\n') || v > PRES_MAX_S) return -1;
+    return v;
+}
+
+// The LED with presence: led_pick, unless presence shows (it is on, someone is
+// here, nothing above it: motion, a device link's motion, looking, calibrating)
+static inline uint32_t led_pick_pres(const led_cfg_t *c, const led_pres_t *p, bool pres, bool searching, bool cal,
+                                     bool motion, bool ext, int strength, uint32_t ended_ms, uint32_t blip_ms, uint32_t t_ms) {
+    bool status = c->mode == LED_MODE_STATUS;
+    if (c->mode == LED_MODE_OFF || !p || !p->on || !pres || motion || ext || (status && (searching || cal)))
+        return led_pick(c, searching, cal, motion, ext, strength, ended_ms, blip_ms, t_ms);
+    const int B = c->bright;
+    int lvl;
+    if (p->pattern == PRES_PAT_GLOW) lvl = B / 4 ? B / 4 : 1;
+    else if (p->pattern == PRES_PAT_BREATHE) {           // B/8 .. B/2 over 4 s
+        uint32_t ph = t_ms % 4000, tri = ph < 2000 ? ph : 4000 - ph;
+        lvl = B / 8 + (int)((B / 2 - B / 8) * tri / 2000);
+        if (lvl < 1) lvl = 1;
+    } else if (p->pattern == PRES_PAT_BLINK) lvl = (t_ms % 3000) < 150 ? B : 0;
+    else lvl = B;
+    uint32_t rgb = p->rgb;
+    int r = (int)((rgb >> 16) & 0xff) * lvl / 255, g = (int)((rgb >> 8) & 0xff) * lvl / 255, b = (int)(rgb & 0xff) * lvl / 255;
+    if (lvl && !r && !g && !b) {                         // a very dim colour still shows
+        r = (rgb >> 16) & 0xff ? 1 : 0; g = (rgb >> 8) & 0xff ? 1 : 0; b = rgb & 0xff ? 1 : 0;
+    }
+    return (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+}
+
 // True if the MAC is locally administered: phones' private / random addresses
 static inline bool mac_is_random(const uint8_t *m) { return (m[0] & 0x02) != 0; }
 
@@ -1313,7 +1389,7 @@ static inline bool order_open(const uint8_t *f, int len, const uint8_t me[6], ae
 // (it changes nothing: the order is saved as done before it restarts, so it runs
 // once). Never keys, the hub or a settings reset: those need its USB cable.
 static inline bool order_allowed(const char *line) {
-    static const char *const ok[] = { "USE,", "USE_DEFAULT", "APS,", "APS", "CAL", "SENS", "SOUND", "LEDSET", "BEEP", "GLIDE", "OUT", "MLW", "POKE,", "UNPOKE,", "DEVHZ", "POLICY", "RESTART" };
+    static const char *const ok[] = { "USE,", "USE_DEFAULT", "APS,", "APS", "CAL", "SENS", "SOUND", "LEDSET", "LEDPRES", "PRES,", "BEEP", "GLIDE", "OUT", "MLW", "POKE,", "UNPOKE,", "DEVHZ", "POLICY", "RESTART" };
     for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) {
         size_t k = strlen(ok[i]);
         if (strncmp(line, ok[i], k) == 0 && (ok[i][k - 1] == ',' || line[k] == '\0' || line[k] == ',')) return true;
