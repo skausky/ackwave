@@ -1019,8 +1019,14 @@ window.AckMap = (() => {
         ctx.beginPath(); ctx.arc(x, y, 14, 0, Math.PI * 2);
         ctx.strokeStyle = alpha(color, 0.8); ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
       }
-      const sub = readOnly ? '' : [r.rssi !== null && r.rssi !== undefined ? `${r.rssi} dBm` : '',
-        r.breathing ? `breathing ${Math.round(r.breathing.rate)}/min` : ''].filter(Boolean).join(' · ');
+      const inUse = !!devUse[n.key];              // someone holding or typing on it (its links swing)
+      if (inUse) {
+        const k = 0.5 + 0.5 * Math.sin(t / 260);
+        ctx.beginPath(); ctx.arc(x, y, 18 + 3 * k, 0, Math.PI * 2);
+        ctx.strokeStyle = alpha(css('--present') || '#b18cff', 0.5 + 0.4 * k); ctx.lineWidth = 2; ctx.stroke();
+      }
+      const sub = readOnly && !inUse ? '' : [inUse ? 'in use' : '', readOnly ? '' : r.rssi !== null && r.rssi !== undefined ? `${r.rssi} dBm` : '',
+        readOnly ? '' : r.breathing ? `breathing ${Math.round(r.breathing.rate)}/min` : ''].filter(Boolean).join(' · ');
       label(x, y + 15, (r.board ? n.name : r.label) + ft(n), r.board ? null : sub || null, css('--fg'));
     }
     drawLight(t);
