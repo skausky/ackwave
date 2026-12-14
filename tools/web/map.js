@@ -1120,10 +1120,11 @@ window.AckMap = (() => {
   function placeCheckText() {
     const rows = (locCheck && locCheck.rows) || [];
     if (!rows.length) return '';
-    const worst = Math.max(...rows.map((r) => r.err_m));
+    const sus = locCheck.suspect || [], fair = rows.filter((r) => !sus.includes(r.key));
+    const worst = Math.max(...(fair.length ? fair : rows).map((r) => r.err_m));
     const boards = rows.filter((r) => r.kind === 'board').length, routers = rows.length - boards;
     return `Signal placement, checked on ${boards ? `${boards} board${boards > 1 ? 's' : ''}` : ''}${boards && routers ? ' and ' : ''}${routers ? `${routers} router${routers > 1 ? 's' : ''} you placed` : ''}: ` +
-      `off by ${fmtLen(locCheck.mean_err)} on average, ${fmtLen(worst)} at worst` +
+      `off by ${fmtLen(locCheck.mean_err)} on average, ${fmtLen(worst)} at worst${sus.length ? ' (leaving out the one below)' : ''}` +
       (locCheck.widen > 1.05 ? `; every error circle is drawn ${locCheck.widen.toFixed(1)}x wider to match` : '') + placeSuspectText();
   }
   // A board the check locates far from where you put it: most likely its spot, floor or facing is off
@@ -1133,7 +1134,7 @@ window.AckMap = (() => {
       return `${(n && n.name) || (k === 'hub' ? 'Hub' : k.slice(-5))} (${fmtLen(r ? r.err_m : 0)} off)`;
     });
     if (!sus.length) return '';
-    return `. ${sus.join(', ')}: located far from where you put ${sus.length > 1 ? 'them' : 'it'}, so check ${sus.length > 1 ? 'their' : 'its'} spot, floor and facing on the map (or walls there fade the signal more than elsewhere)`;
+    return `. ${sus.join(', ')}: located far from where you put ${sus.length > 1 ? 'them' : 'it'}, so check ${sus.length > 1 ? 'their' : 'its'} spot, floor and facing on the map (or walls there fade the signal more than elsewhere). Until it fits, it doesn't count toward placing anything else`;
   }
   // Where an auto-placed node probably is: a soft ellipse (about 1 sigma)
   function drawLikely() {
@@ -2264,7 +2265,7 @@ window.AckMap = (() => {
       if (n !== HUB && !n.placed && !n.hint && !(targetRouter(n.key) && watchZone())) {
         const au = n.auto;
         rows.push(au ? `Placed automatically${au.pi ? ' by the Pi' : ''} from ${au.heardBy} board${au.heardBy > 1 ? 's' : ''} that hear it, within about ${fmtLen(au.a)}`
-          + (au.inArea ? ', inside the area you drew' : '')
+          + (au.inArea ? ', inside the area you drew' : au.pi && (au.warn || []).some((w) => w.startsWith('outside the area')) ? ', beyond the edge of the area you drew' : '')
           + (au.pi && au.warn && au.warn.length ? ` (${au.warn[0]})`
             : au.heardBy === 1 ? ' (one board gives only a distance: place more boards to pin it down)' : au.heardBy === 2 ? ' (two boards: it could be the mirror spot)' : '')
           + '. Drag it if you know better.'

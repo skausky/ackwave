@@ -2307,8 +2307,16 @@ class Dashboard:
         for (key, by), (v, _at) in self._heard_avg.items():
             heard.setdefault(key, []).append([by, round(v, 1)])
         floor_h, hub_floor = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1
-        env = localize.fit_env(anchors, heard, floor_h, hub_floor)
         area = next((z for z in layout.get('zones', []) if z.get('watch')), None)
+        try:                                     # first the check: it says which boards to trust
+            self.loc_check = localize.check(layout, heard, area)
+        except Exception as e:
+            print(f"placement check: {e}", file=sys.stderr)
+            self.loc_check = None
+        suspect = set((self.loc_check or {}).get('suspect') or [])
+        if len(anchors) - len(suspect) >= 2:     # a board located far from where you put it doesn't vote
+            anchors = {k: a for k, a in anchors.items() if k not in suspect}
+        env = localize.fit_env(anchors, heard, floor_h, hub_floor)
         linked = set((self.wv or {}).get('ends', {}))
         out = {}
         for n in layout.get('nodes', []):
@@ -2327,21 +2335,25 @@ class Dashboard:
             elif area and (key.startswith(('r:', 'ap:')) or key in linked):
                 box = dict(x=area['x'], y=area['y'], w=area['w'], h=area['h'])
             router = key.startswith(('r:', 'ap:'))
+            p0 = (env['A'] if env else None) if not router else (env['A'] + 3 if env else None)
             try:
-                got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'),
-                                     p0=(env['A'] if env else None) if not router else (env['A'] + 3 if env else None),
+                got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0,
                                      box=box, step=0.25 if box else 0.5)
+                outside = False
+                for _grow in range(2):           # stuck on the edge of the area you drew: it's beyond it
+                    if not (got and box and not hint and localize.on_edge(got, box)):
+                        break
+                    box = dict(x=box['x'] - box['w'], y=box['y'] - box['h'], w=3 * box['w'], h=3 * box['h'])
+                    got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, box=box, step=0.5)
+                    outside = True
             except Exception as e:               # placement must never stop the dashboard
                 print(f"placement: {key}: {e}", file=sys.stderr)
                 continue
             if got:
-                got.update(at=round(now), in_area=bool(box))
+                if outside:
+                    got['warn'] = ['outside the area you drew: placed beyond its edge'] + list(got.get('warn') or [])
+                got.update(at=round(now), in_area=bool(box) and not outside, outside=outside)
                 out[key] = got
-        try:
-            self.loc_check = localize.check(layout, heard, area)
-        except Exception as e:
-            print(f"placement check: {e}", file=sys.stderr)
-            self.loc_check = None
         widen = (self.loc_check or {}).get('widen') or 1.0
         for got in out.values():                 # each radius as wide as the check says it really is
             got['err_model'] = got['err_m']

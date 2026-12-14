@@ -401,6 +401,19 @@ def pi_places_radios():
     d._locate_at = d._heard_at = 0.0
     d._locate_step()
     assert R not in d.located and any(r['key'] == R and r['err_m'] < 1.0 for r in d.loc_check['rows']), d.loc_check
+    # the area you drew covers only part of the house, the router is beyond it (as live: 'South Zone'):
+    # the fit pressed against the edge, so it is searched beyond, and said so
+    R2 = 'r:' + mac(0xaa, 0xbb, 0xcc, 4, 5, 6)
+    heard[R2] = [[o, lvl(spots[o], (12.0, 3.0), -36.0)] for o in spots]
+    nodes.append(dict(key=R2, name='target', x=0.0, y=0.0, placed=False))
+    d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='Part', x=-1.0, y=-1.0, w=4.0, h=9.0, watch=True)],
+                    edits=['zones', 'node:' + R2]))
+    d._layout_at = -9.0
+    d._locate_at = d._heard_at = 0.0
+    d._locate_step()
+    g = d.located[R2]
+    assert g['outside'] and not g['in_area'] and g['warn'][0].startswith('outside the area'), g
+    assert g['x'] > 3.0 + 1.0, g                              # beyond the area's right edge
     v = d.slow_view() if hasattr(d, 'slow_view') else None
     if v is not None:
         assert 'located' in v and 'loc_check' in v

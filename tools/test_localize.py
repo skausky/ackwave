@@ -6,7 +6,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from localize import check, fit_env, geometry_warnings, honesty, solve  # noqa: E402
+from localize import check, fit_env, geometry_warnings, honesty, on_edge, solve  # noqa: E402
 
 N, A, P_R = 2.8, -42.0, -36.0
 
@@ -99,6 +99,26 @@ def main():
     assert sus == ['a'] and 1.3 < w < 1.6, (w, sus)
     assert honesty(rows[:2]) == (1.0, []), 'too few checks'
     assert honesty([dict(key=k, err_m=0.5, radius=2.0) for k in 'xyz']) == (1.0, []), 'never narrower'
+    # a board flagged as far off (as Stairs was live): named, left out of the mean and of the others' checks
+    import localize as L
+    real_h = L.honesty
+    L.honesty = lambda rows: (1.0, ['sat:c']) if any(r['key'] == 'sat:c' for r in rows) else real_h(rows)
+    try:
+        boards, hearings, layout = house()
+        for t, obs in hearings.items():           # sat:c behind something: heard 15 dB weaker by all
+            for o in obs:
+                if t == 'sat:c' or o[0] == 'sat:c':
+                    o[1] -= 15.0
+        c = check(layout, hearings, dict(x=-1.0, y=-1.0, w=9.0, h=9.0))
+    finally:
+        L.honesty = real_h
+    assert c['suspect'] == ['sat:c'] and 'sat:c' in {r['key'] for r in c['rows']}, c
+    others = [r for r in c['rows'] if r['key'] != 'sat:c']
+    assert all(r['err_m'] < 1.0 for r in others), others      # checked without it: exact again
+    assert c['mean_err'] < 1.0 and c['mean_all'] >= c['mean_err'], (c['mean_err'], c['mean_all'])
+    # the edge of the box: outside it most likely
+    box = dict(x=0.0, y=0.0, w=10.0, h=6.0)
+    assert on_edge(dict(x=9.6, y=3.0), box) and not on_edge(dict(x=5.0, y=3.0), box) and not on_edge(None, box)
     print('LOCALIZE TESTS PASSED')
 
 

@@ -232,6 +232,21 @@ def check(layout, hearings, area=None):
         k = n.get('key', '')
         if n.get('placed') and (k.startswith('r:') or k.startswith('ap:')):
             targets.append((k, 'router', dict(key=k, x=float(n['x']), y=float(n['y']), floor=n.get('floor') or hub_floor)))
+    rows = _check_rows(targets, anchors, hearings, floor_h, hub_floor, area)
+    widen, suspect = honesty(rows)
+    if suspect:                                  # the others again, without the boards that look misplaced
+        keep = {k: a for k, a in anchors.items() if k not in suspect}
+        rows = [r for r in rows if r['key'] in suspect] + \
+            _check_rows([t for t in targets if t[0] not in suspect], keep, hearings, floor_h, hub_floor, area)
+        widen, _s = honesty([r for r in rows if r['key'] not in suspect])
+    env = fit_env({k: a for k, a in anchors.items() if k not in suspect}, hearings, floor_h, hub_floor)
+    good = [r['err_m'] for r in rows if r['key'] not in suspect]
+    return dict(env=env, rows=rows, mean_err=round(float(np.mean(good)), 2) if good else None,
+                mean_all=round(float(np.mean([r['err_m'] for r in rows])), 2) if rows else None,
+                widen=widen, suspect=suspect)
+
+
+def _check_rows(targets, anchors, hearings, floor_h, hub_floor, area):
     rows = []
     for k, kind, real in targets:
         others = {kk: a for kk, a in anchors.items() if kk != k}
@@ -255,10 +270,13 @@ def check(layout, hearings, area=None):
         rows.append(dict(key=k, kind=kind, real=[round(real['x'], 2), round(real['y'], 2)], got=[got['x'], got['y']],
                          err_m=round(err, 2), radius=got['err_m'], resid=got['resid'], warn=got['warn'],
                          heard_by=len({a['key'] for a, _r in obs})))
-    env = fit_env(anchors, hearings, floor_h, hub_floor)
-    widen, suspect = honesty(rows)
-    return dict(env=env, rows=rows, mean_err=round(float(np.mean([r['err_m'] for r in rows])), 2) if rows else None,
-                widen=widen, suspect=suspect)
+    return rows
+
+
+def on_edge(got, box, margin=1.0):
+    """The spot sits on the edge of the box it was searched in: the radio is most likely outside it."""
+    return bool(got and box) and min(got['x'] - box['x'], box['x'] + box['w'] - got['x'],
+                                     got['y'] - box['y'], box['y'] + box['h'] - got['y']) < margin
 
 
 SUSPECT_M = 4.0                  # a check this far off, and 3x the typical one: that board's own spot looks wrong
