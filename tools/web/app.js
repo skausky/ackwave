@@ -457,46 +457,11 @@ function boardName(key) {
 function renderTeach() {
   const t = slow && slow.teach;
   if (!t) return;
-  const key = teachKey(), name = boardName(key), goal = t.goal || 60;
-  const b = t.boards.find((x) => x.key === key);
-  const c = t.counts[key] || { empty: 0, still: 0, moving: 0 };
-  const rec = t.rec, busy = !!rec;
-  $('#teach-name').textContent = name;
-  $('#teach-goal-txt').textContent = b ? `about ${goal} s of each, where ${name} sees you`
-    : `${name} doesn't send its learned-model features yet (needs firmware from 2026-11-21 or later)`;
-  // step 1: a row per state, its seconds against the goal
-  const rows = $('#teach-rows'), sig = JSON.stringify([key, c, busy, !!b, goal]);
-  if (rows.dataset.sig !== sig) {
-    rows.dataset.sig = sig;
-    rows.replaceChildren(...TEACH.map(([l, nm, hint]) => {
-      const n = c[l] || 0, done = n >= goal;
-      return el('div', { className: `teach-row${done ? ' done' : n ? ' some' : ''}` },
-        el('div', { className: 'teach-row-name' }, el('b', { textContent: nm }), el('span', { className: 'muted small', textContent: hint })),
-        el('div', { className: 'teach-row-bar' }, el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill', style: `width:${Math.min(100, Math.round(100 * n / goal))}%` })),
-          el('span', { className: 'small', textContent: done ? `✓ ${n} s` : `${n} of ${goal} s` })),
-        el('button', { type: 'button', className: n ? '' : 'primary', textContent: n ? 'Record more' : 'Record', disabled: busy || !b,
-          onclick: () => cmd({ cmd: 'teach', which: key, label: l, secs: 30 }) }));
-    }));
-  }
-  // the recording on now (on any board)
-  const rb = $('#teach-rec');
-  rb.hidden = !rec;
-  if (rec) {
-    const lab = (TEACH.find((x) => x[0] === rec.label) || [0, rec.label])[1];
-    const there = rec.board === key ? '' : ` on ${boardName(rec.board)}`;
-    const cd = rec.phase === 'countdown';
-    $('#teach-rec-big').textContent = cd ? `${Math.ceil(rec.left)}` : `${Math.ceil(rec.left)} s`;
-    $('#teach-rec-txt').textContent = cd ? `${lab}${there} starts in…${rec.label === 'empty' ? ' leave the room now' : ' get ready'}`
-      : `Recording ${lab.toLowerCase()}${there} · ${rec.n} s kept`;
-    $('#teach-rec-bar').style.width = cd ? '0%' : `${Math.round(100 * Math.min(1, 1 - rec.left / (rec.secs || 30)))}%`;
-    rb.dataset.phase = rec.phase;
-  }
-  // step 2: the model, per board
-  const m = t.model, bb = (m && m.by_board) || {};
+  const key = teachKey(), goal = t.goal || 60, m = t.model, bb = (m && m.by_board) || {}, job = t.job || {};
   const verdict = $('#teach-verdict');
   if (m) {
     const worst = Object.entries(m.score).sort((x, y) => x[1] - y[1])[0];
-    verdict.textContent = `Last trained ${m.at ? clock(m.at, true) : ''} on ${m.n} s of yours${m.n_base ? ' + the ESPectre base' : ''}: ` +
+    verdict.textContent = `Trained ${m.at ? clock(m.at, true) : ''} on ${m.n} s${m.n_base ? ' + the ESPectre base' : ''}: ` +
       Object.entries(m.score).map(([k, v]) => `${k} ${pct(v)}`).join(' · ') + (worst && worst[1] < 0.65 ? ` · ${worst[0]} needs more recordings` : '');
     verdict.className = `small q-${qWord(worst ? worst[1] : 1)}`;
   } else {
@@ -504,15 +469,18 @@ function renderTeach() {
       : 'Not trained yet: record at least 20 s of moving and of empty or still first.';
     verdict.className = 'small muted';
   }
+  const je = $('#teach-job');
+  je.hidden = !job.busy && !(job.msg && Date.now() / 1000 - job.at < 600);
+  je.textContent = job.busy ? `Training… ${Math.round(Date.now() / 1000 - job.at)} s` : job.msg || '';
   const all = [...new Set([...t.boards.map((x) => x.key), ...Object.keys(t.counts)])];
   fillRows($('#teach-boards'), all.map((k) => {
     const cc = t.counts[k] || { empty: 0, still: 0, moving: 0 };
     const recd = el('span', {}, ...TEACH.map(([l, nm], i) => el('span', { className: cc[l] >= goal ? 'ok' : cc[l] ? '' : 'miss',
-      title: `${nm}: ${cc[l]} s`, textContent: `${i ? ' · ' : ''}${nm.split(' ').pop()} ${cc[l]}` })));
+      title: `${nm}: ${cc[l]} of ${goal} s`, textContent: `${i ? ' · ' : ''}${nm.split(' ').pop()} ${cc[l]}` })));
     const sc = bb[k] ? Object.entries(bb[k]).map(([l, v]) => `${l} ${pct(v)}`).join(' · ') : '–';
     const bd = t.boards.find((x) => x.key === k), ms = bd && bd.model;
-    const on = !ms ? (bd ? '–' : 'not heard') : ms.state === 'on' ? `✓ since ${clock(ms.at, true)}`
-      : ms.state === 'failed' ? '✗ failed: send again' : `sending… ${ms.total ? Math.round(100 * (1 - ms.left / ms.total)) : 0}%`;
+    const on = !ms ? (bd ? '–' : 'not heard') : ms.state === 'on' ? `on since ${clock(ms.at, true)}`
+      : ms.state === 'failed' ? 'failed: send again' : `sending… ${ms.total ? Math.round(100 * (1 - ms.left / ms.total)) : 0}%`;
     const nm = el('a', { href: '#/activity', textContent: boardName(k), onclick: (e) => { e.preventDefault(); pickBoard(k === 'hub' ? 'hub' : k.slice(4)); } });
     return { cls: k === key ? 'on' : '', cells: [nm, recd, sc, el('span', { className: ms ? `ms-${ms.state}` : 'muted', textContent: on })] };
   }), 'no board sends its features yet');
@@ -527,14 +495,12 @@ function renderTeach() {
         onclick: () => { if (confirm(`Delete ${x.n} s of "${lname(x.label)}" on ${boardName(x.board)} (${clock(x.t0, false)})?`)) cmd({ cmd: 'teach_delete', which: x.board, label: x.label, t0: x.t0, t1: x.t1 }); } })] })),
     'nothing recorded yet');
   }
-  $('#teach-state').textContent = rec ? '' : t.sending.length ? `sending to ${t.sending.length} board${t.sending.length > 1 ? 's' : ''}…` : '';
-  $('#teach-train').disabled = busy;
-  $('#teach-goal-txt').title = t.base ? `Every training also learns from ${t.base} s of ESPectre's public recordings (empty, still, moving), about a third of each state, so a little of your own goes a long way.` : '';
+  $('#teach-state').textContent = job.busy ? 'training the boards\u2019 model…' : t.sending.length ? `sending the model to ${t.sending.length} board${t.sending.length > 1 ? 's' : ''}…` : '';
+  $('#teach-train').disabled = !!job.busy || !!t.rec;
   $('#teach-model').textContent = t.sent ? `Model (${(t.sent.labels || []).join(' / ')}) sent ${clock(t.sent.at, true)} to ${t.sent.to.join(', ') || 'no board'}.` : '';
 }
 $('#teach-train').onclick = () => cmd({ cmd: 'teach_train' });
 $('#teach-send').onclick = () => cmd({ cmd: 'teach_send' });
-$('#teach-stop').onclick = () => cmd({ cmd: 'teach', which: teachKey(), label: 'stop' });
 $('#teach-clear').onclick = () => { if (confirm('Put every recording aside and start over? (They are kept as an .old file.)')) cmd({ cmd: 'teach_clear' }); };
 
 // ---------------------------------------------------------------- phone notifications
@@ -2336,7 +2302,9 @@ const ACT_WHY = {
   'router glitch': 'the router changed its signal: ignored', 'nothing close': 'nothing looks like what it was taught',
   changing: 'changing…', 'no states calibrated': 'only moments are taught: add a state (empty, still, walking)',
 };
-const ACT_MAIN = ['empty', 'still', 'moving', 'walking', 'sitting', 'lying'];   // the rest go under "More"
+const ACT_BASE = ['empty', 'still', 'moving', 'walking'];   // what a board tells by itself; the rest are yours
+const ACT_IDEAS = ['sitting', 'lying', 'sleeping', 'at_desk', 'cooking', 'exercising'];   // offered until you have your own
+const actKey = (t) => t.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24);
 let actPicking = false;
 function pickBoard(key) {
   if (key === abo) return;
@@ -2400,11 +2368,11 @@ function renderActNow() {
   $('#act-word').textContent = SWORD[state] || state;
   $('#act-sub').textContent = s && s.since ? `since ${clock(s.since, true)} (${fmtSpan(nowS - s.since)})${state === 'moving' && s.grade ? ` · ${s.grade}` : ''}` : '';
   $('#act-meta').textContent = b && b.acks != null && state !== 'gone' ? `${b.acks} answers/s${b.router_rssi ? ` · ${b.router_rssi} dBm` : ''}` : '';
+  renderActBars(fast && fast.activity && fast.activity.board === abo ? fast.activity.now : null);
   const pr = $('#act-probs');
   if (b && b.model && b.p) {
     pr.hidden = false;
-    pr.replaceChildren(el('span', { className: 'muted small', textContent: 'Learned model, right now (a second opinion)' }),
-      ...[['empty', 0], ['still', 1], ['moving', 2]].map(([l, i]) => el('div', { className: `act-prob ${l}` },
+    pr.replaceChildren(...[['empty', 0], ['still', 1], ['moving', 2]].map(([l, i]) => el('div', { className: `act-prob ${l}` },
         el('span', { className: 'small', textContent: l }),
         el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill', style: `width:${b.p[i]}%` })),
         el('span', { className: 'small', textContent: `${b.p[i]}%` }))));
@@ -2438,9 +2406,10 @@ function renderActNow() {
     line.replaceChildren(el('span', { className: 'muted small', textContent: `Activity agrees${n.since ? ` · since ${clock(n.since, true)}` : ''}` }));
   } else if (known) {
     line.replaceChildren('Activity: ', el('b', { textContent: n.name || n.state }),
+      el('span', { className: `al-g ${n.own ? n.conf : ''}`, textContent: n.own ? ` ${n.conf}` : '' }),
       el('span', { className: 'muted small', textContent: (n.since ? ` · since ${clock(n.since, true)}` : '') + (n.next ? ` · maybe ${actName(n.next).toLowerCase()}…` : '') }));
   } else {
-    line.replaceChildren(el('span', { className: 'muted small', textContent: n.state === 'uncalibrated' ? 'Activity: not taught yet (Postures and moments, below)'
+    line.replaceChildren(el('span', { className: 'muted small', textContent: n.state === 'uncalibrated' ? 'Activity: nothing trained yet'
       : n.state === 'unknown' ? 'Activity: nothing it was taught' : '' }));
   }
   const lite = mine && a.mode === 'lite';
@@ -2450,34 +2419,55 @@ function renderActNow() {
   $('#act-fix').hidden = actPicking || !(known || n.state === 'unknown');
   $('#act-yes').hidden = !known;
   $('#act-pick').hidden = !actPicking;
-  const evs = (mine && a.events) || [];
-  $('#act-events-box').hidden = lite || !evs.length;
-  fillList($('#act-events'), evs.slice().reverse().map((ev) =>
-    el('li', {}, el('span', { textContent: clock(ev.wall, true) }), ev.name)), 'none yet');
   renderActRec(mine ? a : null);
 }
-// The Pi model's recording (in the Postures section): it opens itself while one runs
+// A bar for every trained activity, in a fixed order (so they don't jump about): what the board
+// tells by itself first, then yours. The one it says now is lit.
+function renderActBars(n) {
+  const box = $('#act-bars'), ch = (n && n.chances) || [], at = (k) => { const i = ACT_BASE.indexOf(k); return i < 0 ? 9 : i; };
+  const order = ch.slice().sort((x, y) => at(x.key) - at(y.key) || x.name.localeCompare(y.name));
+  const sig = order.map((c) => c.key + c.grade).join();
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.replaceChildren(...(order.length ? order.map((c) => el('div', { className: `act-bar${c.own ? ' own' : ''}`, dataset: { k: c.key } },
+      el('span', { className: 'ab-n', textContent: c.name }), el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill' })),
+      el('span', { className: 'ab-p mono' }), el('span', { className: `al-g ${c.grade}`, title: 'how often it is right on your recordings', textContent: c.own ? c.grade : '' })))
+      : [el('p', { className: 'muted small', textContent: 'Waiting for this sensor\u2019s signal.' })]));
+  }
+  for (const c of order) {
+    const row = box.querySelector(`[data-k="${c.key}"]`);
+    row.classList.toggle('on', n.state === c.key);
+    row.querySelector('.meter-fill').style.width = `${Math.round(100 * c.p)}%`;
+    row.querySelector('.ab-p').textContent = `${Math.round(100 * c.p)}%`;
+  }
+}
+// The recording running now
 function renderActRec(a) {
   const r = a && a.recording, card = $('#act-rec-card');
   card.dataset.phase = r ? r.phase : '';
-  $('#act-rec-idle').hidden = !!r;
   $('#act-rec-live').hidden = !r;
   $('#act-cancel').hidden = !r;
+  $('#act-own-go').disabled = !!r;
   if (r) {
-    $('#act-adv').open = true;
     const info = slow && slow.act && slow.act.labels.find((x) => x.key === r.label);
-    $('#act-rec-label').textContent = `${actName(r.label)} · ${a.name}`;
-    $('#act-rec-hint').textContent = info ? info.hint : '';
-    $('#act-rec-phase').textContent = r.phase === 'countdown' ? 'Get ready…' : 'Recording';
+    $('#act-rec-label').textContent = actName(r.label);
+    $('#act-rec-hint').textContent = r.label === 'empty' && r.phase === 'countdown' ? 'Leave this sensor\u2019s area now.' : (info && info.hint) || 'Do it where you usually do it, the way you usually do it.';
+    $('#act-rec-phase').textContent = r.phase === 'countdown' ? 'Starts in' : 'Recording';
     $('#act-rec-left').textContent = ` ${Math.ceil(r.left)} s `;
     const frac = r.phase === 'countdown' ? 0 : 1 - r.left / r.total;
     $('#act-rec-bar').style.width = `${Math.round(100 * Math.min(1, Math.max(0, frac)))}%`;
   }
-  const sv = a && a.saved;
-  $('#act-saved').textContent = sv && Date.now() / 1000 - sv.t < 60
-    ? (sv.ok ? `Saved a clip of ${actName(sv.label).toLowerCase()} for ${a.name} (${sv.windows} windows).`
-      : `Nothing usable was recorded for ${actName(sv.label).toLowerCase()}: was the link weak? Try again.`)
-    : '';
+  const sv = a && a.saved, fresh = sv && Date.now() / 1000 - sv.t < 60 && !r;
+  $('#act-saved').className = `small ${fresh ? (sv.ok ? 'ok' : 'err') : ''}`;
+  $('#act-saved').textContent = !fresh ? '' : sv.ok ? `Saved: ${actName(sv.label)}, ${sv.windows} samples. Record it again at another time: different days teach it most.`
+    : `Nothing usable was recorded for ${actName(sv.label)}. Was the link weak? Try again.`;
+}
+function trainAct(key) {
+  const a = slow && slow.act, l = a && a.labels.find((x) => x.key === key);
+  const c = { cmd: 'train', label: key, abo: a ? a.board : abo };
+  if (!l || l.kind !== 'event') c.secs = +$('#act-own-secs').value;
+  cmd(c);
+  $('#act-train').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 function localDay(t) {                   // YYYY-MM-DD of a wall time, in local time
   const z = zp(t), p = (n) => String(n).padStart(2, '0');
@@ -2499,49 +2489,108 @@ function starterText(st, a) {
 function renderActCal() {
   const a = slow.act;
   if (!a) return;
-  const lite = a.mode === 'lite';
-  $('#act-teach-name').textContent = a.board === 'hub' && a.name === 'Hub' ? 'the hub' : a.name;
+  const lite = a.mode === 'lite', q = a.quality || {}, off = a.log_off || [];
+  for (const id of ['#act-teach-name', '#act-tab-name', '#act-clips-name']) $(id).textContent = a.name;
   const st = a.starter || {};
   if (document.activeElement !== $('#act-starter-on')) $('#act-starter-on').checked = !!st.on;
   $('#act-starter').textContent = starterText(st, a);
-  // which postures your clips showed can be trusted (tested on your own clips)
   const pc = a.posture_check || {}, keys = Object.keys(pc);
   $('#act-moved').hidden = lite;
-  $('#act-trust').textContent = lite ? `${a.name} is heard over the air: plug it into this PC to teach postures and moments.`
-    : !keys.length ? 'Postures: record two of sitting, lying or standing to tell them apart.'
-    : 'Postures shown: ' + (a.posture_ok.length ? a.posture_ok.join(', ') : 'none yet') +
+  $('#act-trust').textContent = lite || !keys.length ? ''
+    : 'Built-in postures shown: ' + (a.posture_ok.length ? a.posture_ok.join(', ') : 'none yet') +
       (keys.filter((k) => !a.posture_ok.includes(k)).length
-        ? ` · need more clips: ${keys.filter((k) => !a.posture_ok.includes(k)).map((k) => `${k} (${pc[k][1] ? Math.round(100 * pc[k][0] / pc[k][1]) + '% right' : 'never picked'})`).join(', ')}` : '');
+        ? ` · need more recordings: ${keys.filter((k) => !a.posture_ok.includes(k)).map((k) => `${k} (${pc[k][1] ? Math.round(100 * pc[k][0] / pc[k][1]) + '% right' : 'never picked'})`).join(', ')}` : '');
+  $('#act-how').textContent = `Press Record, then do it where ${a.name} senses you. Empty counts down 15 s so you can leave. ` +
+    (lite ? 'This sensor is heard over the air: moments (sitting down, getting up) need one on USB.' : 'Moments such as sitting down work here too.');
+  const oldN = a.clips.length && a.sends_x ? Math.max(0, a.clips.length - a.with_x) : 0;
+  $('#act-x').hidden = !oldN;
+  $('#act-x').textContent = oldN ? `${a.with_x} of ${a.clips.length} recordings carry this sensor's full signal features. The older ones hold two motion scores only, which is why alike activities get confused: record those again.` : '';
   const recording = fast && fast.activity && fast.activity.recording;
-  const tile = (l) => {
-    const chWarn = l.clips && a.channel && l.chs && l.chs.length && !l.chs.includes(a.channel);
-    const info = l.clips ? `${l.clips} clip${l.clips > 1 ? 's' : ''} · ${fmtAgo(Date.now() / 1000 - l.last)} ago${chWarn ? ' · other channel' : ''}`
-      : l.starter ? 'starter set' : 'not taught';
-    const rec = el('button', { type: 'button', className: 'small', textContent: 'Record', disabled: !!recording,
-      onclick: () => cmd({ cmd: 'act_record', label: l.key, abo: a.board }) });
-    const clr = el('button', { type: 'button', className: 'ghost small', textContent: '✕', title: `Delete every clip of ${l.name.toLowerCase()}`,
-      hidden: !l.clips,
-      onclick: () => { if (confirm(`Delete every clip of ${l.name.toLowerCase()} for ${a.name}?`)) cmd({ cmd: 'act_clear', label: l.key, abo: a.board }); } });
-    return el('li', { className: l.clips ? 'has' : l.starter ? 'starter' : '', title: l.hint || '' },
-      el('div', { className: 'act-name' }, l.name, l.kind === 'event' ? el('i', { textContent: ' · moment' }) : null),
-      el('div', { className: 'act-info' + (chWarn ? ' warn' : ''), textContent: info }),
-      el('div', { className: 'act-btns' }, rec, clr));
+  const trained = a.labels.filter((l) => l.clips), have = new Set(trained.map((l) => l.key));
+  // quick picks: what the board tells by itself, then yours, then ideas
+  const ideas = [...ACT_BASE, ...trained.filter((l) => !ACT_BASE.includes(l.key)).map((l) => l.key), ...ACT_IDEAS.filter((k) => !have.has(k)),
+    ...a.labels.filter((l) => l.kind === 'event' && !l.clips).map((l) => l.key)];
+  const sig = JSON.stringify([a.board, ideas, !!recording]);
+  if ($('#act-sugg').dataset.sig !== sig) {
+    $('#act-sugg').dataset.sig = sig;
+    $('#act-sugg').replaceChildren(...[...new Set(ideas)].map((k) => el('button', { type: 'button', className: have.has(k) ? 'has' : '', textContent: actName(k),
+      disabled: !!recording, onclick: () => { $('#act-own-name').value = actName(k); } })));
+    $('#act-own-list').replaceChildren(...a.labels.map((l) => el('option', { value: l.name })));
+  }
+  // the table: one line per trained activity, the weakest of yours first is no help: yours, then the base
+  const row = (l) => {
+    const x = q[l.key], base = ACT_BASE.includes(l.key), few = l.clips < 3;
+    const right = l.kind === 'event' ? 'moment' : a.checking && !x ? 'measuring…' : !x || few ? `needs ${Math.max(1, 3 - l.clips)} more` : x.said ? `${pct(x.right)} (${x.found}/${x.said})` : 'never said';
+    const sw = el('input', { type: 'checkbox', checked: !off.includes(l.key), 'aria-label': `${l.name} in the main log`,
+      onchange: (e) => cmd({ cmd: 'act_log', label: l.key, on: e.target.checked, abo: a.board }) });
+    const others = trained.filter((y) => y.key !== l.key && y.kind === l.kind);
+    const more = el('select', { className: 'small', 'aria-label': `Change ${l.name}` }, el('option', { value: '', textContent: 'Change…' }),
+      el('option', { value: 'name', textContent: 'Rename' }), ...others.map((y) => el('option', { value: `to:${y.key}`, textContent: `Merge into ${y.name}` })),
+      el('option', { value: 'del', textContent: 'Delete' }));
+    more.onchange = () => {
+      const v = more.value;
+      more.value = '';
+      if (v === 'del' && confirm(`Delete every recording of ${l.name} for ${a.name}?`)) cmd({ cmd: 'act_clear', label: l.key, abo: a.board });
+      if (v === 'name') { const to = actKey(prompt('New name', l.name) || ''); if (to && to !== l.key) cmd({ cmd: 'act_rename', label: l.key, to, abo: a.board }); }
+      if (v.startsWith('to:') && confirm(`Move every recording of ${l.name} into ${actName(v.slice(3))}?`)) cmd({ cmd: 'act_rename', label: l.key, to: v.slice(3), abo: a.board });
+    };
+    return { cls: base ? 'base' : '', cells: [el('b', { textContent: l.name }), `${l.clips} · ${fmtAgo(Date.now() / 1000 - l.last)} ago`,
+      x ? `${x.found}/${x.clips}` : '–', el('span', { className: `al-g ${x && !few ? x.grade : 'maybe'}`, textContent: right }),
+      x && x.mixed.length ? x.mixed.map(([, n, k]) => `${n} (${k})`).join(', ') : '–',
+      base ? el('span', { className: 'muted small', textContent: 'as state' }) : sw,
+      el('span', { className: 'act-btns' }, el('button', { type: 'button', className: 'small', textContent: 'Record', disabled: !!recording, onclick: () => trainAct(l.key) }), more)] };
   };
-  const main = a.labels.filter((l) => ACT_MAIN.includes(l.key)), more = a.labels.filter((l) => !ACT_MAIN.includes(l.key));
-  $('#act-labels').replaceChildren(...main.map(tile));
-  $('#act-labels-more').replaceChildren(...more.map(tile));
-  fillRows($('#act-log'), a.log.slice().reverse().map(([w0, w1, s]) =>
-    [clock(w0, true), ACT_STATES[s] ? ACT_STATES[s][0] : actName(s),
-      w1 ? fmtSpan(w1 - w0) : `${fmtSpan(Date.now() / 1000 - w0)}, now`]), 'nothing yet');
+  if (!editingIn('#act-labels')) {
+    const own = trained.filter((l) => !ACT_BASE.includes(l.key)).sort((x, y) => ((q[y.key] || {}).right || 0) - ((q[x.key] || {}).right || 0));
+    fillRows($('#act-labels'), [...own, ...trained.filter((l) => ACT_BASE.includes(l.key))].map(row), 'Nothing trained on this sensor yet. Record an activity above.');
+    $('#act-tab-n').textContent = own.length ? `${own.length} of your own${a.use_x ? ' · using the full signal features' : ''}` : '';
+  }
   fillRows($('#act-clips'), a.clips.map((c) => [`${dayLabel(localDay(c.t))} ${clock(c.t, false)}`,
     c.name, c.ch ?? '–', c.source,
     el('button', { type: 'button', className: 'ghost small', textContent: 'Delete',
-      onclick: () => cmd({ cmd: 'act_delete', id: c.id, abo: a.board }) })]), 'no clips yet');
-  // the ✗ list: every state it knows (yours or the starter's)
-  const have = a.labels.filter((l) => (l.clips || l.starter) && l.kind === 'state');
-  $('#act-pick-list').replaceChildren(...have.map((l) => el('button', { type: 'button', textContent: l.name,
+      onclick: () => cmd({ cmd: 'act_delete', id: c.id, abo: a.board }) })]), 'no recordings yet');
+  // "Wrong": every lasting activity it knows (yours or the starter's)
+  const know = a.labels.filter((l) => (l.clips || l.starter) && l.kind === 'state');
+  $('#act-pick-list').replaceChildren(...know.map((l) => el('button', { type: 'button', textContent: l.name,
     onclick: () => { actPicking = false; cmd({ cmd: 'act_fix', label: l.key, abo: a.board }); } })),
     el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { actPicking = false; renderActNow(); } }));
+  renderActLog();
+}
+// The activity log: what was recognised, on this sensor or all of them
+const AL = { hours: 24, all: true, every: false, at: 0, busy: false, sig: '' };
+async function renderActLog(now) {
+  if (AL.busy || page !== 'activity') return;
+  const key = `${AL.hours}|${AL.every}`;
+  if (!now && AL.key === key && Date.now() - AL.at < 10000) { drawActLog(); return; }
+  AL.busy = true;
+  try {
+    const r = await fetch(`api/activities?hours=${AL.hours}&all=${AL.every ? 1 : 0}`, { headers: { 'X-Ackwave': '1' } });
+    if (r.ok) { AL.d = await r.json(); AL.at = Date.now(); AL.key = key; }
+  } catch (e) { /* keep the last */ }
+  AL.busy = false;
+  drawActLog();
+}
+function drawActLog() {
+  const seg = (id, items, cur, pick) => {
+    const box = $(id), sig = JSON.stringify([items, cur]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(...items.map(([v, t]) => el('button', { type: 'button', className: v === cur ? 'on' : '', 'aria-pressed': v === cur, textContent: t,
+      onclick: () => { pick(v); drawActLog(); renderActLog(true); } })));
+  };
+  seg('#al-range', [[1, '1 h'], [24, '24 h'], [168, '7 days']], AL.hours, (v) => { AL.hours = v; });
+  seg('#al-board', [[true, 'All sensors'], [false, boardName(teachKey())]], AL.all, (v) => { AL.all = v; });
+  seg('#al-what', [[false, 'Yours'], [true, 'Everything']], AL.every, (v) => { AL.every = v; });
+  if (!AL.d) return;
+  const rows = AL.d.log.filter((r) => AL.all || r.board === abo);
+  $('#al-sum').textContent = rows.length ? `${rows.length} entr${rows.length > 1 ? 'ies' : 'y'}` : '';
+  const sig = JSON.stringify([abo, AL.all, AL.every, AL.hours, rows.length, rows[0], Math.floor(Date.now() / 60000)]);
+  if (AL.sig === sig) return;
+  AL.sig = sig;
+  fillRows($('#al-list'), rows.slice(0, 300).map((r) => ({ cls: r.live ? 'live' : '', cells: [
+    `${dayLabel(localDay(r.t0))} ${clock(r.t0, true)}${r.live ? ' – now' : ''}`, el('b', { textContent: r.text }), r.name,
+    r.moment ? 'moment' : fmtSpan(r.s) + (r.n > 1 ? ` in ${r.n} parts` : ''), el('span', { className: `al-g ${r.grade}`, textContent: r.own ? r.grade : '–' })] })),
+  AL.every ? 'nothing recognised in this range' : 'None of your own activities were recognised in this range.');
 }
 $('#act-yes').onclick = () => {
   const n = fast && fast.activity && fast.activity.now;
@@ -2559,9 +2608,11 @@ $('#act-clear').onclick = () => {
 $('#act-starter-on').onchange = (e) => cmd({ cmd: 'act_prior', on: e.target.checked });
 $('#act-own').onsubmit = (e) => {
   e.preventDefault();
-  const key = $('#act-own-name').value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24);
-  if (!key) { toast('type a name first', true); return; }
-  cmd({ cmd: 'act_record', label: key, abo: slow && slow.act ? slow.act.board : abo });
+  const a = slow && slow.act, typed = $('#act-own-name').value.trim();
+  const known = a && a.labels.find((l) => l.name.toLowerCase() === typed.toLowerCase());
+  const key = known ? known.key : actKey(typed);
+  if (!key) { toast('Type or pick an activity first', true); $('#act-own-name').focus(); return; }
+  trainAct(key);
 };
 
 // ---------------------------------------------------------------- pages

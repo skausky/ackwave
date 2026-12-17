@@ -13,6 +13,7 @@ Its score is measured honestly: whole recordings held out, never single
 seconds of a recording that also trained it.
 """
 import json
+import sys
 import time
 import math
 
@@ -195,3 +196,9 @@ def mlw_commands(model, per_line=8):
         out.append(f"MLW,{i}," + ','.join(f'{v:.6g}' for v in p[i:i + per_line]))
     out.append(f"MLW,commit,{len(p)}")
     return out
+
+
+if __name__ == '__main__':                    # web.py trains in a process of its own: {rows, base} in, the model out
+    if sys.argv[1:] == ['--fit']:
+        _in = json.load(sys.stdin)
+        json.dump(train(_in['rows'], base=_in.get('base')), sys.stdout)

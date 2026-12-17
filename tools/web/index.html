@@ -489,95 +489,91 @@
 
   <!-- ======================= ACTIVITY ======================= -->
   <section class="page" data-page="activity" hidden>
-    <header class="page-head"><h1>Activity</h1><p>What each board thinks is happening right now, and teaching it your house.</p></header>
-    <nav class="act-boards" id="act-boards" aria-label="Board"></nav>
+    <header class="page-head"><h1>Activity</h1><p>What each sensor recognises, how sure it is, and training it on your house.</p></header>
+    <nav class="act-boards" id="act-boards" aria-label="Sensor"></nav>
     <section class="row2 act-top">
       <article class="card act-now" id="act-now" data-state="quiet">
-        <div class="card-head"><h2>Now · <span id="act-board-name">hub</span></h2><span id="act-meta" class="muted small"></span></div>
+        <div class="card-head"><h2>Now · <span id="act-board-name">hub</span></h2><span id="act-meta" class="muted small mono"></span></div>
         <div class="act-word" id="act-word">–</div>
         <div class="act-sub" id="act-sub"></div>
         <div class="act-line" id="act-line"></div>
-        <div class="act-breath small" id="act-breath" hidden></div>
-        <div class="act-probs" id="act-probs"></div>
-        <p class="act-why small" id="act-why" hidden></p>
-        <div class="act-axes" id="act-axes" hidden></div>
+        <div class="act-bars-h small muted"><span>Match by activity</span><span>last 4 s</span></div>
+        <div class="act-bars" id="act-bars"></div>
         <div class="act-fix" id="act-fix" hidden>
-          <span class="muted small">Activity right?</span>
-          <button type="button" id="act-yes" class="small" title="Yes: keep the last 6 s as another example">✓ Yes</button>
-          <button type="button" id="act-no" class="small" title="No: pick what you are really doing">✗ No</button>
+          <span class="muted small">Is the activity right?</span>
+          <button type="button" id="act-yes" class="small" title="Yes: keep the last 6 s as another example">Correct</button>
+          <button type="button" id="act-no" class="small" title="No: pick what you are really doing">Wrong</button>
         </div>
         <div class="act-pick" id="act-pick" hidden>
           <span class="muted small">What are you doing? The last 6 s are kept as an example of it.</span>
           <div class="chips act-pick-list" id="act-pick-list"></div>
         </div>
-        <div class="act-events" id="act-events-box" hidden><span class="muted small">Moments</span><ul id="act-events" class="act-list"></ul></div>
-      </article>
-      <article class="card teach" id="teach-card">
-        <div class="card-head"><h2>Teach <span id="teach-name">this board</span></h2><span id="teach-state" class="muted small"></span></div>
-        <ol class="teach-steps">
-          <li>
-            <div class="teach-step-h"><b>1 · Record</b><span class="muted small" id="teach-goal-txt">about a minute of each, where this board sees you</span></div>
-            <div class="teach-rows" id="teach-rows"></div>
-            <div class="teach-rec" id="teach-rec" hidden>
-              <div class="teach-rec-big" id="teach-rec-big"></div>
-              <div class="teach-rec-txt" id="teach-rec-txt"></div>
-              <div class="meter-track"><div class="meter-fill" id="teach-rec-bar"></div></div>
-              <button type="button" class="ghost small" id="teach-stop">Stop</button>
-            </div>
-          </li>
-          <li>
-            <div class="teach-step-h"><b>2 · Train and send</b><span class="muted small">one model from every board's recordings, sent to all of them</span></div>
-            <div class="teach-train-row"><button type="button" class="primary" id="teach-train">Train and send to all boards</button><span class="small" id="teach-verdict"></span></div>
-            <div class="table-wrap short"><table class="teach-table"><thead><tr><th>Board</th><th>Recorded</th><th>Right on its recordings</th><th>Model on the board</th></tr></thead><tbody id="teach-boards"></tbody></table></div>
-          </li>
-        </ol>
-        <details class="teach-recs" id="teach-recs"><summary class="small">Your recordings <span class="muted" id="teach-recs-n"></span></summary>
-          <div class="table-wrap short"><table><thead><tr><th>When</th><th>Board</th><th>State</th><th>Length</th><th></th></tr></thead><tbody id="teach-sessions"></tbody></table></div>
-          <p class="muted small">A recording made on the wrong board, or while its link was weak, teaches it wrong: delete it and train again.</p>
+        <details class="act-second"><summary class="small muted">Second opinion: the model on the board</summary>
+          <div class="act-probs" id="act-probs"></div>
+          <p class="act-why small" id="act-why" hidden></p>
+          <div class="act-axes small" id="act-axes" hidden></div>
+          <div class="act-breath small" id="act-breath" hidden></div>
         </details>
-        <div class="teach-foot muted small"><span id="teach-model"></span>
-          <span class="teach-foot-btns"><button type="button" class="ghost small" id="teach-send">Send the saved model again</button><button type="button" class="ghost small" id="teach-clear">Start over</button></span></div>
-        <details class="muted small teach-help"><summary>How it works</summary><p>Each board runs a small learned model that tells empty, someone still and moving apart, next to its own motion detector. Recording teaches it this house: pick a board above, press a state and do it where that board sees you ("empty" counts down 15 s so you can leave). Train scores the model honestly, on recordings it didn't learn from, and sends it to every board over the air; they keep it through restarts. A board with all three states recorded gets the best model.</p></details>
       </article>
-    </section>
-    <details class="card act-adv" id="act-adv">
-      <summary><b>Postures, moments and your own activities</b> <span class="muted small">learned on the Pi from the hub's signal: sitting, lying, walking, getting up…</span></summary>
-      <div class="act-adv-body">
-        <div class="card-head"><h2>Teach <span id="act-teach-name">the hub</span></h2>
-          <label class="switch inline" title="Use the ESPectre starter set until you record your own"><input type="checkbox" id="act-starter-on"><span class="track"><span class="knob"></span></span><span class="small">starter set</span></label></div>
-        <p class="cap" id="act-starter"></p>
+      <article class="card act-train" id="act-train">
+        <div class="card-head"><h2>Train an activity · <span id="act-teach-name">hub</span></h2><span id="teach-state" class="muted small"></span></div>
+        <form class="act-own" id="act-own">
+          <label class="act-own-f"><span class="small muted">Activity</span>
+            <input type="text" id="act-own-name" maxlength="24" list="act-own-list" autocomplete="off" placeholder="cooking, sleeping, at desk…"></label>
+          <datalist id="act-own-list"></datalist>
+          <label class="act-own-f"><span class="small muted">Length</span>
+            <select id="act-own-secs"><option value="30">30 s</option><option value="60" selected>1 min</option><option value="120">2 min</option></select></label>
+          <button type="submit" class="primary" id="act-own-go">Record</button>
+        </form>
+        <div class="chips act-sugg" id="act-sugg"></div>
         <div class="act-rec" id="act-rec-card">
-          <div id="act-rec-idle" class="muted small">Press <b>Record</b> on an activity, then do it where you usually do it. The first 2 s and the last 1 s are not used, so tapping the button doesn't count.</div>
           <div id="act-rec-live" hidden>
             <div class="act-rec-label" id="act-rec-label"></div>
-            <div class="act-rec-hint muted" id="act-rec-hint"></div>
+            <div class="act-rec-hint muted small" id="act-rec-hint"></div>
             <div class="act-rec-phase"><b id="act-rec-phase"></b><span id="act-rec-left"></span><button type="button" id="act-cancel" class="ghost small" hidden>Cancel</button></div>
             <div class="meter-track"><div class="meter-fill" id="act-rec-bar"></div></div>
           </div>
-          <div id="act-saved" class="muted small"></div>
+          <div id="act-saved" class="small" role="status"></div>
         </div>
-        <ul class="act-grid" id="act-labels"></ul>
-        <details class="act-more" id="act-more">
-          <summary>More: postures while moving, moments, your own</summary>
-          <ul class="act-grid" id="act-labels-more"></ul>
-          <form class="act-own" id="act-own">
-            <input type="text" id="act-own-name" maxlength="24" placeholder="Your own activity, e.g. cooking" aria-label="Your own activity">
-            <button type="submit">Record it</button>
-          </form>
-          <p class="muted small">Going from one place to another ("walked into the bedroom", "came up the stairs")? Teach it as a <a href="#/log">named walk</a> instead: one board can't tell which way someone went, but the map uses every board at once.</p>
-        </details>
-        <div class="act-foot"><span class="muted small" id="act-trust"></span>
-          <button type="button" id="act-moved" class="ghost small" title="Movement keeps working; postures are learned again for the new spot">I moved this board or its router</button></div>
-        <p class="act-source muted small" id="act-source"></p>
-        <section class="row2">
-          <div>
-            <h3 class="small">Recent changes</h3>
-            <div class="table-wrap short"><table><thead><tr><th>Started</th><th>Activity</th><th>For</th></tr></thead><tbody id="act-log"></tbody></table></div>
-          </div>
-          <div>
-            <h3 class="small">Your clips <button type="button" id="act-clear" class="ghost small">Delete all</button></h3>
-            <div class="table-wrap short"><table><thead><tr><th>Recorded</th><th>Activity</th><th>Ch</th><th>Kind</th><th></th></tr></thead><tbody id="act-clips"></tbody></table></div>
-          </div>
+        <p class="muted small" id="act-how"></p>
+        <p class="small act-note" id="act-x" hidden></p>
+      </article>
+    </section>
+
+    <article class="card">
+      <div class="card-head"><h2>Trained activities · <span id="act-tab-name">hub</span></h2><span class="muted small" id="act-tab-n"></span></div>
+      <p class="cap">Accuracy is measured, not assumed: each recording is identified using only the others. Under 55% right, the log marks the activity "maybe".</p>
+      <div class="table-wrap"><table class="act-table"><thead><tr><th>Activity</th><th>Recordings</th><th>Found</th><th>Right when said</th><th>Confused with</th><th title="Show it on Home and in History">In main log</th><th></th></tr></thead><tbody id="act-labels"></tbody></table></div>
+    </article>
+
+    <article class="card">
+      <div class="card-head"><h2>Activity log</h2><span class="muted small" id="al-sum"></span></div>
+      <div class="al-tools"><div class="seg" id="al-range" role="group" aria-label="Range"></div><div class="seg" id="al-board" role="group" aria-label="Sensor"></div><div class="seg" id="al-what" role="group" aria-label="Which activities"></div></div>
+      <div class="table-wrap al-wrap"><table class="act-table"><thead><tr><th>Time</th><th>Activity</th><th>Sensor</th><th>Duration</th><th>Confidence</th></tr></thead><tbody id="al-list"></tbody></table></div>
+    </article>
+
+    <details class="card act-adv" id="act-adv">
+      <summary><b>Model on the boards, recordings, starter set</b></summary>
+      <div class="act-adv-body">
+        <section class="teach" id="teach-card">
+          <h3 class="small">Model on the boards: empty, still, moving</h3>
+          <p class="muted small">Recording Empty, Still, Moving or Walking above also records for this model, on boards that send their signal features. About 60 s of each per board is enough. Then train it once and it is sent to every board over the air.</p>
+          <div class="teach-train-row"><button type="button" class="primary" id="teach-train">Train and send to all boards</button><button type="button" class="ghost small" id="teach-send">Send the saved model again</button><span class="small" id="teach-verdict"></span></div>
+          <p class="small" id="teach-job" role="status" hidden></p>
+          <div class="table-wrap short"><table class="teach-table"><thead><tr><th>Board</th><th>Recorded (s)</th><th>Right on its recordings</th><th>Model on the board</th></tr></thead><tbody id="teach-boards"></tbody></table></div>
+          <p class="muted small" id="teach-model"></p>
+          <details class="teach-recs" id="teach-recs"><summary class="small">Recordings for this model <span class="muted" id="teach-recs-n"></span></summary>
+            <div class="table-wrap short"><table><thead><tr><th>When</th><th>Board</th><th>State</th><th>Length</th><th></th></tr></thead><tbody id="teach-sessions"></tbody></table></div>
+            <button type="button" class="ghost small" id="teach-clear">Put all aside and start over</button>
+          </details>
+        </section>
+        <section>
+          <h3 class="small">Activity recordings · <span id="act-clips-name">hub</span> <button type="button" id="act-clear" class="ghost small">Delete all</button></h3>
+          <div class="table-wrap short"><table><thead><tr><th>Recorded</th><th>Activity</th><th>Ch</th><th>From</th><th></th></tr></thead><tbody id="act-clips"></tbody></table></div>
+          <div class="act-foot"><label class="switch inline" title="Use the ESPectre starter set until you record your own"><input type="checkbox" id="act-starter-on"><span class="track"><span class="knob"></span></span><span class="small">starter set</span></label>
+            <button type="button" id="act-moved" class="ghost small" title="Movement keeps working; postures are learned again for the new spot">I moved this board or its router</button></div>
+          <p class="muted small" id="act-starter"></p>
+          <p class="muted small" id="act-trust"></p>
         </section>
       </div>
     </details>

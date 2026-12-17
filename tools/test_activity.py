@@ -11,6 +11,7 @@ import gzip
 import json
 import os
 import tempfile
+import time
 from collections import Counter
 
 import numpy as np
@@ -450,7 +451,85 @@ def boards_dashboard():
     print("boards: a model per board, own clips file, own lane, renamed everywhere, starter switch kept")
 
 
+def own_activities():
+    """One of your own activities is said under its own name (the movement used to rename every
+    one of them to still or moving), gets a chance beside the rest, a measured grade, and is
+    never 'still' while the board says motion; alike ones are graded 'maybe', not sure."""
+    r = np.random.default_rng(5)
+    a = Activities(None, mode='lite')
+    a.save = lambda: None
+
+    def wins(level, n=12, spread=0.04):
+        return [dict(dyn=list(level + r.normal(0, spread, a.n_dyn)), shape=[], t=i * 0.5, ok=True, glitch=False) for i in range(n)]
+    for _ in range(5):
+        a.add_clip('still', wins(0.0), None)
+        a.add_clip('moving', wins(2.0), None)
+        a.add_clip('sleeping', wins(-1.0), None)         # its own place in the numbers
+        a.add_clip('reading', wins(0.0), None)           # the same as still: can't be told apart
+    a.check()
+    assert a.grade('sleeping') == 'sure' and a.quality['sleeping']['found'] == 5, a.quality['sleeping']
+    assert a.grade('reading') == 'maybe', a.quality['reading']
+    assert a.own_kind['sleeping'] in ('still', None)
+    for motion, level, want in ((False, -1.0, 'sleeping'), (True, 2.0, 'moving')):
+        a.recent_p.clear()
+        a.motion = motion
+        for i, w in enumerate(wins(level, 12)):
+            got = a.feed_window(dict(w, t=100 + i, ch=None, src=0, rate=2))
+        assert got['state'] == want, (want, got['state'], got.get('chances'))
+        assert abs(sum(got['chances'].values()) - 1) < 0.02
+        assert motion is False or got['chances'].get('sleeping', 0) == 0, "nothing still while the board says motion"
+    assert got.get('label_only') is None
+    n = a.rename('reading', 'still')
+    assert n == 5 and 'reading' not in a.labels() and a.labels()['still']['clips'] == 10
+    # the board's 8 signal features: kept with each window, used only when the check says they help
+    b = Activities(None, mode='lite')
+    b.save = lambda: None
+    for _ in range(4):
+        for lab, x in (('still', 0.0), ('reading', 3.0)):
+            b.add_clip(lab, [dict(w, x=list(x + r.normal(0, 0.2, 8))) for w in wins(0.0)], None)
+    b.check()
+    assert b.use_x and b.grade('reading') == 'sure', (b.use_x, b.quality)
+    b.extra = lambda: [3.0] * 8
+    b.motion = False
+    for i, w in enumerate(wins(0.0)):
+        got = b.feed_window(dict(w, t=200 + i, ch=None, src=0, rate=2))
+    assert got['state'] == 'reading' and got['own'], got
+    print("own activities: said by name, with a chance and a measured grade; alike ones only 'maybe'; signal features help when they do")
+
+
+def activity_log():
+    """actlog: repeats joined, activities put in the stories, their own story when nothing moved."""
+    import actlog
+    row = lambda t0, t1, lab='sleeping', board='b', grade='likely', **k: dict(dict(
+        t0=t0, t1=t1, board=board, name=board, label=lab, text=lab, own=True, moment=False, grade=grade, live=False, logged=True), **k)
+    m = actlog.merge([row(0, 100), row(150, 300), row(1000, 1100), row(160, 170, 'reading')])
+    assert [(x['label'], x['t0'], x['t1'], x['n']) for x in m] == [('sleeping', 1000, 1100, 1), ('reading', 160, 170, 1), ('sleeping', 0, 300, 2)], m
+    assert m[2]['s'] == 250
+    story = dict(t0=5000, t1=5100, kind='walk', text='x', boards=['b'])
+    got = actlog.attach([story], actlog.merge([row(5010, 5040, 'cooking'), row(7000, 9000), row(20000, 20005, 'blip', grade='maybe')]))
+    assert [v['kind'] for v in got] == ['act', 'walk'] and got[1]['acts'][0]['label'] == 'cooking' and got[0]['text'] == 'sleeping', got
+    assert len(actlog.attach([], actlog.merge([row(20000, 20005, 'blip', grade='maybe')]), show_all=True)) == 1
+    # the dashboard: an own activity reaches the timeline, the log and History; switched off, only the Activity page
+    with tempfile.TemporaryDirectory() as tmp:
+        from gui import State
+        from web import Dashboard
+        d = Dashboard(State(600), send=lambda _c: None, settings=os.path.join(tmp, 'dashboard.json'), sessions_dir=tmp)
+        now = time.time()
+        mac = ':'.join(f'{x:02x}' for x in (2, 0, 0, 0, 0x34, 0x56))   # a made-up board
+        d.timeline.add(now - 900, now - 600, 'act:' + mac, 'sleeping')
+        d.timeline.add(now - 500, now - 400, 'act:' + mac, 'still')
+        h = d.act_history(1)
+        assert [(x['label'], x['board'], x['grade']) for x in h['log']] == [('sleeping', mac, 'maybe')], h
+        assert len(d.act_history(1, everything=True)['log']) == 2
+        assert [v['kind'] for v in d.visits(1)['visits']] == ['act']
+        d.cfg['act_log_off'] = {mac: ['sleeping']}
+        assert not d.act_history(1, main=True)['log'] and not d.visits(1)['visits'] and d.act_history(1)['log']
+    print('activity log: joined, in History, per-activity switch')
+
+
 def main():
+    own_activities()
+    activity_log()
     features_basics()
     starter_set()
     empty_stays_empty()

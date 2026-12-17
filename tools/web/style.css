@@ -946,6 +946,47 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .act-board[data-state="empty"] .ab-state, .act-board[data-state="quiet"] .ab-state { color: var(--still); }
 .act-board[data-state="weak"] .ab-state, .act-board[data-state="gone"] .ab-state { color: var(--brief); }
 .act-board[data-state="calibrating"] .ab-state { color: var(--muted); }
+/* match bars, training, the table and the log (2026-12-16) */
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.act-bars-h { display: flex; justify-content: space-between; margin: 12px 0 6px; border-top: 1px solid var(--line); padding-top: 10px; }
+.act-bars { display: grid; gap: 5px; margin-bottom: 10px; }
+.act-bar { display: grid; grid-template-columns: minmax(96px, 150px) 1fr 40px 46px; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.act-bar .ab-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act-bar .meter-track { height: 6px; }
+.act-bar .meter-fill { background: var(--muted); transition: width .4s; }
+.act-bar.own .meter-fill { background: var(--present); }
+.act-bar.on { color: var(--fg); font-weight: 650; }
+.act-bar.on .meter-fill { background: var(--accent); }
+.act-bar .ab-p { text-align: right; }
+.al-g { font-size: 12px; font-weight: 400; color: var(--muted); }
+.al-g.sure { color: var(--still); }
+.al-g.likely { color: var(--accent); }
+.al-g.maybe { color: var(--brief); }
+.act-second { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
+.act-second summary { cursor: pointer; }
+.act-train .act-own { align-items: flex-end; flex-wrap: wrap; margin-top: 0; }
+.act-own-f { display: grid; gap: 4px; }
+.act-own-f:first-child { flex: 1 1 180px; }
+.act-own select, .act-own button { min-height: 38px; }
+.act-sugg { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.act-sugg button { font-size: 12.5px; padding: 4px 10px; border-radius: 6px; }
+.act-sugg button.has { border-color: var(--still); }
+.act-train .act-rec { border: 0; padding: 0; }
+.act-train .act-rec[data-phase="countdown"], .act-train .act-rec[data-phase="recording"] { border: 1px solid var(--brief); border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+.act-train .act-rec[data-phase="recording"] { border-color: var(--motion); }
+.act-rec-phase { align-items: center; gap: 8px; }
+.act-rec-phase span { font-size: 20px; font-weight: 700; flex: 1; }
+#act-saved.ok { color: var(--still); }
+#act-saved.err { color: var(--motion); }
+.act-note { border-left: 3px solid var(--brief); padding: 6px 10px; margin: 8px 0 0; }
+.act-table { width: 100%; }
+.act-table td { vertical-align: middle; }
+.act-table tr.base td:first-child b { font-weight: 400; color: var(--muted); }
+.act-table tr.live td { background: var(--accent-soft, rgba(57,225,217,.1)); }
+.act-table .act-btns { display: flex; gap: 6px; justify-content: flex-end; }
+.act-table .act-btns select { max-width: 96px; }
+.al-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.al-wrap { max-height: 460px; overflow: auto; }
 .teach-steps { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 18px; }
 .teach-step-h { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .teach-rows { display: grid; gap: 8px; }

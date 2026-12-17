@@ -37,7 +37,8 @@ from collections import deque
 import subprocess
 
 import espectre_prior
-from activity import LABELS, LITE_LABELS, Activities, label_info
+import actlog
+from activity import BASE, LABELS, LITE_LABELS, Activities, label_info
 from analyze import MAX_APS, MotionDetector, open_port, parse_line
 from breathing import Breathing
 from presence import Presence, describe as presence_text
@@ -148,9 +149,13 @@ FOLLOW_WAIT_S = 25                             # a network switch waits this lon
 OTHERS_HOLD_S = 15.0
 EVENTS_MAX = 300                               # events kept for the live stream
 EVENT_TYPES = ('motion', 'automation', 'health', 'calib', 'device', 'network')                           # another board's motion keeps the alert on this long after
+SAT_SAME_S = 1.0                                # the same setting again sooner than this waits, and the newest wins
+SOUND_REARM_S = 60                              # an alert's sound plays at most this often (one alert chimed 1,064 times in 60 h)
 TEACH_DELAY_S = dict(empty=15, still=5, moving=5)   # the countdown before a teach recording (empty: time to leave)
 TEACH_GOAL_S = 60                                  # seconds of each state per board that make a good model
 ACT_HOLD_S = 8.0                              # an activity counts once it lasts this long (no flicker)
+OWN_HOLD_S = 4.0                              # one of your own (its chance is already a 4 s mean): standing up is over in 8
+ACT_LOG_S = 5.0                               # the activity log is read from the files at most this often
 ACT_NOT_KEPT = ('uncalibrated', 'no-data', 'unknown')   # shown, but not filed in the timeline
 
 
@@ -187,6 +192,7 @@ class ActTrack:
         self.log = deque(maxlen=300)             # [wall0, wall1, state] periods, oldest first
         self.cur = None                          # [wall0, state]: the activity now (held ACT_HOLD_S)
         self.cand = None                         # [wall0, state]: a different one, not held long enough yet
+        self.moment = None                       # the last moment (event) filed in the timeline
 
 
 class LinkDetector:
@@ -379,6 +385,8 @@ class Dashboard:
         self.today = ('', {})            # (local date, {(ix, iy): steps someone was tracked there}) at 0.5 m
         self.snaps = deque(maxlen=300)   # moments of movement: every link's level (self-calibration's data)
         self.user_touch = {}             # node key -> when you last moved it (the automatic fit leaves it a day)
+        self._train_job = {}                     # the boards' small model being trained (its own process)
+        self.rule_rang = {}                      # alert rule -> when its sound last played
         self.autofit_state = dict(at=None, note='', moved={})   # the Pi's last automatic router fit
         self._autofit_busy = False
         self.wires = wires.Wires()               # which end of the wires movement is near (no map needed)
@@ -447,7 +455,7 @@ class Dashboard:
         self.lock = threading.Lock()
         self.version = 0                         # bumps on every line fed
         self.settings_path = settings
-        self.cfg = dict(SETTINGS, tz='', clock='auto', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, hub=None, paired=[],
+        self.cfg = dict(SETTINGS, tz='', clock='auto', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, act_log_off={}, hub=None, paired=[],
                         peer_hz=PEER_HZ, house_rule='confirm', house_off=[], rules=None, board_cfg={})   # house_off: boards that don't count   # sound, sens: kept on the board; None = its own
         # Device links that drive the alerts (light, buzzer, LED) besides the board:
         # src -> True once that link's slow window confirmed its current motion
@@ -469,6 +477,10 @@ class Dashboard:
                 ap = got.get('act_place')
                 if isinstance(ap, int) and not isinstance(ap, bool) and 0 <= ap < 10 ** 6:
                     self.cfg['act_place'] = ap
+                lo = got.get('act_log_off')
+                if isinstance(lo, dict) and len(lo) <= SAT_MAX + 1:
+                    self.cfg['act_log_off'] = {k: sorted({x for x in v if isinstance(x, str) and ACT_LABEL_RE.fullmatch(x)})
+                                               for k, v in lo.items() if (k == 'hub' or MAC_RE.fullmatch(k)) and isinstance(v, list)}
                 rn = got.get('router_names')
                 if isinstance(rn, dict) and len(rn) <= ROUTER_NAMES_MAX:
                     self.cfg['router_names'] = {k.lower(): v for k, v in rn.items()
@@ -586,6 +598,7 @@ class Dashboard:
         # count at the placement they were recorded at.
         src = self.act.feat.src
         self.act.place = f"{self.s.nodes.get(src, src)}|{d['ch']}|{self.cfg['act_place']}"
+        self.act.motion = self._steady_moving('hub')
         if self.ml is not None and 'hub' not in self.mlb:      # the hub's own model wins once it reports
             ch = self.ml.feed(src, d, t)
             if ch is not None:
@@ -595,6 +608,7 @@ class Dashboard:
             if (mv := self._steady_moving('hub')) is not None:
                 r = self.act.result = self.act.agree(r, mv)
             self._act_period(r['state'], self.s.wall(t) if self.s.wall_off is not None else time.time())
+            self._act_moments('hub')
         if not self.cfg['per_link']:
             return
         if self.csi_ts is not None and d['ts'] < self.csi_ts - 1_000_000:
@@ -637,8 +651,27 @@ class Dashboard:
         tr = ActTrack(key, mode, self._act_path(key, mode), now or (lambda: self.s.now))
         if self.prior and self.cfg.get('act_prior', True):
             tr.act.set_prior(self.prior.get(mode))
+        tr.act.extra = lambda: self._feat_now(key)
         self.acts[key] = tr
         return tr
+
+    def _feat_now(self, key):
+        """The board's own 8 signal features now (FEAT lines, one a second): the mean of the
+        last 4 s, or None. Each clip keeps them: they say far more than two scores."""
+        q = self.feat.get('hub' if key == 'hub' else 'sat:' + key)
+        now = time.time()
+        rows = [f for t, f in list(q or ())[-8:] if 0 <= now - t <= 4]
+        return [round(sum(v) / len(rows), 4) for v in zip(*rows)] if rows else None
+
+    def _act_check_step(self):
+        """After a board's clips changed: how right each activity is, guessed from the others
+        (activity.py check). Up to a second of work, so it runs beside the lock, one at a time."""
+        if getattr(self, '_check_run', None) is not None and self._check_run.is_alive():
+            return
+        tr = next((tr for tr in self.acts.values() if tr.act.check_due), None)
+        if tr is not None:
+            self._check_run = threading.Thread(target=tr.act.check, args=(tr.act._mat, tr.act._scale), daemon=True)
+            self._check_run.start()
 
     def _act_key(self, key):
         """A board key from the page: 'hub', the hub's own MAC, or another board's."""
@@ -672,7 +705,7 @@ class Dashboard:
         if tr.cand is None or tr.cand[1] != st:
             tr.cand = [w, st]
             return
-        if w - tr.cand[0] < ACT_HOLD_S:
+        if w - tr.cand[0] < (OWN_HOLD_S if tr.act.is_own(st) else ACT_HOLD_S):
             return
         w0, w1 = cur[0], tr.cand[0]
         tr.log.append([w0, w1, cur[1]])
@@ -680,16 +713,30 @@ class Dashboard:
             self.timeline.add(w0, w1, 'activity' if key == 'hub' else 'act:' + key, cur[1])
         tr.cur, tr.cand = tr.cand, None
 
+    def _act_moments(self, key):
+        """Moments (sitting down, getting up): each new one goes in the timeline too. They only
+        ever showed for a while on the Activity page before."""
+        tr = self.acts[key]
+        ev = tr.act.events[-1] if tr.act.events else None
+        if ev is None or ev is tr.moment:
+            return
+        tr.moment = ev
+        w = self._act_wall(key, ev['t'])
+        if w is not None and self.timeline:
+            self.timeline.add(w, w + 3.0, 'activity' if key == 'hub' else 'act:' + key, ev['label'])
+
     def _other_csi(self, mac, ob, d, t):
         """A packet of another board on USB: its own full activity model."""
         tr = self._track(mac, 'csi', lambda: ob.s.now)
         a = tr.act
         a.place = f"{ob.s.nodes.get(a.feat.src, a.feat.src)}|{d['ch']}|{self.cfg['act_place']}"
+        a.motion = self._steady_moving(mac)
         r = a.feed(d, t)
         if r is not None:
             if (mv := self._steady_moving(mac)) is not None:
                 r = a.result = a.agree(r, mv)
             self._act_period(r['state'], ob.clock.wall(d['ts'], time.time()), mac)
+            self._act_moments(mac)
 
     def _sat_act(self, d, now):
         """A sealed report of a board heard over the air: its basic model."""
@@ -1861,7 +1908,9 @@ class Dashboard:
             own = {k for k, b in self.bstates.items() if b.get('own')}
         motion += [(x['since'], now, x['name']) for x in live if x.get('state') == 'moving' and x.get('key') in own]
         routes = self.routes_load()
-        return dict(visits=visits_mod.build(rows, boards, zones, t0, now, motion, show_all=show_all)[:400],
+        stories = actlog.attach(visits_mod.build(rows, boards, zones, t0, now, motion, show_all=show_all),
+                                self.act_history(hours, main=True, now=now)['log'], show_all)
+        return dict(visits=stories[:400],
                     moments=visits_mod.moments(rows, boards, zones, t0, now, routes)[:200],
                     routes=[dict(id=r['id'], name=r['name'], examples=len(r.get('examples') or []),
                                  sound=r.get('sound'), sound_on=r.get('sound_on') or [], sound_vol=r.get('sound_vol', 0),
@@ -1869,6 +1918,39 @@ class Dashboard:
                             for r in routes],
                     recording=self._route_rec, hours=hours, now=now, tracking=bool(boards),
                     health=self._place_health(rows))
+
+    def act_history(self, hours=24.0, main=False, everything=False, now=None):
+        """The activities recognised on every board, newest first (actlog.py): your own and moments,
+        or (everything) also what the boards' states say anyway. main: for the main log, without
+        those you keep out of it."""
+        wall = time.time()
+        now = now or wall
+        hours = min(max(hours if math.isfinite(hours) else 24.0, 0.25), 24 * 7.0)
+        got = getattr(self, '_act_hist', None)
+        if not got or wall - got[0] > ACT_LOG_S or got[1] < hours:      # read outside the lock: a week is a few MB
+            rows = [p for p in (self.timeline.read(now - hours * 3600, now) if self.timeline else [])
+                    if p[2] == 'activity' or p[2].startswith('act:')]
+            got = self._act_hist = (wall, hours, rows)
+        with self.lock:
+            names = {k: self._act_board_name(k) for k in self.acts}
+            for k in {p[2] for p in got[2]}:
+                kk = 'hub' if k == 'activity' else k[4:]
+                names.setdefault(kk, self._act_board_name(kk))
+            grades = {(k, lab): tr.act.grade(lab) for k, tr in self.acts.items() for lab in tr.act.labels()}
+            off = {k: set(v) for k, v in self.cfg['act_log_off'].items()}
+            cur = [(tr.cur[0], now, 'activity' if k == 'hub' else 'act:' + k, tr.cur[1], True) for k, tr in self.acts.items()
+                   if tr.cur and tr.cur[1] not in ACT_NOT_KEPT and tr.cur[0] <= now]
+        spans = []
+        for p in [(*p, False) for p in got[2] if p[1] >= now - hours * 3600] + cur:
+            k = 'hub' if p[2] == 'activity' else p[2][4:]
+            info, base = label_info(p[3]), p[3] in BASE
+            if base and (not everything or p[1] - p[0] < actlog.BASE_MIN_S) or main and p[3] in off.get(k, ()):
+                continue
+            spans.append(dict(t0=r2(p[0]), t1=r2(max(p[0], p[1])), board=k, name=names[k], label=p[3], text=info['name'], own=not base,
+                              moment=info['kind'] == 'event', grade='likely' if base else grades.get((k, p[3]), 'maybe'),
+                              live=bool(p[4]), logged=p[3] not in off.get(k, ())))
+        return dict(log=actlog.merge(spans)[:600], now=now, hours=hours,
+                    boards=[dict(key=k, name=n) for k, n in sorted(names.items(), key=lambda x: (x[0] != 'hub', x[1].lower()))])
 
     def _place_health(self, rows):
         """Why walks may not show: how often the map placed someone (sure dots) in the range,
@@ -2043,6 +2125,35 @@ class Dashboard:
                 pass
         return dict(walks=out[-500:])
 
+    def _teach_fit(self, rows, base):
+        """Train the boards' small model in its own process. It is 25 s of number crunching on the
+        Pi: under the lock (until 2026-12-16) the whole hub stood still for it, boards read 'not
+        heard' and thousands of lines waited."""
+        try:
+            r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mltrain.py'), '--fit'],
+                               input=json.dumps(dict(rows=rows, base=base)), capture_output=True, text=True, timeout=600)
+            got = json.loads(r.stdout) if r.returncode == 0 else dict(error='training failed')
+        except (OSError, ValueError, subprocess.SubprocessError):
+            got = dict(error='training failed')
+        with self.lock:
+            if 'error' in got:
+                self._train_job = dict(busy=False, at=time.time(), ok=False, msg=got['error'])
+                return
+            self.teach_model = got
+            try:
+                with open(os.path.join(self.sessions_dir, 'ml_house.json'), 'w') as fh:
+                    json.dump(got, fh)
+            except OSError:
+                pass
+            sent = self._send_model(got)
+            sc = ', '.join(f"{k} {int(v * 100)}%" for k, v in got['score'].items())
+            msg = (f"Trained on {got['n']} s of yours" + (' + the ESPectre base' if got.get('n_base') else '')
+                   + f" ({sc} right on {'held-out recordings' if got['n'] else 'its own recordings: record yours to make it this house'}); "
+                   + (f"sending to {', '.join(sent)}" if sent else 'no board to send it to right now'))
+            self._train_job = dict(busy=False, at=time.time(), ok=True, msg=msg)
+            self._event('automation', msg, 'teach', important=True)
+            self._flush()
+
     def _send_model(self, model):
         """Queue a model's MLW steps for every board that sends features; returns their names."""
         cmds, sent = mltrain.mlw_commands(model), []
@@ -2096,7 +2207,7 @@ class Dashboard:
                     model=dict(score=m['score'], labels=m['labels'], n=m['n'], by_board=m.get('by_board') or {},
                                at=m.get('at'), n_base=m.get('n_base', 0)) if m else None,
                     base=self._base_n() if self.cfg.get('act_prior', True) else 0,
-                    goal=TEACH_GOAL_S)
+                    goal=TEACH_GOAL_S, job=self._train_job or None)
 
     def _where_words(self):
         """'someone near board 3 (within 6 ft)' for the Pi's best-tracked person, or ''."""
@@ -2652,7 +2763,8 @@ class Dashboard:
         q = self.sat_q.setdefault(mac, deque())
         kind = self._cmd_kind(line)
         c = self.sat_cmds.get(mac)
-        if self.send and c and c.get('state') in ('sent', 'queued') and c.get('kind') == kind:
+        if self.send and c and c.get('state') in ('sent', 'queued') and c.get('kind') == kind \
+                and (kind not in BOARD_CFG_KINDS or time.time() - c.get('at', 0) >= SAT_SAME_S):
             # the same setting again while it is in flight: the hub replaces its waiting order with
             # this newer one, which is what it should do here (nothing else is lost)
             self.s.outbox.append(f'SATCMD,{mac},{line}')
@@ -3047,6 +3159,7 @@ class Dashboard:
         if self.send:
             self._mute_step(time.time())
             self._walk_watch(time.time())
+        self._act_check_step()
         self.wv = self._wires_view(now)
         self.bstates = self._board_states(self.wv, time.time())
         if self.send:
@@ -3095,7 +3208,8 @@ class Dashboard:
                 ws = f"lines {names}" + (f" · {where}" if where else '')
             self._event('automation', f"Alert '{r['name']}': {names}" + (f" · {where}" if where else ''), 'rule:' + r['id'],
                         important=True)
-            if r.get('sound') and self.send and not sounds.alerts_silenced(self.cfg):
+            if r.get('sound') and self.send and not sounds.alerts_silenced(self.cfg) and now - self.rule_rang.get(r['id'], -1e9) >= SOUND_REARM_S:
+                self.rule_rang[r['id']] = now
                 self.sound_play(r['sound'], r.get('sound_on') or ['hub'], r.get('sound_vol', 0), f"alert '{r['name']}'")
             if self.send:                                # the add-on's log: which alerts fired, and why
                 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  Alert '{r['name']}' ({r['where']}): {ws}", flush=True)
@@ -3791,21 +3905,13 @@ class Dashboard:
             elif what == 'teach_train':                  # train on everything recorded, send to the boards
                 if not self.sessions_dir:
                     return False, 'nowhere to keep the recordings'
-                got = mltrain.train(mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl')),
-                                    base=(self.prior or {}).get('ml') if self.cfg.get('act_prior', True) else None)
-                if 'error' in got:
-                    return False, got['error']
-                self.teach_model = got
-                try:
-                    with open(os.path.join(self.sessions_dir, 'ml_house.json'), 'w') as fh:
-                        json.dump(got, fh)
-                except OSError:
-                    pass
-                sent = self._send_model(got)
-                sc = ', '.join(f"{k} {int(v * 100)}%" for k, v in got['score'].items())
-                msg = (f"Trained on {got['n']} s of yours" + (' + the ESPectre base' if got.get('n_base') else '')
-                       + f" ({sc} right on {'held-out recordings' if got['n'] else 'its own recordings: record yours to make it this house'}); "
-                       + (f"sending to {', '.join(sent)} ({len(mltrain.mlw_commands(got))} steps each)" if sent else 'no board to send it to right now'))
+                if self._train_job.get('busy'):
+                    return False, 'already training'
+                rows = mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl'))
+                base = (self.prior or {}).get('ml') if self.cfg.get('act_prior', True) else None
+                self._train_job = dict(busy=True, at=time.time())
+                threading.Thread(target=self._teach_fit, args=(rows, base), daemon=True).start()
+                msg = 'Training started (about half a minute); the result shows here'
             elif what == 'teach_send':                   # the saved model (sessions/ml_house.json), to every board again
                 try:
                     with open(os.path.join(self.sessions_dir or '', 'ml_house.json')) as fh:
@@ -3946,7 +4052,7 @@ class Dashboard:
                 self._prior_apply()
                 msg = ('Starter set on: it fills in until you record your own' if on else
                        'Starter set off: only your own clips are used')
-            elif what.startswith('act_'):
+            elif what.startswith('act_') or what == 'train':
                 return self._act_command(what, c)
             elif what.startswith('route_'):
                 return self.route_command(what, c)
@@ -3997,10 +4103,32 @@ class Dashboard:
                 secs = info['secs'] if c.get('secs') is None else float(c['secs'])
             except (TypeError, ValueError):
                 return False, 'bad timing'
-            if not (0 <= delay <= 60 and 6 <= secs <= 60):
-                return False, 'countdown 0-60 s, recording 6-60 s'
+            if not (0 <= delay <= 60 and 6 <= secs <= 180):
+                return False, 'countdown 0-60 s, recording 6-180 s'
             a.start(label, tr.now(), delay, secs)
             return True, f"{self._act_board_name(key)} · {info['name']}: recording starts in {delay:.0f} s"
+        if what == 'train':
+            return self._train(key, label, c)
+        if what == 'act_log':                        # does this activity go in the main log (Home, History)?
+            if not isinstance(label, str) or not ACT_LABEL_RE.fullmatch(label) or not isinstance(c.get('on'), bool):
+                return False, 'bad setting'
+            off = set(self.cfg['act_log_off'].get(key, ()))
+            (off.discard if c['on'] else off.add)(label)
+            self.cfg['act_log_off'] = {k: v for k, v in dict(self.cfg['act_log_off'], **{key: sorted(off)}).items() if v}
+            self._save_settings()
+            return True, f"{label_info(label)['name']}: {'in' if c['on'] else 'kept out of'} the main log"
+        if what == 'act_rename':                     # a new name, or into another activity (two that look alike)
+            to = c.get('to')
+            if not all(isinstance(x, str) and ACT_LABEL_RE.fullmatch(x) for x in (label, to)) or label == to:
+                return False, 'bad activity name (a-z, 0-9 and _ only)'
+            if label_info(label)['kind'] != label_info(to)['kind']:
+                return False, "a moment can't become something that lasts"
+            joined = any(x['label'] == to for x in a.clips)
+            n = a.rename(label, to)
+            if not n:
+                return False, 'no clips of that activity'
+            return True, (f"{n} clip{'s' if n != 1 else ''} moved into {label_info(to)['name'].lower()}" if joined
+                          else f"Renamed to {label_info(to)['name'].lower()}")
         if what == 'act_moved':
             self.cfg['act_place'] += 1
             self._save_settings()
@@ -4008,6 +4136,8 @@ class Dashboard:
                           'still clip of each posture here (sitting, lying, standing) to see postures again')
         if what == 'act_cancel':
             a.cancel()
+            if self.teach and self.teach.get('with') == key:
+                self.teach = None
             return True, 'recording cancelled'
         if what == 'act_delete':
             ok = a.delete(str(c.get('id', '')))
@@ -4024,6 +4154,23 @@ class Dashboard:
                 return False, 'nothing recent to learn from (no usable data in the last 6 s)'
             return True, f"Learned: that was {label_info(label)['name'].lower()} (clip of {len(clip['wins'])} windows)"
         return False, 'unknown command'
+
+    def _train(self, key, label, c):
+        """The Activity page's one Record button: a clip for this board's activity model and, for what
+        the board itself tells apart (empty, still, moving), the same seconds for its own small model."""
+        if not isinstance(label, str) or not ACT_LABEL_RE.fullmatch(label):
+            return False, 'bad activity name (a-z, 0-9 and _ only)'
+        event = label_info(label)['kind'] == 'event'
+        c = dict(c, delay=c.get('delay', 3 if event else TEACH_DELAY_S.get(label, 5)), secs=c.get('secs', 10 if event else 30))
+        ok, msg = self._act_command('act_record', c)
+        if not ok:
+            return ok, msg
+        board = 'hub' if key == 'hub' else 'sat:' + key
+        tl = 'moving' if label == 'walking' else label
+        if board in self.feat and tl in mltrain.LABELS and not (self.teach and time.time() <= self.teach['until']):
+            start, secs = time.time() + float(c['delay']), int(float(c['secs']))
+            self.teach = {'board': board, 'label': tl, 'start': start, 'until': start + secs, 'secs': secs, 'n': 0, 'with': key}
+        return ok, msg
 
     def _act_board_name(self, key):
         if key == 'hub':
@@ -4048,7 +4195,11 @@ class Dashboard:
             cur = getattr(tr, 'cur', None)
             if not cur or cur[1] in ACT_NOT_KEPT or not isinstance(cur[1], str):
                 continue
+            if cur[1] == 'empty' and (self.bstates.get('hub' if key == 'hub' else 'sat:' + key) or {}).get('state') in ('moving', 'here'):
+                continue                         # the board's one state says someone is there: it wins
             out[key] = dict(state=cur[1], name=label_info(cur[1])['name'], since=r2(cur[0]))
+            if tr.act.is_own(cur[1]):
+                out[key].update(own=True, grade=tr.act.grade(cur[1]))
         return out
 
     def _activity_fast(self, key='hub'):
@@ -4058,6 +4209,8 @@ class Dashboard:
         a = tr.act
         r = dict(a.result) if a.result else dict(state='uncalibrated' if not a._used() else 'no-data')
         r.pop('scores', None)
+        r['chances'] = [dict(key=k, name=label_info(k)['name'], p=v, own=a.is_own(k), grade=a.grade(k))
+                        for k, v in sorted((r.get('chances') or {}).items(), key=lambda kv: -kv[1])]
         r = self._act_held(tr, r)
         out = dict(board=key, name=self._act_board_name(key), mode=tr.mode, now=r,
                    recording=a.recording(tr.now()), saved=a.last_saved)
@@ -4077,7 +4230,9 @@ class Dashboard:
         if not tr.cur or st in ACT_NOT_KEPT[:2] or st is None or tr.cur[1] == st or tr.cur[1] in ACT_NOT_KEPT:
             return r
         held = tr.cur[1]
-        return dict(r, state=held, name=label_info(held)['name'], next=st, since=tr.cur[0])
+        own = tr.act.is_own(held)
+        return dict(r, state=held, name=label_info(held)['name'], next=st, since=tr.cur[0], own=own,
+                    conf=tr.act.grade(held) if own else r.get('conf'))
 
     def _act_boards(self):
         """Every board with an activity model: what each one sees now."""
@@ -4114,7 +4269,13 @@ class Dashboard:
                     + ([[r2(tr.cur[0]), None, tr.cur[1]]] if tr.cur else []),
                     channel=a.feat.ch, place=a.place,
                     posture_check={k: list(v) for k, v in a.posture_check.items()},
-                    posture_ok=sorted(a.posture_ok))
+                    posture_ok=sorted(a.posture_ok),
+                    quality={k: dict(q, grade=a.grade(k), mixed=[[m, label_info(m)['name'], n] for m, n in q['mixed']])
+                             for k, q in a.quality.items()},
+                    checking=a.check_due, use_x=a.use_x,
+                    with_x=sum(1 for x in a.clips if any(w.get('x') for w in x['wins'])),
+                    sends_x=self._feat_now(key) is not None,
+                    log_off=self.cfg['act_log_off'].get(key, []))
 
     def _save_settings(self):
         if self.settings_path:
@@ -5118,6 +5279,13 @@ def make_handler(dash, allowed_hosts):
                     except ValueError:
                         hours = 24.0
                     return self._reply(200, dash.visits(hours, q.get('all', ['0'])[0] == '1'))
+                if u.path == '/api/activities':
+                    q = parse_qs(u.query)
+                    try:
+                        hours = float(q.get('hours', ['24'])[0])
+                    except ValueError:
+                        hours = 24.0
+                    return self._reply(200, dash.act_history(hours, q.get('main', ['0'])[0] == '1', q.get('all', ['0'])[0] == '1'))
                 if u.path == '/api/walks':
                     return self._reply(200, dash.walks())
                 if u.path == '/api/snaps':

@@ -2,6 +2,7 @@
 board's features, a trained model, and its weights sent one step at a time."""
 import os
 import sys
+import time
 import tempfile
 
 import numpy as np
@@ -78,7 +79,11 @@ def main():
     assert v['boards'][0]['key'] == 'hub' and v['boards'][0]['ml']['p'] == [5, 10, 85]
     sent.clear()
     ok, msg = d.command(dict(cmd='teach_train'))
-    assert ok and 'sending to' in msg, msg
+    assert ok and 'Training started' in msg and d._teach_view()['job']['busy'], msg
+    t = time.time()                                 # in its own process: the hub goes on meanwhile
+    while d._train_job.get('busy') and time.time() - t < 120:
+        time.sleep(0.1)
+    assert d._train_job['ok'] and 'sending to' in d._train_job['msg'], d._train_job
     assert sent[0] == 'MLW,begin,0,3' and f'SATCMD,{SAT},MLW,begin,0,3' in sent, sent
     n_hub = len(mltrain.mlw_commands(d.teach_model))
     for i in range(n_hub - 1):                      # the hub answers each step; the next goes

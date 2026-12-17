@@ -71,9 +71,14 @@
     const [, , fn, gap, quietS] = RANGES.find((r) => r[0] === range);
     const [a, b0] = fn(now);
     const b = Math.min(b0, now);
-    let d = null;
+    let d = null, act = [];
     busy = true;
-    try { const r = await fetch(`api/sensors?hours=${Math.ceil((now - a) / 3600) + 1}`, H); if (r.ok) d = await r.json(); } catch (e) { /* keep */ }
+    const hours = Math.ceil((now - a) / 3600) + 1;
+    try {
+      const [r, q] = await Promise.all([fetch(`api/sensors?hours=${hours}`, H), fetch(`api/activities?hours=${hours}&main=1`, H)]);
+      if (r.ok) d = await r.json();
+      if (q.ok) act = (await q.json()).log.filter((x) => x.t1 > a && x.t0 < b);
+    } catch (e) { /* keep */ }
     busy = false;
     if (!d) return;
     for (const btn of document.querySelectorAll('#ln-range button')) btn.classList.toggle('on', btn.dataset.r === range);
@@ -111,11 +116,11 @@
     const rows = [];
     let prev = a, longest = 0;
     const tot = evs.reduce((s, x) => s + x.active, 0);
-    const quiet = (t0, t1, more) => el('div', { className: 'ln-row quiet' }, el('span', { className: 'ln-t', textContent: when({ t0, t1 }) }),
+    const quiet = (t0, t1, more) => el('div', { className: 'ln-row quiet', dataset: { t: t0 } }, el('span', { className: 'ln-t', textContent: when({ t0, t1 }) }),
       el('span', { textContent: `quiet · ${dur(t1 - t0)}${more || ''}` }));
     for (const x of evs) {
       if (x.t0 - prev >= quietS) { rows.push(quiet(prev, x.t0)); longest = Math.max(longest, x.t0 - prev); }
-      rows.push(el('div', { className: `ln-row ${x.g}${x.live ? ' live' : ''}` },
+      rows.push(el('div', { className: `ln-row ${x.g}${x.live ? ' live' : ''}`, dataset: { t: x.t0 } },
         el('span', { className: 'ln-t', textContent: x.live ? `${when({ t0: x.t0, t1: x.t0 })} – now` : when(x) }),
         el('span', {}, el('b', { textContent: boardsText(x.secs) }),
           el('span', { className: 'muted', textContent: ` · moving ${dur(x.active)}` })),
@@ -123,9 +128,19 @@
       prev = Math.max(prev, x.t1);
     }
     if (b - prev >= quietS) rows.push(quiet(prev, b, b < b0 ? ' so far' : ''));
+    // the activities you trained, and moments (Activity page: "In main log"), in their place by time
+    for (const x of act.slice().sort((p, q) => p.t0 - q.t0)) {
+      const r = el('div', { className: `ln-row act ${x.grade}${x.live ? ' live' : ''}` },
+        el('span', { className: 'ln-t', textContent: x.live ? `${when({ t0: x.t0, t1: x.t0 })} – now` : when(x) }),
+        el('span', {}, el('b', { textContent: x.text }), el('span', { className: 'muted', textContent: ` · ${x.name}${x.moment ? '' : ` · ${dur(x.s)}`}` })),
+        el('span', { className: `ln-g ${x.grade}`, textContent: x.grade }));
+      r.dataset.t = x.t0;
+      const i = rows.findIndex((q) => +q.dataset.t > x.t0);
+      rows.splice(i < 0 ? rows.length : i, 0, r);
+    }
     const sum = $n('#ln-sum');
-    if (sum) sum.textContent = evs.length ? `${evs.length} event${evs.length > 1 ? 's' : ''} · about ${dur(tot)} of movement`
-      + (longest ? ` · longest quiet ${dur(longest)}` : '') : '';
+    if (sum) sum.textContent = evs.length || act.length ? `${evs.length} event${evs.length > 1 ? 's' : ''} · about ${dur(tot)} of movement`
+      + (longest ? ` · longest quiet ${dur(longest)}` : '') + (act.length ? ` · ${act.length} activit${act.length > 1 ? 'ies' : 'y'}` : '') : '';
     box.replaceChildren(...(rows.length ? rows.reverse()
       : [el('p', { className: 'muted', textContent: 'No movement the boards were sure of in this range.' })]));
   }
