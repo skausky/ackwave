@@ -1151,6 +1151,26 @@ button.small { font-size: 12px; padding: 4px 10px; }
   background: rgba(7,10,15,.82); border: 1px solid var(--line); color: var(--fg); cursor: pointer; }
 .ov-map-zoom button:hover { border-color: var(--accent); color: var(--accent); }
 .ov-map-how { flex-basis: 100%; }
+/* hot spots: the range and the list right under the map (Home and the Map page) */
+.hot-panel { margin-top: 10px; }
+.hot-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.hot-bar .seg button { min-height: 36px; padding: 5px 13px; }
+.hot-tbl { margin-top: 8px; font-size: 13px; }
+.hot-tbl th { text-align: left; white-space: nowrap; }
+.hot-tbl th:nth-child(n+3) { text-align: right; }
+.hot-tbl td { white-space: nowrap; }
+.hot-tbl td.hot-place { white-space: normal; overflow-wrap: anywhere; font-weight: 600; }
+.hot-tbl td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.hot-tbl tbody tr { cursor: pointer; }
+.hot-tbl tbody tr:hover, .hot-tbl tbody tr:focus { background: var(--accent-soft); outline: none; }
+.hot-n { display: inline-block; min-width: 18px; text-align: center; font: 600 11px/18px ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid currentColor; color: var(--warn, #ffa83c); }
+#hot-note { margin: 8px 0 0; }
+@media (max-width: 640px) {
+  .hot-tbl .hot-share, .hot-tbl .hot-last { display: none; }
+  .hot-tbl { font-size: 12.5px; }
+  .hot-tbl th, .hot-tbl td { padding-left: 5px; padding-right: 5px; }
+}
 
 /* History as stories (web/visits.js): a little path map, the time, one line of what happened */
 .vs-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin: 4px 0 10px; }

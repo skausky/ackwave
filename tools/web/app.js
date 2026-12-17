@@ -2817,20 +2817,24 @@ if (params.has('shot')) {
   }, { passive: true });
 })();
 
-// Home's map: the clean view (Details shows the technical layers) and today's heat
+// Home's map: the clean view (Details shows the technical layers)
 function syncMapFlags() {
-  const f = window.AckMap && window.AckMap.viewFlags ? window.AckMap.viewFlags() : { details: false, today: false };
+  const f = window.AckMap && window.AckMap.viewFlags ? window.AckMap.viewFlags() : { details: false };
   $('#hm-details').classList.toggle('on', f.details);
-  $('#hm-today').classList.toggle('on', f.today);
 }
 const mapFlag = (k, v) => { try { if (v === undefined) return localStorage.getItem(k) === '1'; localStorage.setItem(k, v ? '1' : ''); } catch (e) { /* private mode */ } return false; };
 $('#ovm-in').onclick = () => window.AckMap.zoomBy(1.4);
 $('#ovm-out').onclick = () => window.AckMap.zoomBy(1 / 1.4);
 $('#ovm-fit').onclick = () => window.AckMap.refit();
 $('#hm-details').onclick = () => { const on = !window.AckMap.viewFlags().details; window.AckMap.setDetails(on); mapFlag('ackwave.mapDetails', on); syncMapFlags(); };
-$('#hm-today').onclick = () => { const on = !window.AckMap.viewFlags().today; window.AckMap.setToday(on); mapFlag('ackwave.mapToday', on); syncMapFlags(); };
 setTimeout(() => {
-  if (window.AckMap) { window.AckMap.setDetails(mapFlag('ackwave.mapDetails')); window.AckMap.setToday(mapFlag('ackwave.mapToday')); }
+  if (window.AckMap) {
+    window.AckMap.setDetails(mapFlag('ackwave.mapDetails'));
+    let h = null;                                   // the hot spots' range
+    try { h = localStorage.getItem('ackwave.hot'); } catch (e) { /* private mode */ }
+    if (h) window.AckMap.setHot(h);
+    window.AckMap.onHot = (v) => { try { localStorage.setItem('ackwave.hot', v); } catch (e) { /* private mode */ } };
+  }
   syncMapFlags();
 }, 0);
 

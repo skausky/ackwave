@@ -383,6 +383,11 @@ def main():
         st, body = request(port, 'GET', '/api/visits?hours=2&all=1', headers={'X-Ackwave': '1'})
         got = json.loads(body)
         assert st == 200 and {'visits', 'hours', 'now', 'tracking'} <= set(got) and isinstance(got['visits'], list), got
+        for h in ('today', '168', 'nan', 'x'):
+            st, body = request(port, 'GET', '/api/hotspots?hours=' + h, headers={'X-Ackwave': '1'})
+            got = json.loads(body)
+            assert st == 200 and {'spots', 'grid', 'err', 'secs', 'line_s'} <= set(got) and not got['err']['measured'], got
+        assert request(port, 'GET', '/api/hotspots')[0] == 403
         hdr = {'X-Ackwave': '1', 'Content-Type': 'application/json'}
         st, body = request(port, 'GET', '/api/map', headers={'X-Ackwave': '1'})
         assert st == 200 and json.loads(body) == {}, "no map yet: empty"

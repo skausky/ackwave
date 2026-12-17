@@ -156,7 +156,7 @@
     </div>
     <article class="card home-map-card" id="home-map-card">
       <div class="card-head"><h2>Live map <span class="muted small">people, and where the motion is</span></h2>
-        <div class="dlg-tools"><button type="button" class="ghost small" id="hm-today" title="Where people were today">Today</button><button type="button" class="ghost small" id="hm-details" title="Show the links' zones, lengths and estimates">Details</button><a href="#/map" class="muted small">Set up the map</a></div></div>
+        <div class="dlg-tools"><button type="button" class="ghost small" id="hm-details" title="Show the links' zones, lengths and estimates">Details</button><a href="#/map" class="muted small">Set up the map</a></div></div>
       <div class="home-map-slot" id="home-map-slot"></div>
       <div class="map-legend muted small"><span><i class="lg-link" style="background:var(--motion)"></i>a wire over there, lit when crossed (fades over 10 s)</span><span><i class="lg-link" style="background:#4da3ff"></i>a tripwire on your side (dashed)</span><span><i class="lg-board"></i>a board</span><span>Details: the person estimate</span></div>
     </article>
@@ -457,6 +457,16 @@
         <p class="small acc-note" id="acc-note" hidden></p>
         <div class="map-stage"><canvas id="map-cv"></canvas><div class="overlay" id="map-msg"></div>
           <div class="map-hint" id="map-hint" hidden><span id="map-hint-text"></span><button type="button" id="map-hint-done">Done</button></div></div>
+        <!-- hot spots: one panel, moved with the map (map.js mount) -->
+        <div class="hot-panel" id="hot-panel">
+          <div class="hot-bar"><b>Hot spots</b>
+            <div class="seg" id="hot-range" role="group" aria-label="Hot spots: time range"><button type="button" data-h="" class="on" aria-pressed="true">Off</button><button type="button" data-h="today" aria-pressed="false">Today</button><button type="button" data-h="24" aria-pressed="false">24 h</button><button type="button" data-h="168" aria-pressed="false">7 d</button></div>
+            <span class="muted small" id="hot-sum"></span></div>
+          <div id="hot-body" hidden>
+            <table class="hot-tbl"><thead><tr><th>#</th><th>Place</th><th>Time</th><th class="hot-share">Share</th><th>Busiest</th><th class="hot-last">Last</th><th>Error</th></tr></thead><tbody id="hot-rows"></tbody></table>
+            <p class="muted small" id="hot-note"></p>
+          </div>
+        </div>
       </section>
       <section class="card">
         <div class="card-head"><h2>On the map</h2></div>

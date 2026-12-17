@@ -63,6 +63,7 @@ import triggers
 import selfcheck
 import sensors
 import graphs
+import hotspots
 from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTERNS, PRES_PATTERNS, LONG_C, MOTION_C,
                  SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, STAT_RATES, WINDOWS, State, reader, thin)
 
@@ -389,7 +390,7 @@ class Dashboard:
         self.track_layout = (None, {})   # (map file mtime, layout)
         self.zone_in = {}                # zone id -> people inside now
         self.zone_said = {}              # zone id -> when it last notified
-        self.today = ('', {})            # (local date, {(ix, iy): steps someone was tracked there}) at 0.5 m
+        self.hot = hotspots.HotSpots(sessions_dir)   # where people were placed, by the hour (the maps' hot spots)
         self.snaps = deque(maxlen=300)   # moments of movement: every link's level (self-calibration's data)
         self.user_touch = {}             # node key -> when you last moved it (the automatic fit leaves it a day)
         self._train_job = {}                     # the boards' small model being trained (its own process)
@@ -1855,14 +1856,8 @@ class Dashboard:
         self._track_log(now, lv)
         if len(lv) >= 3 and max(lv.values()) >= 0.8 and (not self.snaps or now - self.snaps[-1]['t'] >= 3):
             self.snaps.append(dict(t=round(now, 1), links=lv))   # someone moving: a moment to fit routers on
-        day = time.strftime('%Y-%m-%d')
-        if self.today[0] != day:
-            self.today = (day, {})
-        for p in self.tracker.people:
-            if p.est:
-                c = (math.floor(p.est['x'] / 0.5), math.floor(p.est['y'] / 0.5))
-                if c in self.today[1] or len(self.today[1]) < 20000:
-                    self.today[1][c] = self.today[1].get(c, 0) + 1
+        self.hot.add(now, [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line')
+                           for p in self.tracker.people if p.est], self.tracker.model_err)
         zones = m.get('zones', [])
         near = self.tracker.near['key'] if self.tracker.near else None
         for z in zones:
@@ -1962,6 +1957,31 @@ class Dashboard:
                               live=bool(p[4]), logged=p[3] not in off.get(k, ())))
         return dict(log=actlog.merge(spans)[:600], now=now, hours=hours,
                     boards=[dict(key=k, name=n) for k, n in sorted(names.items(), key=lambda x: (x[0] != 'hub', x[1].lower()))])
+
+    def hotspots(self, hours='24', now=None):
+        """Where people were placed, as a heat and the top spots (hotspots.py). hours: a number
+        or 'today' (since midnight)."""
+        now = now or time.time()
+        if hours == 'today':
+            t0 = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+        else:
+            try:
+                h = float(hours)
+            except ValueError:
+                h = 24.0
+            t0 = now - 3600 * (min(max(h, 1.0), 24 * 7.0) if math.isfinite(h) else 24.0)
+        m = self.map_load() or {}
+        off = set(m.get('track_off') or [])
+        boards = [dict(name='Hub', x=0.0, y=0.0)] if 'hub' not in off else []
+        boards += [dict(name=n.get('name') or n['key'], x=n['x'], y=n['y']) for n in m.get('nodes') or []
+                   if str(n.get('key', '')).startswith('sat:') and n['key'] not in off
+                   and isinstance(n.get('x'), (int, float)) and isinstance(n.get('y'), (int, float))]
+        zones = [z for z in m.get('zones') or [] if not z.get('watch')]
+        taps = [r for r in self.walks(hours=24 * hotspots.ERR_DAYS)['walks'] if r.get('est')]
+        errs = sorted(math.hypot(r['est'][0] - r['x'], r['est'][1] - r['y']) for r in taps)
+        err = errs[len(errs) // 2] if len(errs) >= hotspots.ERR_TAPS else None
+        self.hot.load(self.tracker.model_err, now)
+        return self.hot.view(t0, now, boards, zones, err, len(taps), taps[-1]['t'] if taps else None)
 
     def _place_health(self, rows):
         """Why walks may not show: how often the map placed someone (sure dots) in the range,
@@ -2416,15 +2436,13 @@ class Dashboard:
         now = time.time()
         still = {k: dict(level=b['level'], rate=b['rate'], name='Hub' if k == 'hub' else self.board_label(k[4:]))
                  for k, b in self.breath.items() if now - b['at'] <= 10 and b['level'] != 'none'}
-        cells = sorted(self.today[1].items(), key=lambda kv: -kv[1])[:2000]
         return dict(people=[p.view() for p in self.tracker.people if p.est], near=nk,
                     your_side=now - (getattr(self.tracker, 'outside_at', None) or 0) < 4,
                     unclear=now - (getattr(self.tracker, 'unclear_at', None) or 0) < 4,
                     zones={k: v for k, v in self.zone_in.items()}, breathing=still,
                     model_err=round(self.tracker.model_err, 2),
                     learned={k: dict(motion=v['motion'], p=v['p']) for k, v in self.mlb.items() if now - v['at'] <= 10},
-                    autofit=dict(self.autofit_state, paused=sorted(k for k, at in self.user_touch.items() if now - at < 86400)),
-                    today=dict(cs=0.5, cells=[[c[0], c[1], n] for c, n in cells]))
+                    autofit=dict(self.autofit_state, paused=sorted(k for k, at in self.user_touch.items() if now - at < 86400)))
 
     def _picker_step(self):
         """Once a second: how each board -> device link behaved (over there, your
@@ -5453,6 +5471,8 @@ def make_handler(dash, allowed_hosts):
                     except ValueError:
                         hours = 24.0
                     return self._reply(200, dash.act_history(hours, q.get('main', ['0'])[0] == '1', q.get('all', ['0'])[0] == '1'))
+                if u.path == '/api/hotspots':
+                    return self._reply(200, dash.hotspots(parse_qs(u.query).get('hours', ['24'])[0]))
                 if u.path == '/api/walks':
                     return self._reply(200, dash.walks())
                 if u.path == '/api/snaps':
