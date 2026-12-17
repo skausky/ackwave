@@ -62,6 +62,7 @@ import wires
 import triggers
 import selfcheck
 import sensors
+import graphs
 from gui import (BRIEF_C, BRIEF_S, CAL_C, COLORS, DIM, FG, LED_MODES, LED_PATTERNS, PRES_PATTERNS, LONG_C, MOTION_C,
                  SCAN_C, STILL_C, SENS_RANGE, SOUND_MODES, STAT_RATES, WINDOWS, State, reader, thin)
 
@@ -169,15 +170,21 @@ def ledpres_line(c):
     return f"LEDPRES,{c['pattern']},{color.lstrip('#').lower()}"
 
 
-def det_level(det, now_s):
-    """A detector's level now: 1.0 = at its motion threshold (the larger of its two windows)."""
+def det_levels(det, now_s):
+    """A detector's fast and slow window now, each 1.0 at its own motion threshold; None: nothing to say."""
     f = det.floor
     if not f or f <= 0 or not now_s:
-        return 0.0
+        return None
     ms, ml = det.max_scores(int(now_s * 1e6))
     if ms is None:
-        return 0.0
-    return round(max(ms / (det.c['on_short'] * f), ml / (det.c['on_long'] * f)), 2)
+        return None
+    return ms / (det.c['on_short'] * f), ml / (det.c['on_long'] * f)
+
+
+def det_level(det, now_s):
+    """A detector's level now: 1.0 = at its motion threshold (the larger of its two windows)."""
+    two = det_levels(det, now_s)
+    return round(max(two), 2) if two else 0.0
 
 
 class ActTrack:
@@ -427,6 +434,7 @@ class Dashboard:
         self.events = deque(maxlen=EVENTS_MAX)   # the live stream on Home: what happened, newest last
         self.event_id = 0
         self.started_wall = time.time()
+        self.graphs = graphs.Graphs()    # every board's history for the Live charts
         self.sat_links = {}              # other board -> {its link's far end: SatLink}
         self.demo_people = {}            # demo: where the simulated people really are
         self.lost_since = None           # monotonic: when the hub's port went away (None: connected)
@@ -3234,6 +3242,12 @@ class Dashboard:
         self._act_check_step()
         self.wv = self._wires_view(now)
         self.bstates = self._board_states(self.wv, time.time())
+        try:
+            self._graphs_step(time.time())
+        except Exception as e:                           # the charts' history must never stop the alerts
+            if not getattr(self, '_graphs_err', None):
+                print(f"graphs: {e}", file=sys.stderr)
+            self._graphs_err = repr(e)
         if self.send:
             self._pres_led_step(time.time())
         self._wires_log(self.wv, time.time())
@@ -3423,6 +3437,77 @@ class Dashboard:
                                         until=r2(pres['until']) if pres['until'] else None,
                                         text=presence_text(pres, fmt_age) if online else 'not heard'),
                           **extra)
+        return out
+
+    GRAPH_STALE_S = 3.0                          # a report older than this draws a gap, not a flat line
+
+    def _graphs_step(self, now):
+        """One row per board for the Live charts (graphs.py): the same numbers for the
+        hub, a board on USB and a board heard over the air."""
+        hub = (self.cfg['hub'] or self.s.me or '').lower()
+        ends, rows = self.wv['ends'], {}
+        for k, b in self.bstates.items():
+            on, cal = b['state'] != 'gone', b['state'] == 'calibrating'
+            two = None
+            if on and k == 'hub':
+                two = det_levels(self.s.det, self.s.now)
+            elif on and not cal and k[4:] in self.others:         # on USB here: from its own signal, like the hub
+                ob = self.others[k[4:]]
+                two = det_levels(ob.s.det, ob.s.now) if now - (ob.last or 0) <= self.GRAPH_STALE_S else None
+            elif on and not cal:
+                d = self.sats.get(k[4:])
+                if d and now - d['at'] <= self.GRAPH_STALE_S:
+                    two = d['k_short'], d['k_long']
+            br, ml = self.breath.get(k), self.mlb.get(k)
+            br = br if on and br and now - br['at'] <= 10 else None
+            p = ml['p'] if on and ml and now - ml['at'] <= 10 else (None,) * 3
+            links = []
+            for w in self.wv['wires']:
+                if k not in (w['a'], w['b']):
+                    continue
+                far = w['b'] if w['a'] == k else w['a']
+                e = ends.get(far) or {}
+                links.append((far, e.get('name', far), e.get('kind', 'device'), w['level'] if on and w['state'] != 'off' else None))
+            rows[k] = dict(name=b['name'], via=b.get('via'), state=b['state'],
+                           fast=two and two[0], slow=two and two[1], moving=b['moving'], cal=cal, gone=not on,
+                           acks=b['acks'] if on else None, dbm=(b['router_rssi'] or None) if on else None,
+                           empty=p[0], still=p[1], move=p[2],
+                           breath=graphs.BREATH.index(br['level']) if br else None,
+                           rate=br['rate'] if br and br['level'] != 'none' else None, links=links)
+        self.graphs.step(rows, self._graph_clock())
+
+    def _graph_clock(self):
+        """The time the rows are filed at: the data's own (as the hub's stream charts), so a hub whose
+        lines arrive late still lines up with them; the PC's when the two are far apart."""
+        w = time.time()
+        tj = getattr(self, '_tj', None)
+        if tj is None:
+            return w
+        tj += min(max(w - self._tj_w, 0.0), 1.0)
+        return tj if abs(w - tj) < 60 else w
+
+    def _graph_key(self, key):
+        """A board from the page ('hub', its own address, another board's) as its history's key; None: none such."""
+        if key in (None, '', 'hub') or key in (self.primary, self.s.me):
+            return 'hub'
+        return 'sat:' + key.lower() if MAC_RE.fullmatch(key) else None
+
+    def graphs_view(self, key, win, points=None):
+        """For /api/graphs: one board's history (or every board's motion score, 'all') over the
+        last win seconds; a board on USB here also gives its own Doppler. None: no such board."""
+        dop = None
+        with self.lock:                                  # only copied here; shaped outside the lock
+            now = self._graph_clock()
+            k = 'all' if key == 'all' else self._graph_key(key)
+            got = self.graphs.copy(k, win, now) if k else None
+            if got is None:
+                return None
+            ob = self.others.get(k[4:]) if k.startswith('sat:') else None
+            if ob and ob.s.wall_off is not None and win <= graphs.FULL_S:
+                dop = self._doppler(ob.s.now - win, ob.s.now, ob.s.dop, ob.s)
+        out = self.graphs.view(got, win, now, small=key == 'all', points=points)
+        if key != 'all':
+            out['boards'][0].update(usb=k == 'hub' or ob is not None, doppler=dop)
         return out
 
     DEV_USE_HOLD_S = 20                          # a device stays 'in use' this long after its links last reacted
@@ -5016,8 +5101,8 @@ class Dashboard:
                     hops=[r2(s.wall(h)) for h in s.hops if h >= t0],
                     board=[[r2(s.wall(t)), bool(m)] for t, m in s.board_states if t >= t0])
 
-    def _doppler(self, t0, t1, dop=None):
-        s = self.s
+    def _doppler(self, t0, t1, dop=None, s=None):
+        s = s or self.s
         dop = dop or s.dop
         rows = [r for r in dop.rows if r[0] >= t0]
         if len(rows) < 2 or dop.base is None:
@@ -5342,6 +5427,16 @@ def make_handler(dash, allowed_hosts):
                     with dash.lock:                       # a snapshot; the files are read outside the lock
                         now_v = dash.sensorlog.view(time.time())['now']
                     return self._reply(200, dict(log=dash.sensorlog.history(hours), now=now_v))
+                if u.path == '/api/graphs':              # the Live charts: any board's history, or all boards'
+                    q = parse_qs(u.query)
+                    try:
+                        win = float(q.get('win', ['120'])[0])
+                        win = min(max(win, 10.0), graphs.DAY_S) if math.isfinite(win) else 120.0
+                    except ValueError:
+                        win = 120.0
+                    n = q.get('n', [''])[0]             # the points the page has room for
+                    got = dash.graphs_view(q.get('key', ['hub'])[0], win, min(max(int(n), 50), 2000) if n.isascii() and n.isdigit() and len(n) < 6 else None)
+                    return self._reply(200, got) if got else self._reply(404, {'error': 'no such board'})
                 if u.path == '/api/map':
                     return self._reply(200, dash.map_load())
                 if u.path == '/api/visits':

@@ -192,6 +192,8 @@
           el('span', { textContent: 'last move' }))),
       el('div', { className: 'hero-row bottom bh-foot' },
         el('span', { className: 'small sn-q bh-q' }),
+        el('button', { type: 'button', className: 'ghost small bh-graphs', textContent: 'Graphs', title: `${b.name}'s motion score and its other charts`,
+          onclick: () => { if (window.Graphs) window.Graphs.open(mac || 'hub'); } }),
         state === 'gone' ? null : el('button', { type: 'button', className: 'ghost small', textContent: 'Recalibrate',
           title: 'Measure its quiet level again: step away for 5 s',
           onclick: () => {
