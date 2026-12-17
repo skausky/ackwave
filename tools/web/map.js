@@ -551,8 +551,7 @@ window.AckMap = (() => {
   const lastMv = new Map();                         // board key -> when its own verdict last said motion (Date.now)
   const STILL_MS = 15 * 60000;
   let learned = {};                                 // 'hub' / 'sat:<mac>' -> its learned model now: {motion, p: [empty, still, moving] %}
-  let todayMap = null;                              // where people were today (the Pi's tracking): {cs, cells}
-  let homeDetails = false, showToday = false;       // Home: the technical layers; today's heat (the page remembers them)
+  let homeDetails = false;                          // Home: the technical layers (the page remembers it)
   const simple = () => readOnly && !homeDetails;   // Home's clean view
   const CELL = 0.25;
   const SIG0 = 0.45, SIG1 = 0.25, MODEL_ERR = 1.2;          // a link's scatter: idle noise, plus more the stronger it reacts
@@ -910,7 +909,7 @@ window.AckMap = (() => {
     if (simple() && M.plans.some((p) => !p.hidden && p.img)) {   // the pictures a little darker: people and boards stand out
       ctx.fillStyle = alpha(css('--bg') || '#000000', 0.28); ctx.fillRect(0, 0, W, H);
     }
-    drawToday();
+    drawHot();
     drawAcc();
     drawZones();
     if (!simple()) { grid(); drawLikely(); drawHints(); if (acc) drawPlaceCheck(); } else softGrid();
@@ -1537,38 +1536,110 @@ window.AckMap = (() => {
       dirty = true;
     }
   }
-  // Where people were today: the Pi counts the tracking's spots on a 0.5 m grid
-  const todayCv = document.createElement('canvas');
-  let todayKey = '';
-  function drawToday() {
-    if (!showToday || !todayMap || !todayMap.cells || !todayMap.cells.length) return;
-    // drawn once into its own canvas; again only when the data or the view changes
-    const key = [todayMap.cells.length, todayMap.cells[0] && todayMap.cells[0][2], M.view.x.toFixed(2), M.view.y.toFixed(2), M.view.s.toFixed(2), W, H].join('|');
-    if (key !== todayKey) {
-      todayKey = key;
-      todayCv.width = Math.max(1, Math.round(W * dpr)); todayCv.height = Math.max(1, Math.round(H * dpr));
-      const c2 = todayCv.getContext('2d');
-      c2.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paintToday(c2);
-    }
+  // ---------- hot spots: where people were placed (tools/hotspots.py, api/hotspots) ----------
+  // The heat is the Pi's grid, already blurred by each position's own error; each listed
+  // spot is a numbered ring as wide as its error. One panel (range, list, how exact) that
+  // moves with the map between Home and the Map page. Off until picked; kept per browser.
+  const HOT_RANGES = ['today', '24', '168'];
+  const hotCv = document.createElement('canvas');
+  const hot = { range: '', data: null, at: 0, sel: -1, ask: 0, failed: false };
+  try { const v = localStorage.getItem('ackwave.hot'); if (HOT_RANGES.includes(v)) hot.range = v; } catch (e) { /* private mode */ }
+  const HOT_RGB = [255, 168, 60];
+  function drawHot() {
+    const d = hot.data;
+    if (!hot.range || !d || !d.grid) return;
+    const g = d.grid;
     ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(todayCv, 0, 0);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(hotCv, X(g.x0), Y(g.y0), g.w * g.cs * M.view.s, g.h * g.cs * M.view.s);
+    ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    d.spots.forEach((p, i) => {
+      const x = X(p.x), y = Y(p.y), r = p.pm * M.view.s, on = hot.sel === i;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${HOT_RGB}, ${on ? 1 : 0.55})`; ctx.lineWidth = on ? 2 : 1; ctx.setLineDash(on ? [] : [4, 4]); ctx.stroke(); ctx.setLineDash([]);
+      const tx = x + r * 0.707, ty = y - r * 0.707;     // its number on the ring, clear of a board in the middle
+      ctx.fillStyle = on ? `rgb(${HOT_RGB})` : 'rgba(7,10,15,.85)'; ctx.strokeStyle = `rgb(${HOT_RGB})`; ctx.lineWidth = 1;
+      ctx.fillRect(tx - 8, ty - 8, 16, 16); ctx.strokeRect(tx - 8, ty - 8, 16, 16);
+      ctx.fillStyle = on ? '#070a0f' : `rgb(${HOT_RGB})`; ctx.fillText(String(i + 1), tx, ty + 0.5);
+    });
     ctx.restore();
   }
-  function paintToday(ctx) {
-    const cs = todayMap.cs, mx = Math.max(...todayMap.cells.map((c) => c[2])), r = Math.max(6, cs * 1.6 * M.view.s);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';         // soft spots that add up where people spend time
-    for (const [ix, iy, n] of todayMap.cells) {
-      const q = Math.sqrt(n / mx), x = X((ix + 0.5) * cs), y = Y((iy + 0.5) * cs);
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, `rgba(255, ${Math.round(170 - 110 * q)}, 50, ${0.05 + 0.3 * q})`);
-      g.addColorStop(1, 'rgba(255, 120, 50, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+  function paintHot(g) {                           // the grid, one pixel a cell; drawn scaled and smoothed
+    hotCv.width = g.w; hotCv.height = g.h;
+    const c2 = hotCv.getContext('2d'), im = c2.createImageData(g.w, g.h);
+    for (let i = 0; i < g.v.length; i++) {
+      const q = Math.max(0, g.v[i] / 99 - 0.03) / 0.97;   // fades out to nothing, no hard edge
+      im.data[4 * i] = 255; im.data[4 * i + 1] = Math.round(120 + 90 * q); im.data[4 * i + 2] = Math.round(30 + 70 * q);
+      im.data[4 * i + 3] = Math.round(170 * Math.pow(q, 0.85));
     }
-    ctx.restore();
+    c2.putImageData(im, 0, 0);
+  }
+  async function loadHot() {
+    if (!hot.range) return;
+    const ask = ++hot.ask;
+    hot.at = performance.now();
+    let d = null;
+    try {
+      const r = await fetch(`api/hotspots?hours=${hot.range}`, { headers: { 'X-Ackwave': '1' } });
+      if (r.ok) d = await r.json();
+    } catch (e) { /* asked again in a minute */ }
+    if (ask !== hot.ask) return;                   // another range was picked meanwhile
+    hot.failed = !d;
+    if (d) { hot.data = d; if (d.grid) paintHot(d.grid); }
+    dirty = true; renderHot();
+  }
+  function setHot(range) {
+    hot.range = HOT_RANGES.includes(range) ? range : '';
+    hot.data = null; hot.sel = -1; hot.failed = false; dirty = true;
+    try { localStorage.setItem('ackwave.hot', hot.range); } catch (e) { /* private mode */ }
+    renderHot(); loadHot();
+  }
+  const hotSpan = (s) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.floor(s / 3600)} h ${String(Math.round(s % 3600 / 60) % 60).padStart(2, '0')} min`);
+  function hotDay(t) {                             // 'Dec 13'
+    const z = typeof zp === 'function' ? zp(t) : { mo: new Date(t * 1000).getMonth() + 1, d: new Date(t * 1000).getDate() };
+    return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][z.mo - 1]} ${z.d}`;
+  }
+  const hotTime = (t) => (typeof clock === 'function' ? clock(t) : new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  const hotWhen = (t, now) => (hotDay(t) === hotDay(now) ? hotTime(t) : `${hotDay(t)}, ${hotTime(t)}`);
+  const hotHour = (h) => (typeof hourLabel === 'function' ? hourLabel(h) : `${h}:00`);
+  function hotBusy(b) {                            // '5 – 7 PM', '11 AM – 1 PM'
+    if (!b) return 'spread out';
+    const a = hotHour(b[0]), z = hotHour(b[1]), ap = / (AM|PM)$/;
+    return `${(a.match(ap) || [])[1] === (z.match(ap) || [])[1] ? a.replace(ap, '') : a} – ${z}`;
+  }
+  function renderHot() {
+    const box = document.getElementById('hot-panel');
+    if (!box) return;
+    for (const b of box.querySelectorAll('#hot-range button')) { const on = b.dataset.h === hot.range; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
+    const sum = document.getElementById('hot-sum'), body = document.getElementById('hot-body'), d = hot.data;
+    body.hidden = !hot.range || !d || !d.spots.length;
+    if (!hot.range) { sum.textContent = 'where people were placed, by time spent'; return; }
+    if (!d) { sum.textContent = hot.failed ? 'not available: no answer from the dashboard' : 'loading…'; return; }
+    const short = d.since && d.since - d.t0 > 3600 ? ` · data from ${hotWhen(d.since, d.now)}` : '';
+    sum.textContent = d.spots.length ? `${hotSpan(d.secs)} placed${short}` : `no position held long enough in this range${short}`;
+    document.getElementById('hot-rows').replaceChildren(...d.spots.map((p, i) => {
+      const tr = el('tr', { tabIndex: 0 },
+        el('td', {}, el('span', { className: 'hot-n', textContent: String(i + 1) })),
+        el('td', { className: 'hot-place', textContent: p.name }),
+        el('td', { className: 'num', textContent: hotSpan(p.secs) }),
+        el('td', { className: 'num hot-share', textContent: `${Math.round(100 * p.share)} %` }),
+        el('td', { className: 'num', textContent: hotBusy(p.busy), title: p.busy ? 'The shortest stretch of the day with 60 % of the time' : 'No 8 h stretch of the day has 60 % of the time' }),
+        el('td', { className: 'num hot-last', textContent: hotWhen(p.last, d.now) }),
+        el('td', { className: 'num', textContent: `± ${fmtLen(p.pm)}` }));
+      const sel = (on) => () => { hot.sel = on ? i : -1; dirty = true; };
+      tr.onmouseenter = tr.onfocus = tr.onclick = sel(true); tr.onmouseleave = tr.onblur = sel(false);
+      return tr;
+    }));
+    const e = d.err, left = d.line_s + d.wide_s;
+    document.getElementById('hot-note').textContent = (e.measured
+      ? `Position error ± ${fmtLen(e.m)}: median of ${e.taps} walk-check taps, last ${hotDay(e.at)}. More time does not narrow it, and positions lean toward the boards.`
+      : `Position error ± ${fmtLen(e.m)}, assumed: not measured here yet (Map page, Walk check, 8 taps or more).`)
+      + (left >= 60 ? ` Not counted: ${hotSpan(left)} with no usable position.` : '');
+  }
+  function initHot() {
+    const r = document.getElementById('hot-range');
+    if (r) r.onclick = (e) => { const b = e.target.closest('button'); if (b && b.dataset.h !== hot.range) setHot(b.dataset.h); };
+    renderHot();
   }
   // Draw a zone: the button, then a drag on the map is the zone's rectangle
   let zoneDraw = false;
@@ -3163,6 +3234,7 @@ window.AckMap = (() => {
       pageView = { ...M.view }; M.view = null; autoFit = true; homeFit = false;
     }
     loaded = true;
+    renderHot();                                   // the lengths in the layout's unit
     syncControls();
     dirty = true;
     renderList();
@@ -3176,9 +3248,10 @@ window.AckMap = (() => {
   function init() {
     setInterval(pollMap, 8000);                       // other open pages' changes (a phone and a PC at once)
     cv = $('#map-cv'); ctx = cv.getContext('2d');
+    initHot();
     for (const [k, v] of Object.entries(ENVS)) $('#map-env').append(el('option', { value: k, textContent: v.label }));
     $('#map-env').onchange = (e) => { M.env = e.target.value; dirty = true; renderList(); scheduleSave(); };
-    for (const b of $('#map-unit').children) b.onclick = () => { M.unit = b.dataset.u; syncControls(); dirty = true; renderList(); scheduleSave(); };
+    for (const b of $('#map-unit').children) b.onclick = () => { M.unit = b.dataset.u; syncControls(); renderHot(); dirty = true; renderList(); scheduleSave(); };
     $('#map-fit').onclick = () => { fit(); viewByUser = true; scheduleSave(); };
     $('#map-walk').onclick = walkToggle;
     $('#map-zone').onclick = () => setZoneDraw(!zoneDraw);
@@ -3268,6 +3341,8 @@ window.AckMap = (() => {
       const box = sel ? document.querySelector(sel) : null;
       if (box && stage.parentElement !== box) box.append(stage);
       if (!box && stage.nextSibling !== stageMark) stageMark.before(stage);
+      const hp = document.getElementById('hot-panel');   // the hot spots' range and list: right under the map
+      if (hp) (box || stageMark).after(hp);
       if (ro && !readOnly) {                     // Home: its own view, fitted to its box every visit
         pageView = M.view && { ...M.view };
         homeFit = true; homeTouched = false;
@@ -3282,6 +3357,7 @@ window.AckMap = (() => {
     show() {
       if (!started) { init(); started = true; }
       visible = true;
+      if (!hot.at || performance.now() - hot.at > 60000) loadHot();
       resize();
       if (homeFit && loaded) { fit(); homeFit = false; }
       if (!loaded) load();
@@ -3302,7 +3378,7 @@ window.AckMap = (() => {
       if (slow && slow.tracked && slow.tracked.model_err) modelErr = slow.tracked.model_err;
       if (slow && slow.tracked && Array.isArray(slow.tracked.people)) piPeople = slow.tracked.people;
       if (slow && slow.wires) wireView = slow.wires;
-      if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; todayMap = slow.tracked.today || null; learned = slow.tracked.learned || {}; }
+      if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
       if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; devUse = slow.devices_in_use || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {
@@ -3333,6 +3409,7 @@ window.AckMap = (() => {
         if (!w && !fx.walkSeen) fx.walkSeen = 'none';
       }
       if (!visible || !loaded) return;
+      if (hot.range && !quick && performance.now() - hot.at > 60000) loadHot();
       dirty = true;
       if (!quick) { renderList(); renderSummary(); }
     },
@@ -3356,8 +3433,7 @@ window.AckMap = (() => {
     placeCheckText,
     placeCheckMean: () => (locCheck && locCheck.rows && locCheck.rows.length ? fmtLen(locCheck.mean_err) : ''),
     setDetails: (on) => { homeDetails = !!on; heatKey = ''; dirty = true; },
-    setToday: (on) => { showToday = !!on; dirty = true; },
-    viewFlags: () => ({ details: homeDetails, today: showToday }),
+    viewFlags: () => ({ details: homeDetails }),
     _layers: () => M.plans.map(({ img, ...p }) => p),
     _screenOf(id, u, v) {                      // where picture pixel (u, v) is on the canvas
       const p = plan(id), k = p.w / p.iw, c = Math.cos(p.rot), s = Math.sin(p.rot);
