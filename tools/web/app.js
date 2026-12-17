@@ -2760,7 +2760,13 @@ $('#ovm-out').onclick = () => window.AckMap.zoomBy(1 / 1.4);
 $('#ovm-fit').onclick = () => window.AckMap.refit();
 $('#hm-details').onclick = () => { const on = !window.AckMap.viewFlags().details; window.AckMap.setDetails(on); mapFlag('ackwave.mapDetails', on); syncMapFlags(); };
 setTimeout(() => {
-  if (window.AckMap) window.AckMap.setDetails(mapFlag('ackwave.mapDetails'));
+  if (window.AckMap) {
+    window.AckMap.setDetails(mapFlag('ackwave.mapDetails'));
+    let h = null;                                   // the hot spots' range
+    try { h = localStorage.getItem('ackwave.hot'); } catch (e) { /* private mode */ }
+    if (h) window.AckMap.setHot(h);
+    window.AckMap.onHot = (v) => { try { localStorage.setItem('ackwave.hot', v); } catch (e) { /* private mode */ } };
+  }
   syncMapFlags();
 }, 0);
 

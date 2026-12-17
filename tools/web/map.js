@@ -1543,7 +1543,6 @@ window.AckMap = (() => {
   const HOT_RANGES = ['today', '24', '168'];
   const hotCv = document.createElement('canvas');
   const hot = { range: '', data: null, at: 0, sel: -1, ask: 0, failed: false };
-  try { const v = localStorage.getItem('ackwave.hot'); if (HOT_RANGES.includes(v)) hot.range = v; } catch (e) { /* private mode */ }
   const HOT_RGB = [255, 168, 60];
   function drawHot() {
     const d = hot.data;
@@ -1591,7 +1590,7 @@ window.AckMap = (() => {
   function setHot(range) {
     hot.range = HOT_RANGES.includes(range) ? range : '';
     hot.data = null; hot.sel = -1; hot.failed = false; dirty = true;
-    try { localStorage.setItem('ackwave.hot', hot.range); } catch (e) { /* private mode */ }
+    if (window.AckMap.onHot) window.AckMap.onHot(hot.range);   // app.js keeps it, per browser
     renderHot(); loadHot();
   }
   const hotSpan = (s) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : `${Math.floor(s / 3600)} h ${String(Math.round(s % 3600 / 60) % 60).padStart(2, '0')} min`);
@@ -3433,6 +3432,7 @@ window.AckMap = (() => {
     placeCheckText,
     placeCheckMean: () => (locCheck && locCheck.rows && locCheck.rows.length ? fmtLen(locCheck.mean_err) : ''),
     setDetails: (on) => { homeDetails = !!on; heatKey = ''; dirty = true; },
+    setHot,
     viewFlags: () => ({ details: homeDetails }),
     _layers: () => M.plans.map(({ img, ...p }) => p),
     _screenOf(id, u, v) {                      // where picture pixel (u, v) is on the canvas
