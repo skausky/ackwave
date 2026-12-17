@@ -2438,13 +2438,13 @@ function renderActNow() {
 function renderActBars(n) {
   const box = $('#act-bars'), ch = (n && n.chances) || [], at = (k) => { const i = ACT_BASE.indexOf(k); return i < 0 ? 9 : i; };
   const order = ch.slice().sort((x, y) => at(x.key) - at(y.key) || x.name.localeCompare(y.name));
-  const sig = order.map((c) => c.key + c.grade).join();
+  const sig = order.map((c) => c.key + c.grade).join() || (n && n.state === 'unknown' ? 'none' : 'wait');
   if (box.dataset.sig !== sig) {
     box.dataset.sig = sig;
     box.replaceChildren(...(order.length ? order.map((c) => el('div', { className: `act-bar${c.own ? ' own' : ''}`, dataset: { k: c.key } },
       el('span', { className: 'ab-n', textContent: c.name }), el('div', { className: 'meter-track' }, el('div', { className: 'meter-fill' })),
       el('span', { className: 'ab-p mono' }), el('span', { className: `al-g ${c.grade}`, title: 'how often it is right on your recordings', textContent: c.own ? c.grade : '' })))
-      : [el('p', { className: 'muted small', textContent: 'Waiting for this sensor\u2019s signal.' })]));
+      : [el('p', { className: 'muted small', textContent: n && n.state === 'unknown' ? 'Nothing it was trained on fits what it senses now.' : 'Waiting for this sensor\u2019s signal.' })]));
   }
   for (const c of order) {
     const row = box.querySelector(`[data-k="${c.key}"]`);
@@ -2599,7 +2599,7 @@ function drawActLog() {
   const sig = JSON.stringify([abo, AL.all, AL.every, AL.hours, rows.length, rows[0], Math.floor(Date.now() / 60000)]);
   if (AL.sig === sig) return;
   AL.sig = sig;
-  fillRows($('#al-list'), rows.slice(0, 300).map((r) => ({ cls: r.live ? 'live' : '', cells: [
+  fillRows($('#al-list'), rows.slice(0, 300).map((r) => ({ cls: r.live ? 'running' : '', cells: [
     `${dayLabel(localDay(r.t0))} ${clock(r.t0, true)}${r.live ? ' – now' : ''}`, el('b', { textContent: r.text }), r.name,
     r.moment ? 'moment' : fmtSpan(r.s) + (r.n > 1 ? ` in ${r.n} parts` : ''), el('span', { className: `al-g ${r.grade}`, textContent: r.own ? r.grade : '–' })] })),
   AL.every ? 'nothing recognised in this range' : 'None of your own activities were recognised in this range.');

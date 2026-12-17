@@ -982,7 +982,7 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .act-table { width: 100%; }
 .act-table td { vertical-align: middle; }
 .act-table tr.base td:first-child b { font-weight: 400; color: var(--muted); }
-.act-table tr.live td { background: var(--accent-soft, rgba(57,225,217,.1)); }
+.act-table tr.running td { background: var(--accent-soft, rgba(57,225,217,.1)); }
 .act-table .act-btns { display: flex; gap: 6px; justify-content: flex-end; }
 .act-table .act-btns select { max-width: 96px; }
 .al-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
@@ -1209,6 +1209,7 @@ details.vs-row[open] > summary::after { transform: rotate(90deg); }
 .vs-lbl { font-size: 13px; fill: #c9d3df; paint-order: stroke; stroke: rgba(10, 14, 19, .85); stroke-width: 3px; }
 .vs-lbl.zone { fill: #9cc4ff; font-weight: 600; } .vs-lbl.router { fill: #9cc4ff; font-size: 12px; }
 .vs-walks { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0; }
+.vs-walks .vs-chip.act { background: var(--accent-soft, rgba(57,225,217,.1)); color: var(--accent); }
 .vs-chip { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 179, 71, .12); color: #ffcf8a; }
 .mo-row.named { border-color: rgba(255, 179, 71, .55); }
 .mo-name { font-weight: 700; color: inherit; }

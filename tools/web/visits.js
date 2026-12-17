@@ -192,11 +192,14 @@
     const sub = [live ? 'going on now' : (opt.ago ? ago(now - v.t1) : null),
       span >= 60 ? dur(span) : `${Math.round(v.active_s || span)} s`,
       span >= 120 && v.active_s && v.active_s < span * 0.6 ? `on and off (${dur(v.active_s)} of it)` : null,
-      v.kind === 'sensor' ? 'its own sensor, nobody placed' : null].filter(Boolean).join(' · ');
+      v.kind === 'sensor' ? 'its own sensor, nobody placed' : null,
+      v.kind === 'act' ? `${v.boards[0]} · ${v.acts[0].grade}` : null].filter(Boolean).join(' · ');
     const head = el('summary', { className: 'vs-head' }, thumb(v, `${when(v)} · ${v.text}`),
       el('div', { className: 'vs-txt' },
         el('div', { className: 'vs-when' }, el('b', { textContent: when(v) }), live ? el('span', { className: 'vs-live', textContent: 'now' }) : null),
         el('div', { className: 'vs-what', textContent: v.text }),
+        (v.acts || []).length && v.kind !== 'act' ? el('div', { className: 'vs-walks' }, ...v.acts.map((x) => el('span', { className: 'vs-chip act',
+          title: `${x.name}: ${x.grade}`, textContent: `${x.text}${x.grade === 'maybe' ? ' (maybe)' : ''}` }))) : null,
         (v.walks || []).length && v.kind !== 'walk' ? el('div', { className: 'vs-walks' }, ...v.walks.slice(-3).map((w) => el('span', { className: 'vs-chip', textContent: `${tm(w.t0)} ${w.text}` })),
           v.walks.length > 3 ? el('span', { className: 'muted small', textContent: `+${v.walks.length - 3} more` }) : null) : null,
         el('div', { className: 'muted small', textContent: sub })));
