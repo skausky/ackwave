@@ -237,62 +237,113 @@
 
   <!-- ======================= GRAPHS ======================= -->
   <section class="page" data-page="graphs" hidden>
-    <section class="tiles">
-      <article class="card tile" id="tile-breathing">
-        <h3>Breathing <span class="which-tile"></span></h3><div class="value">…</div><div class="detail muted"></div>
-      </article>
-      <article class="card tile" id="tile-doppler">
-        <h3>Doppler <span class="which-tile"></span></h3><div class="value">…</div><div class="detail muted"></div>
-      </article>
-      <article class="card tile" id="tile-quiet">
-        <h3>Quiet level</h3><div class="value">…</div><div class="detail muted"></div>
-      </article>
-    </section>
-
-    <section class="card chart-card">
-      <div class="card-head">
-        <h2>Motion score <span class="muted small">× quiet level (1 = quiet room)</span> <span id="score-state" class="chip warn" hidden></span></h2>
-        <div class="tools">
-          <div class="seg" id="win">
-            <button data-w="30" class="on">30 s</button><button data-w="120">2 min</button><button data-w="600">10 min</button>
-          </div>
-          <button id="btn-pause" class="ghost">Pause</button>
+    <!-- one row of choices for every panel below: which board, how far back (web/graphs.js) -->
+    <div class="gr-bar">
+      <div class="gr-pick" id="gr-pick" role="group" aria-label="Which board"></div>
+      <div class="tools gr-tools">
+        <span class="gr-note" id="gr-note"></span>
+        <div class="seg" id="win" role="group" aria-label="How far back">
+          <button data-w="30" class="on">30 s</button><button data-w="120">2 min</button><button data-w="600">10 min</button><button data-w="3600">1 h</button><button data-w="21600">6 h</button><button data-w="86400">24 h</button>
         </div>
+        <button id="btn-pause" class="ghost">Pause</button>
       </div>
-      <p class="cap">How much each link's signal is changing. Thin lines: the fast window (0.5 s), one per link; motion starts when one crosses ×2.8 while the slow window is over ×1.2. Thick white line: the slow window (4 s); motion starts when it crosses ×1.4. Red shading: motion. Ticks at the bottom: the board's own verdict.</p>
-      <div class="chart" id="score"><canvas></canvas><div class="overlay" id="score-msg"></div></div>
-      <div class="legend" id="score-legend"></div>
+    </div>
+
+    <!-- All boards: one motion graph each, on the same time axis and the same scale -->
+    <section class="card gr-scope" id="gr-all" hidden>
+      <div class="gr-ph gr-first"><h3>Motion score, every board</h3><span class="gr-pu">× each board's own threshold · same time, same scale</span></div>
+      <div id="gr-stack"></div>
+      <p class="gr-none" id="gr-all-msg" hidden></p>
+      <div class="legend static gr-leg">
+            <span><i class="line" style="background:var(--blue)"></i>fast window 0.5 s</span><span><i class="line thick" style="background:var(--long)"></i>slow window 4 s</span>
+            <span><i style="background:var(--motion)"></i>moving</span><span><i style="background:var(--cal)"></i>calibrating</span><span><i class="gr-sw gone"></i>not heard</span>
+          </div>
     </section>
 
-    <section class="row2">
-      <article class="card chart-card">
-        <div class="card-head"><h2>Doppler <span class="muted small"><span class="which">router</span> ACKs · Hz · colour = dB over the quiet room</span></h2></div>
-        <p class="cap">How fast things move. Walking lights up the bottom band for as long as it lasts, with streaks reaching higher the faster you move. A router scan is a short blob under 3 Hz (dotted line).</p>
-        <div class="chart short" id="doppler"><canvas></canvas><div class="overlay" id="doppler-msg"></div></div>
-      </article>
-      <article class="card chart-card">
-        <div class="card-head"><h2>Breathing rate <span class="muted small"><span class="which">router</span> link · breaths a minute</span></h2></div>
-        <p class="cap">A rhythm found in the last 40 s. Green band: a typical resting rate (12–20). Filled dot = clear, ring = possible. Needs someone still, close to the link.</p>
-        <div class="chart short" id="breath"><canvas></canvas></div>
-      </article>
-    </section>
+    <div id="gr-one">
+      <section class="card gr-strip">
+        <div class="tile" id="gt-now"><h3>State</h3><div class="value">…</div><div class="detail muted"></div></div>
+        <div class="tile" id="gt-level"><h3>Motion level</h3><div class="value">…</div><div class="detail muted"></div></div>
+        <div class="tile" id="gt-acks"><h3>Answers</h3><div class="value">…</div><div class="detail muted"></div></div>
+        <div class="tile" id="gt-dbm"><h3>Router signal</h3><div class="value">…</div><div class="detail muted"></div></div>
+        <div class="tile" id="tile-breathing"><h3>Breathing <span class="which-tile gr-hub"></span></h3><div class="value">…</div><div class="detail muted"></div></div>
+        <div class="tile gr-hub" id="tile-doppler"><h3>Doppler <span class="which-tile"></span></h3><div class="value">…</div><div class="detail muted"></div></div>
+        <div class="tile gr-hub" id="tile-quiet"><h3>Quiet level</h3><div class="value">…</div><div class="detail muted"></div></div>
+      </section>
 
-    <section class="card chart-card">
-      <div class="card-head">
-        <h2>Session <span class="muted small">× quiet level · since the dashboard started</span></h2>
-        <div class="chips" id="counts"></div>
-      </div>
-      <p class="cap">The whole session at a glance: each second's highest fast (blue) and slow (white) score, with their thresholds dotted.</p>
-      <div class="chart short" id="timeline"><canvas></canvas></div>
-      <div class="legend static">
-        <span><i style="background:var(--motion)"></i>motion</span>
-        <span><i style="background:var(--brief)"></i>brief blip</span>
-        <span><i style="background:var(--scan)"></i>router scan (ignored)</span>
-        <span><i style="background:var(--cal)"></i>calibrating</span>
-        <span><i class="line" style="background:var(--long)"></i>long window</span>
-        <span><i class="line" style="background:var(--blue)"></i>short window</span>
-      </div>
-    </section>
+      <section class="card gr-scope" id="gr-scope">
+        <div class="gr-panel" id="gr-rich">
+          <div class="gr-ph"><h3>Motion score</h3><span class="gr-pu">× quiet level, one line per link</span><span id="score-state" class="chip warn" hidden></span><b class="gr-pv" id="score-val"></b></div>
+          <div class="chart gr-tall" id="score"><canvas></canvas><div class="overlay" id="score-msg"></div></div>
+          <div class="legend gr-leg" id="score-legend"></div>
+        </div>
+        <div class="gr-panel" id="gr-plain" hidden>
+          <div class="gr-ph"><h3>Motion score</h3><span class="gr-pu">× its own threshold</span><b class="gr-pv" id="gr-score-val"></b></div>
+          <div class="chart gr-tall" id="gr-score"><canvas></canvas><div class="overlay" id="gr-score-msg"></div></div>
+          <div class="legend static gr-leg">
+            <span><i class="line" style="background:var(--blue)"></i>fast window 0.5 s</span><span><i class="line thick" style="background:var(--long)"></i>slow window 4 s</span>
+            <span><i style="background:var(--motion)"></i>moving</span><span><i style="background:var(--cal)"></i>calibrating</span><span><i class="gr-sw gone"></i>not heard</span>
+          </div>
+        </div>
+        <div class="gr-panel">
+          <div class="gr-ph"><h3>Links</h3><span class="gr-pu">level of each link against its own threshold</span><b class="gr-pv" id="gr-lanes-val"></b></div>
+          <div class="chart " id="gr-lanes"><canvas></canvas><div class="overlay" id="gr-lanes-msg"></div></div>
+          <div class="legend static gr-leg">
+            <span><i class="gr-sw q"></i>quiet</span><span><i class="gr-sw n"></i>close to its threshold</span><span><i class="gr-sw m"></i>over it</span><span><i class="gr-sw"></i>not answering</span>
+          </div>
+        </div>
+        <div class="gr-panel">
+          <div class="gr-ph"><h3>Doppler</h3><span class="gr-pu">Hz · brighter = stronger over the quiet room, 0–20 dB<span class="gr-hub"> · <span class="which">router</span></span><span id="gr-dop-span"></span></span></div>
+          <div class="chart gr-mid" id="doppler"><canvas></canvas><div class="overlay" id="doppler-msg"></div></div>
+          <p class="gr-none" id="gr-dop-none" hidden></p>
+        </div>
+        <div class="gr-panel">
+          <div class="gr-ph"><h3>Breathing</h3><span class="gr-pu">breaths a minute · filled = clear, ring = possible<span class="gr-hub"> · <span class="which">router</span></span></span><b class="gr-pv" id="breath-val"></b></div>
+          <div class="chart gr-low" id="breath"><canvas></canvas><div class="overlay" id="breath-msg"></div></div>
+        </div>
+        <div class="gr-panel">
+          <div class="gr-ph"><h3>Learned model</h3><span class="gr-pu">chance of each state, %</span><b class="gr-pv" id="gr-model-val"></b></div>
+          <div class="chart gr-low" id="gr-model"><canvas></canvas><div class="overlay" id="gr-model-msg"></div></div>
+        </div>
+        <div class="gr-panel">
+          <div class="gr-ph"><h3>Answers</h3><span class="gr-pu">a second, from its router</span><b class="gr-pv" id="gr-acks-val"></b></div>
+          <div class="chart gr-low" id="gr-acks"><canvas></canvas><div class="overlay" id="gr-acks-msg"></div></div>
+        </div>
+        <div class="gr-panel">
+          <div class="gr-ph"><h3>Router signal</h3><span class="gr-pu">dBm, nearer 0 = stronger</span><b class="gr-pv" id="gr-dbm-val"></b></div>
+          <div class="chart gr-low" id="gr-dbm"><canvas></canvas><div class="overlay" id="gr-dbm-msg"></div></div>
+        </div>
+      </section>
+
+      <section class="card gr-scope gr-hub">
+        <div class="gr-ph gr-first"><h3>Session</h3><span class="gr-pu">× quiet level · since the dashboard started</span><span class="chips" id="counts"></span></div>
+        <div class="chart gr-mid" id="timeline"><canvas></canvas></div>
+        <div class="legend static gr-leg">
+          <span><i style="background:var(--motion)"></i>motion</span>
+          <span><i style="background:var(--brief)"></i>brief blip</span>
+          <span><i style="background:var(--scan)"></i>router scan (ignored)</span>
+          <span><i style="background:var(--cal)"></i>calibrating</span>
+          <span><i class="line thick" style="background:var(--long)"></i>slow window</span>
+          <span><i class="line" style="background:var(--blue)"></i>fast window</span>
+        </div>
+      </section>
+      <section class="card gr-scope" id="gr-day-card" hidden>
+        <div class="gr-ph gr-first"><h3>Longer view</h3><span class="gr-pu">× its own threshold · <span id="gr-day-span"></span></span></div>
+        <div class="chart gr-mid" id="gr-day"><canvas></canvas><div class="overlay" id="gr-day-msg"></div></div>
+      </section>
+    </div>
+
+    <details class="gr-help">
+      <summary>How to read these</summary>
+      <dl>
+        <dt>Motion score</dt><dd>How much the signal is changing. The fast window (0.5 s) catches a quick move; the slow one (4 s) catches a small steady one. For a board other than the hub, and for windows past 10 minutes, both are counted in that board's own threshold: at 1 it says moving. The hub's live view draws one thin line per link, counted in its quiet level (1 = quiet room); motion starts when a thin line crosses ×2.8 while the slow window is over ×1.2, or when the slow window crosses ×1.4. Ticks at the bottom are the board's own verdict.</dd>
+        <dt>Links</dt><dd>One row per router, device and board it reaches. Taller and bluer is closer to that link's own threshold; full-height red is over it. Nothing drawn means the link isn't answering.</dd>
+        <dt>Doppler</dt><dd>How fast things move. Walking lights up the bottom band for as long as it lasts, with streaks reaching higher the faster you move. A router scan is a short blob under 3 Hz (dotted line). It needs the board's full signal, so only boards on USB have it.</dd>
+        <dt>Breathing</dt><dd>A rhythm found in the last 40 s. The band marks a typical resting rate (12–20). It needs someone still, close to the link.</dd>
+        <dt>Learned model</dt><dd>A second opinion from the board's learned model. The three chances add up to 100%.</dd>
+        <dt>Longer windows</dt><dd>The last 10 minutes are kept as they came; before that, one step per 10 s with its highest score, up to a day. They start again when the dashboard restarts.</dd>
+      </dl>
+    </details>
   </section>
 
   <!-- ======================= STATS ======================= -->
@@ -782,5 +833,6 @@
 <script src="stats-live.js"></script>
 <script src="buzzer.js"></script>
 <script src="lights.js"></script>
+<script src="graphs.js"></script>
 </body>
 </html>

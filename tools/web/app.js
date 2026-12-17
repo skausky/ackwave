@@ -33,9 +33,12 @@ try {
   window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { if (themePick === 'auto') readColors(); });
 } catch (e) { /* an old browser: the colours at load */ }
 const FONT = '11px ui-sans-serif, system-ui, sans-serif';
+const MONO = '10.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';   // the Live charts' numbers
 const ROUTES = ['home', 'log', 'classic', 'activity', 'graphs', 'stats', 'links', 'map', 'debug', 'settings'];
 
 let win = 30, paused = false, es = null;
+let graphWin = 30;                        // Live charts: how far back (past 10 min from /api/graphs; the stream stops at 10)
+const GUT = { left: 34, right: 78 };     // Live charts: every panel's margins, so one time axis runs through them all (graphs.js)
 let link = null;                         // per-link focus for breathing / Doppler (null = router)
 let abo = 'hub';                         // the board the Activity page shows ('hub' or a board's MAC)
 try { abo = localStorage.getItem('ackwave.abo') || 'hub'; } catch (e) { /* private mode */ }
@@ -322,6 +325,7 @@ function renderHeader(h) {
   hl.querySelector('i').style.background = h.link.color;
   hl.querySelector('span').textContent = `${{ GOOD: 'Signal good', WEAK: 'Signal weak', POOR: 'Signal poor' }[h.link.word] || h.link.word} · ${h.link.detail}`;
   for (const [k, id] of [['breathing', '#tile-breathing'], ['doppler', '#tile-doppler'], ['quiet', '#tile-quiet']]) {
+    if (window.Graphs && !window.Graphs.isHub()) break;      // another board is picked: graphs.js writes its own
     const t = h.tiles[k], e = $(id);
     e.querySelector('.value').textContent = t.value;
     e.querySelector('.value').style.color = t.color;
@@ -1082,7 +1086,7 @@ function canvasFor(id) {
   const ctx = cv.getContext('2d');
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  ctx.font = FONT;
+  ctx.font = page === 'graphs' ? MONO : FONT;
   return { ctx, w, h };
 }
 
@@ -1195,7 +1199,7 @@ function hourLabel(h) {                           // an hour mark on a chart: 3 
 
 // A plot frame: margins for y labels (left), threshold labels (right), time labels (bottom).
 function frame(ctx, w, h, o) {
-  const r = { l: o.left ?? 40, r: w - (o.right ?? 12), t: 6, b: h - 20 };
+  const r = { l: o.left ?? 40, r: w - (o.right ?? 12), t: 6, b: h - (o.notime ? 6 : 20) };
   const X = (t) => r.l + (t - o.t0) / (o.t1 - o.t0) * (r.r - r.l);
   const Y = (v) => r.b - (v - o.y0) / (o.y1 - o.y0) * (r.b - r.t);
   ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.fillStyle = C.muted;
@@ -1210,7 +1214,7 @@ function frame(ctx, w, h, o) {
   for (const t of ticks) {
     const x = Math.round(X(t)) + .5;
     ctx.beginPath(); ctx.moveTo(x, r.t); ctx.lineTo(x, r.b); ctx.stroke();
-    if (x - r.l < 24 || r.r - x < 24) continue;   // too close to an edge: the label would collide
+    if (o.notime || x - r.l < 24 || r.r - x < 24) continue;   // too close to an edge: the label would collide
     ctx.fillText(clock(t, step < 60), x, r.b + 5);
   }
   ctx.strokeStyle = C.line;
@@ -1284,6 +1288,7 @@ function polyline(ctx, f, t, v, gap, ymax) {
   let pen = false;
   for (let i = 0; i < t.length; i++) {
     if (i && t[i] - t[i - 1] > gap) pen = false;
+    if (v[i] === null) { pen = false; continue; }   // nothing known then: a gap, never a line to 0
     const x = f.X(t[i]), y = f.Y(Math.min(v[i], ymax));
     if (x < f.r.l - 1) { pen = false; continue; }
     if (pen) ctx.lineTo(x, y); else ctx.moveTo(x, y);
@@ -1294,7 +1299,7 @@ function polyline(ctx, f, t, v, gap, ymax) {
 
 // Labels in the right margin, pushed apart so they never overlap.
 function marginLabels(ctx, f, items) {
-  items = items.map((it) => ({ ...it, y: f.Y(it.v) })).sort((a, b) => a.y - b.y);
+  items = items.map((it) => ({ ...it, y: Math.max(f.Y(it.v), f.r.t + 5) })).sort((a, b) => a.y - b.y);
   for (let i = 1; i < items.length; i++) items[i].y = Math.max(items[i].y, items[i - 1].y + 13);
   ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
   for (const it of items) {
@@ -1321,7 +1326,7 @@ function drawScore(id = '#score', compact = false) {
   for (const se of s.series) for (const v of se.v) ymax = Math.max(ymax, v * 1.12);
   if (s.long) for (const v of s.long.v) ymax = Math.max(ymax, v * 1.12);
   ymax = Math.min(ymax, 40);
-  const f = frame(ctx, w, h, { t0, t1, y0: 0, y1: ymax, yticks: niceTicks(ymax), left: 34, right: 78 });
+  const f = frame(ctx, w, h, { t0, t1, y0: 0, y1: ymax, yticks: niceTicks(ymax), ...(compact ? { left: 34, right: 78 } : GUT) });
   ctx.save();
   ctx.beginPath(); ctx.rect(f.r.l, f.r.t, f.r.r - f.r.l, f.r.b - f.r.t); ctx.clip();
   for (const [a, b] of s.cal) band(ctx, f, a, b, C.cal, .14);
@@ -1414,13 +1419,15 @@ function magma(x) {
   return `rgb(${a[0] + (b[0] - a[0]) * f | 0},${a[1] + (b[1] - a[1]) * f | 0},${a[2] + (b[2] - a[2]) * f | 0})`;
 }
 
-function drawDoppler() {
+// The hub's, from the stream; or another board's on USB: src = { d, span } (graphs.js)
+function drawDoppler(src = null) {
   const { ctx, w, h } = canvasFor('#doppler');
   const msg = $('#doppler-msg');
-  if (!fast || !fast.window) { msg.textContent = 'waiting for data…'; return; }
-  const [t0, t1] = liveWindow(), d = slow && slow.doppler;
+  if (!src && (!fast || !fast.window)) { msg.textContent = 'waiting for data…'; return; }
+  const [t0, t1] = src ? src.span : liveWindow(), d = src ? src.d : slow && slow.doppler;
+  const scans = !src && fast.score ? fast.score.scans : [];
   const fmax = d ? d.fmax : 50;
-  const f = frame(ctx, w, h, { t0, t1, y0: 0, y1: fmax, yticks: [0, 10, 20, 30, 40, 50].filter((v) => v <= fmax), left: 34, right: 12 });
+  const f = frame(ctx, w, h, { t0, t1, y0: 0, y1: fmax, yticks: [0, 10, 20, 30, 40, 50].filter((v) => v <= fmax), notime: graphWin <= 600, ...GUT });
   if (!d) { msg.textContent = 'collecting (needs the router\'s ACKs)'; return; }
   msg.textContent = '';
   ctx.save();
@@ -1436,7 +1443,7 @@ function drawDoppler() {
       ctx.fillRect(x0, f.r.b - (j + 1) * bh, x1 - x0, bh + .5);
     }
   }
-  if (fast.score) for (const [a, b] of fast.score.scans) band(ctx, f, a, b, C.scan, .25);
+  for (const [a, b] of scans) band(ctx, f, a, b, C.scan, .25);
   ctx.setLineDash([2, 3]); ctx.strokeStyle = C.muted;
   ctx.beginPath(); ctx.moveTo(f.r.l, f.Y(d.low)); ctx.lineTo(f.r.r, f.Y(d.low)); ctx.stroke();
   ctx.restore();
@@ -1444,21 +1451,23 @@ function drawDoppler() {
     const i = nearest(t - d.step / 2, d.t, d.step), j = Math.floor(hz / fmax * nb);
     if (i < 0 || j < 0 || j >= nb) return ['no data'];
     return [`${hz.toFixed(0)} Hz`, d.db[i][j] > 0 ? `${d.db[i][j]} dB over the quiet room` : 'as the quiet room',
-      fast.score && inSpan(fast.score.scans, t) && 'router scan (ignored)'];
+      inSpan(scans, t) && 'router scan (ignored)'];
   });
 }
 
-function drawBreath() {
+// The hub's, from the stream; or any board's history: src = { pts, span } (graphs.js)
+function drawBreath(src = null) {
   const { ctx, w, h } = canvasFor('#breath');
-  if (!fast || !fast.window) return;
-  const [t0, t1] = liveWindow();
-  const f = frame(ctx, w, h, { t0, t1, y0: 0, y1: 36, yticks: [0, 12, 24, 36], left: 34, right: 12 });
+  if (!src && (!fast || !fast.window)) return;
+  const [t0, t1] = src ? src.span : liveWindow();
+  const pts = (src ? src.pts : fast.breathing) || [];
+  const f = frame(ctx, w, h, { t0, t1, y0: 0, y1: 36, yticks: [0, 12, 24, 36], notime: true, ...GUT });
   ctx.fillStyle = C.still; ctx.globalAlpha = .07;
   ctx.fillRect(f.r.l, f.Y(20), f.r.r - f.r.l, f.Y(12) - f.Y(20));
   ctx.globalAlpha = 1;
-  for (const [t, rate, level] of fast.breathing || []) {
+  for (const [t, rate, level] of pts) {
     const x = f.X(t);
-    if (x < f.r.l) continue;
+    if (x < f.r.l || x > f.r.r) continue;
     if (level === 'none') {
       ctx.fillStyle = C.muted; ctx.globalAlpha = .5;
       ctx.fillRect(x - 1, f.Y(1.2) - 1, 2, 2); ctx.globalAlpha = 1;
@@ -1468,9 +1477,9 @@ function drawBreath() {
     if (level === 'clear') { ctx.fillStyle = C.still; ctx.fill(); }
     else { ctx.strokeStyle = C.brief; ctx.lineWidth = 1.5; ctx.stroke(); }
   }
-  const pts = fast.breathing || [];
+  $('#breath-msg').textContent = pts.length || !src ? '' : src.none;
   hoverable('#breath', f, (t) => {
-    const i = nearest(t, pts.map((p) => p[0]), 3);
+    const i = nearest(t, pts.map((p) => p[0]), Math.max(3, (t1 - t0) / 150));
     if (i < 0) return ['no reading'];
     return [pts[i][2] === 'none' ? 'no breathing found' : `${pts[i][1].toFixed(0)} a minute (${pts[i][2]})`];
   });
@@ -1481,7 +1490,7 @@ function drawTimeline(id = '#timeline', compact = false) {
   const tl = slow && slow.timeline;
   if (!tl) return;
   const ymax = tl.on_s * 1.8;
-  const f = frame(ctx, w, h, { t0: tl.start, t1: tl.end, y0: 0, y1: ymax, yticks: compact ? [] : niceTicks(ymax, 3), left: compact ? 8 : 34, right: compact ? 8 : 12 });
+  const f = frame(ctx, w, h, { t0: tl.start, t1: tl.end, y0: 0, y1: ymax, yticks: compact ? [] : niceTicks(ymax, 3), left: compact ? 8 : GUT.left, right: compact ? 8 : GUT.right });
   ctx.save();
   ctx.beginPath(); ctx.rect(f.r.l, f.r.t, f.r.r - f.r.l, f.r.b - f.r.t); ctx.clip();
   for (const [a, b] of tl.cal) band(ctx, f, a, b, C.cal, .2);
@@ -1534,8 +1543,10 @@ function drawLive(force = false) {
   lastFrame = now;
   if (page === 'classic') drawScore('#home-live', true);
   else if (page === 'graphs') {
-    drawScore(); drawBreath();
-    if (force || now - lastDop > 100) { drawDoppler(); lastDop = now; }   // the heavy one: 10 a second
+    if (window.Graphs) window.Graphs.live();                  // margins, and every panel not from the stream
+    const hub = !window.Graphs || window.Graphs.isHub();      // the stream's panels are the hub's only
+    if (hub && graphWin <= 600) { drawScore(); drawBreath(); }
+    if (hub && (force || now - lastDop > 100)) { drawDoppler(); lastDop = now; }   // the heavy one: 10 a second
   } else if (page === 'links' && slow && slow.links) drawLanes();
 }
 function frameLoop() {
@@ -1556,7 +1567,7 @@ function renderSlow() {
   if (page === 'home' && window.Overview) { window.Overview.render(); window.AckMap.update(slow, fast && fast.header); if (window.Buzzer) window.Buzzer.home(); renderPlaceCheck('#ov-map-acc', true); }
   else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); if (window.Visits) window.Visits.page(); if (window.Night) window.Night.render(); }
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
-  else if (page === 'graphs') drawTimeline();
+  else if (page === 'graphs') { if (window.Graphs) window.Graphs.slow(); if (!window.Graphs || window.Graphs.isHub()) drawTimeline(); }
   else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
   else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); renderPlaceCheck('#map-place'); }
   else if (page === 'debug') renderRaw();
@@ -2617,11 +2628,17 @@ setAdvanced(advSaved === '1', false);
 
 // ---------------------------------------------------------------- controls
 function setWinButtons(w) {
-  win = w;
-  $('#home-live-win').textContent = w < 60 ? `last ${w} s` : `last ${w / 60} min`;
+  graphWin = w;
+  win = Math.min(w, 600);                          // the stream keeps 10 minutes
+  $('#home-live-win').textContent = win < 60 ? `last ${win} s` : `last ${win / 60} min`;
   for (const b of $('#win').children) b.classList.toggle('on', +b.dataset.w === w);
 }
-function setWin(w) { setWinButtons(w); connect(); }
+function setWin(w) {
+  const was = win;
+  setWinButtons(w);
+  if (win !== was) connect();
+  if (window.Graphs) window.Graphs.changed();
+}
 function togglePause() {
   paused = !paused;
   $('#btn-pause').textContent = paused ? 'Live' : 'Pause';

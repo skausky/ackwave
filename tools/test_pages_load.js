@@ -14,7 +14,7 @@ const ctx = { console, setTimeout: () => 0, clearTimeout: () => {}, setInterval:
   addEventListener: () => {}, alert: () => {}, confirm: () => false, prompt: () => null };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js', 'lights.js']) {
+for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js', 'lights.js', 'graphs.js']) {
   try { vm.runInContext(fs.readFileSync(path.join(__dirname, 'web', f), 'utf8'), ctx, { filename: f }); }
   catch (e) {
     if (e instanceof ReferenceError || e instanceof SyntaxError || /before initialization/.test(e.message)) {
@@ -31,6 +31,7 @@ if (typeof ctx.Visits !== 'object') { console.error('visits.js loaded but set no
 if (typeof ctx.Night !== 'object') { console.error('night.js loaded but set no Night'); process.exit(1); }
 if (typeof ctx.Lights !== 'object' || ctx.Lights.parsePres('LEDPRES,glow,00ff00').color !== '#00ff00' || ctx.Lights.parsePres('LEDPRES,off').on !== false) { console.error('lights.js loaded but Lights is wrong'); process.exit(1); }
 if (typeof ctx.StatsLive !== 'object') { console.error('stats-live.js loaded but set no StatsLive'); process.exit(1); }
+if (typeof ctx.Graphs !== 'object' || typeof ctx.Graphs.open !== 'function') { console.error('graphs.js loaded but set no Graphs'); process.exit(1); }
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {
   ctx.__slow = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
