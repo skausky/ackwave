@@ -52,6 +52,7 @@ from light import Light, http_call
 from notify import Notify, pushover_call
 from track import End, Tracker, in_zone
 import visits as visits_mod
+import insights
 import sounds
 from mlfeat import Shadow
 import mltrain
@@ -539,6 +540,12 @@ class Dashboard:
         self.cfg['muted'] = sounds.clean_targets(got.get('muted') if isinstance(got.get('muted'), list) else [])
         self._mute_at, self._mute_fresh = 0.0, True
         self._walk_at, self._walk_fired = 0.0, {}
+        # check-ins (insights.py): the rules, and the day each last told the phone
+        self.cfg['checkins'] = insights.clean_rules(got.get('checkins'))
+        cs = got.get('checkin_sent')
+        self.cfg['checkin_sent'] = {k: v for k, v in cs.items() if isinstance(v, str) and len(v) == 10} if isinstance(cs, dict) else {}
+        self.insights = insights.Insights(sessions_dir)
+        self._checkin_at, self._checkin_busy, self._checkin_held, self._brief = 0.0, False, {}, (0.0, None)
         pr = got.get('paired')
         if isinstance(pr, list) and len(pr) <= SAT_MAX:
             self.cfg['paired'] = sorted({m.lower() for m in pr if isinstance(m, str) and MAC_RE.fullmatch(m)})
@@ -2028,6 +2035,84 @@ class Dashboard:
             return True, f"Every buzzer quiet until {time.strftime('%I:%M %p', time.localtime(self.cfg['mute_until'])).lstrip('0')}"
         return False, 'unknown command'
 
+    # ---------- the daily brief and the check-ins (insights.py) ----------
+    def insights_view(self, trial=None):
+        """GET /api/insights: the brief (worked out once a minute) and the check-ins. With
+        try=<a rule as JSON>: what that rule would have done on the past days."""
+        now = time.time()
+        with self.lock:                                  # a snapshot; the files are read outside the lock
+            live = self.sensorlog.view(now)['now']
+            rules, sent, held = [dict(r) for r in self.cfg['checkins']], dict(self.cfg['checkin_sent']), dict(self._checkin_held)
+            n = self.notify.cfg
+            phone = dict(on=bool(n['enabled'] and n['token'] and n['user']), hours=n['hours'])
+            boards = [dict(key=k, name=self._act_board_name('hub') if k == 'hub' else self.board_label(k[4:])) for k in self._board_keys()]
+        if trial is not None:
+            try:
+                return dict(trial=self.insights.trial(insights.clean_rule(json.loads(trial)), now, live))
+            except ValueError as e:
+                return dict(error=str(e) if type(e) is ValueError else 'bad check-in')
+        if not self._brief[1] or not 0 <= now - self._brief[0] < 60:
+            self._brief = (now, self.insights.report(now, live))
+        return dict(self._brief[1], phone=phone, boards=boards, live=bool(self.send),
+                    checkins=self.insights.checkins(rules, sent, now, live, self.started_wall, held))
+
+    def checkin_command(self, what, c):
+        """checkin_save (a new one without an id), checkin_del (lock held)."""
+        rs = self.cfg['checkins']
+        if what == 'checkin_del':
+            if not any(r['id'] == c.get('id') for r in rs):
+                return False, 'unknown check-in'
+            self.cfg['checkins'] = [r for r in rs if r['id'] != c['id']]
+            self.cfg['checkin_sent'].pop(c['id'], None)
+            self._save_settings()
+            return True, 'Check-in deleted'
+        if what != 'checkin_save':
+            return False, 'unknown command'
+        try:
+            r = insights.clean_rule(c.get('rule'))
+        except ValueError as e:
+            return False, f'Check-in: {e}'
+        ids = [x['id'] for x in rs]
+        if c['rule'].get('id') in ids:
+            old = rs[ids.index(r['id'])]
+            rs[ids.index(r['id'])] = r
+            if {k: v for k, v in old.items() if k != 'on'} != {k: v for k, v in r.items() if k != 'on'}:
+                self.cfg['checkin_sent'].pop(r['id'], None)      # another rule now: today counts again
+        elif len(rs) >= insights.MAX_RULES:
+            return False, f'at most {insights.MAX_RULES} check-ins'
+        else:
+            r['id'] = next(f'c{i}' for i in range(1, 99) if f'c{i}' not in ids)
+            rs.append(r)
+        self._save_settings()
+        return True, f"Check-in {'on' if r['on'] else 'saved (off)'}"
+
+    def _checkin_step(self, now):
+        """Every 30 s, a live board only: the check-ins that are due, worked out in a thread (the
+        first one reads weeks of files), told through the phone settings (hours, daily cap)."""
+        if self._checkin_busy or now - self._checkin_at < 30 or not any(r['on'] for r in self.cfg['checkins']):
+            return
+        self._checkin_at, self._checkin_busy = now, True
+        rules, sent = [dict(r) for r in self.cfg['checkins']], dict(self.cfg['checkin_sent'])
+        threading.Thread(target=self._checkin_run, args=(rules, sent, now, self.sensorlog.view(now)['now']), daemon=True).start()
+
+    def _checkin_run(self, rules, sent, now, live):
+        try:
+            for r, day, text in self.insights.due(rules, sent, now, live, self.started_wall):
+                with self.lock:
+                    if r not in self.cfg['checkins']:            # changed or deleted meanwhile
+                        continue
+                    if self.notify.zone(text):
+                        self.cfg['checkin_sent'][r['id']] = day
+                        self._save_settings()
+                        self._event('automation', f'Phone notified · {text}', 'checkin', important=True)
+                    elif self._checkin_held.get(r['id']) != day:  # phone off, outside its hours or over its cap: said once
+                        self._checkin_held[r['id']] = day
+                        self._event('automation', f'Not sent (phone settings) · {text}', 'checkin', important=True)
+        except Exception as e:                                   # a check-in must never stop the dashboard
+            print(f'check-ins: {e}', file=sys.stderr)
+        finally:
+            self._checkin_busy = False
+
     def sounds_view(self, now=None):
         now = now or time.time()
         mu = self.cfg.get('mute_until') or 0
@@ -3257,6 +3342,7 @@ class Dashboard:
         if self.send:
             self._mute_step(time.time())
             self._walk_watch(time.time())
+            self._checkin_step(time.time())
         self._act_check_step()
         self.wv = self._wires_view(now)
         self.bstates = self._board_states(self.wv, time.time())
@@ -4231,6 +4317,8 @@ class Dashboard:
                 return self._act_command(what, c)
             elif what.startswith('route_'):
                 return self.route_command(what, c)
+            elif what.startswith('checkin_'):
+                return self.checkin_command(what, c)
             elif what in ('sound_test', 'quiet', 'mute'):
                 return self.sound_command(what, c)
             elif what == 'mode':
@@ -5473,6 +5561,8 @@ def make_handler(dash, allowed_hosts):
                     return self._reply(200, dash.act_history(hours, q.get('main', ['0'])[0] == '1', q.get('all', ['0'])[0] == '1'))
                 if u.path == '/api/hotspots':
                     return self._reply(200, dash.hotspots(parse_qs(u.query).get('hours', ['24'])[0]))
+                if u.path == '/api/insights':
+                    return self._reply(200, dash.insights_view(parse_qs(u.query).get('try', [None])[0]))
                 if u.path == '/api/walks':
                     return self._reply(200, dash.walks())
                 if u.path == '/api/snaps':

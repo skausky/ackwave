@@ -41,6 +41,9 @@ Home Assistant starts it again, which also picks up a re-created USB device.
   comes from breathing on a board's router link (shown with its rate; a faint
   reading counts once it holds 30 s) or the learned model; no breathing never
   means empty, since a person may be off the line the board listens along.
+- **Daily brief** (Home, in full on History): last night, today so far, deviations from
+  this house's own baseline and coverage gaps. **Check-ins** (Settings): your phone is
+  told when there has been no movement by a time, or for some hours.
 - **History**: the same episodes for 6 h to 7 days, by day, with a board
   filter and **Export CSV**; the routine (minutes of movement per hour);
   each board's periods and every link folded underneath.

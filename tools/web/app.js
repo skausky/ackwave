@@ -1522,6 +1522,7 @@ function frameLoop() {
 
 function renderSlow() {
   if (!slow) return;
+  if (window.Insights && ['home', 'log', 'settings'].includes(page)) window.Insights.render();
   setTimeZone(slow.tz || null);
   if (typeof slow.clock12 === 'boolean' && slow.clock12 !== clock12) {   // the clock setting changed: every strip redrawn
     clock12 = slow.clock12;
