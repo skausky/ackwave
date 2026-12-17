@@ -208,71 +208,148 @@
         el('span', { className: 'muted small', textContent: ` · ${dur(Math.max(p.t1 - p.t0, 1))}${p.blip ? ' · blip' : ''}` })))));
   }
 
-  // ---------- walks: the big moments, and naming them ----------
-  let routes = [], recording = null;
+  // ---------- walks: detected, recorded and named ----------
+  let routes = [], recTimer = null;
+  const openRoutes = new Set();                  // named walks unfolded, kept over a redraw
+  const M = (x) => `${(+x || 0).toFixed(1)} m`;
+  const btn = (text, onclick, cls = 'ghost small', more = {}) => el('button', Object.assign({ type: 'button', className: cls, textContent: text, onclick }, more));
+  // a second tap within 4 s does it
+  const sure = (text, again, go) => btn(text, (e) => {
+    const b = e.currentTarget;
+    if (b.dataset.sure) { go(); return; }
+    b.dataset.sure = '1'; b.textContent = again;
+    setTimeout(() => { b.textContent = text; delete b.dataset.sure; }, 4000);
+  });
   async function send(body) {
     const ok = typeof cmd === 'function' ? await cmd(body) : false;
     cache.clear();
-    for (const b of document.querySelectorAll('#mo-list,#mo-home-list,#mo-routes')) b.dataset.sig = '';
+    for (const b of document.querySelectorAll('#mo-list,#mo-home-list,#mo-routes,#mo-rec')) b.dataset.sig = '';
     page(); home();
     return ok;
   }
-  // the inline "name this walk" form: a text box (with your names to pick from) and Save
-  function nameForm(m, wrap) {
-    const dl = el('datalist', { id: `mo-dl-${Math.round(m.t0)}` }, ...routes.map((r) => el('option', { value: r.name })));
-    const inp = el('input', { type: 'text', maxLength: 40, placeholder: 'e.g. came up to bed', 'aria-label': 'Name of this walk' });
+  // a text box with your names to pick from, and Save; extra goes along with the command
+  function nameBox(m, extra, done) {
+    const dl = el('datalist', { id: `mo-dl-${Math.round(m.t0 * 10)}` }, ...routes.map((r) => el('option', { value: r.name })));
+    const inp = el('input', { type: 'text', maxLength: 40, placeholder: 'Name, e.g. Stairs to bed', 'aria-label': 'Name of this walk', autocomplete: 'off' });
     inp.setAttribute('list', dl.id);
-    const save = el('button', { type: 'button', textContent: 'Save' });
-    const go = () => { const n = inp.value.trim(); if (n) send({ cmd: 'route_add', name: n, path: m.path }); };
-    save.onclick = go;
+    const go = () => { const n = inp.value.trim(); if (n) send(Object.assign({ cmd: 'route_add', name: n, path: m.path }, extra)); else inp.focus(); };
     inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-    wrap.replaceChildren(inp, dl, save, el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => wrap.replaceChildren(...acts(m, wrap)) }));
-    inp.focus();
+    return { inp, els: [inp, dl, btn('Save', go, ''), ...(done ? [btn('Cancel', done, 'ghost')] : [])] };
+  }
+  function nameForm(m, wrap) {
+    const f = nameBox(m, {}, () => wrap.replaceChildren(...acts(m, wrap)));
+    wrap.replaceChildren(...f.els);
+    f.inp.focus();
   }
   function acts(m, wrap) {
     if (m.route) {
-      return [el('button', { type: 'button', className: 'ghost small', textContent: 'Yes, that', title: 'Teach it this one too', onclick: () => send({ cmd: 'route_add', id: m.route_id, path: m.path }) }),
-        el('button', { type: 'button', className: 'ghost small', textContent: 'Not this', onclick: () => send({ cmd: 'route_not', id: m.route_id, path: m.path }) })];
+      return [btn('Confirm', () => send({ cmd: 'route_add', id: m.route_id, path: m.path }), 'ghost small', { title: `Add as an example of ${m.route}` }),
+        btn('Wrong', () => send({ cmd: 'route_not', id: m.route_id, path: m.path }), 'ghost small', { title: `Not ${m.route}: walks like this one stop matching it` })];
     }
-    return [el('button', { type: 'button', className: 'ghost small', textContent: 'Name this walk', onclick: () => nameForm(m, wrap) })];
+    return [btn('Name this walk', () => nameForm(m, wrap))];
   }
+  const took = (m) => `${M(m.m)} in ${dur(Math.max(m.t1 - m.t0, 1))}`;
   function momentRow(m, now, opt = {}) {
     const live = now - m.t1 < 30;
     const wrap = el('div', { className: 'mo-acts' });
     if (opt.teach) wrap.append(...acts(m, wrap));
-    const quiet = m.quiet_s && m.quiet_s >= 600 ? `after ${dur(m.quiet_s)} with nobody placed` : null;
-    const sub = [live ? 'going on now' : ago(now - m.t1), `took ${dur(Math.max(m.t1 - m.t0, 1))}`, quiet].filter(Boolean).join(' · ');
+    const quiet = m.quiet_s && m.quiet_s >= 600 ? `first position fix in ${dur(m.quiet_s)}` : null;
+    const sub = [live ? 'just now' : ago(now - m.t1), took(m), m.route && m.fit != null ? `fit ${M(m.fit)}` : null, quiet].filter(Boolean).join(' · ');
     return el('div', { className: `vs-row mo-row walk${m.route ? ' named' : ''}${live ? ' live' : ''}` },
       el('div', { className: 'vs-head' }, thumb(Object.assign({ kind: 'walk' }, m), `${tm(m.t0)} · ${m.route || m.text}`),
         el('div', { className: 'vs-txt' },
           el('div', { className: 'vs-when' }, el('b', { textContent: tm(m.t0) }), live ? el('span', { className: 'vs-live', textContent: 'now' }) : null),
-          m.route ? el('div', { className: 'vs-what mo-name', textContent: `★ ${m.route}` }) : null,
+          m.route ? el('div', { className: 'vs-what mo-name', textContent: m.route }) : null,
           el('div', { className: m.route ? 'muted' : 'vs-what mo-text', textContent: `${m.start} → ${m.end}` }),
           el('div', { className: 'muted small', textContent: sub }),
           wrap)));
   }
-  function routesBox(d, now) {
-    const box = $v('#mo-routes');
+
+  // The recorder: start (no name needed), what it sees while you walk, then the walks it held
+  function recBox(d, now) {
+    const box = $v('#mo-rec');
     if (!box) return;
-    recording = d.recording || null;
-    const sig = JSON.stringify([routes.map((r) => [r.id, r.examples, r.nots, r.sound, r.sound_on, r.sound_vol]), !!recording]);
+    const rec = d.recording || null, f = d.found || null;
+    clearTimeout(recTimer);
+    if (rec || (f && !f.final)) recTimer = setTimeout(recPoll, 2500);
+    const sig = JSON.stringify([rec && [Math.round(now), rec.dots], f && [f.t0, f.final, f.walks.map((w) => w.saved || '')], routes.map((r) => r.name)]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
-    const rec = recording
-      ? [el('span', { className: 'vs-live', textContent: 'recording' }), el('span', { className: 'small', textContent: ' walk it now, then: ' }),
-        el('input', { type: 'text', id: 'mo-rec-name', maxLength: 40, placeholder: 'name it', 'aria-label': 'Name of the walk' }),
-        el('button', { type: 'button', textContent: 'Stop and save', onclick: () => { const n = ($v('#mo-rec-name') || {}).value || ''; if (!n.trim()) { toast('give the walk a name first', true); return; } send({ cmd: 'route_rec', act: 'stop', name: n.trim() }); } }),
-        el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => send({ cmd: 'route_rec', act: 'cancel' }) })]
-      : [el('button', { type: 'button', textContent: '● Record a walk', title: 'Tap, walk your route, then stop: the map’s path is learned', onclick: () => send({ cmd: 'route_rec', act: 'start' }) })];
-    box.replaceChildren(
-      el('div', { className: 'mo-rec' }, ...rec),
-      el('div', { className: 'mo-sound card2', id: 'mo-sound', hidden: true }),
-      ...(routes.length ? [el('div', { className: 'mo-named' }, ...routes.map((r) => el('span', { className: 'vs-chip' },
-        el('button', { type: 'button', className: 'mo-chip-map', textContent: `★ ${r.name}`, title: 'See its last example', onclick: () => zoom({ path: r.path, boards: [], kind: 'walk' }, `${r.name} · last example`) }),
-        el('span', { className: 'muted small', textContent: ` ${r.examples} example${r.examples !== 1 ? 's' : ''}${r.nots ? `, ${r.nots} not` : ''} ` }),
-        el('button', { type: 'button', className: 'ghost small', textContent: r.sound ? '🔔' : '🔕', title: r.sound && window.Buzzer ? `Plays ${window.Buzzer.summary(r)} · change` : 'Play a sound when this walk happens',
-          onclick: () => soundPanel(r) }),
-        el('button', { type: 'button', className: 'ghost small', textContent: '✕', 'aria-label': `Delete ${r.name}`, onclick: (e) => { const b = e.currentTarget; if (b.dataset.sure) { send({ cmd: 'route_del', id: r.id }); return; } b.dataset.sure = '1'; b.textContent = 'Delete?'; setTimeout(() => { b.textContent = '✕'; delete b.dataset.sure; }, 4000); } }))))] : []));
+    const start = (id) => send(Object.assign({ cmd: 'route_rec', act: 'start' }, id ? { id } : {}));
+    const close = () => send({ cmd: 'route_rec', act: 'cancel' });
+    if (rec) {
+      const s = Math.max(0, Math.round(now - rec.t0));
+      const fix = rec.dots ? `${rec.dots} position fix${rec.dots !== 1 ? 'es' : ''} · last ${rec.last_s} s ago, ${rec.at}`
+        : rec.lines ? `0 position fixes (${rec.lines} readings gave only the line that moved)` : 'no position fix yet';
+      box.replaceChildren(el('div', { className: 'mo-recbox on' },
+        el('div', { className: 'mo-rechead' }, el('span', { className: 'vs-live', textContent: 'REC' }),
+          el('b', { className: 'mo-clock', textContent: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }), rec.name ? el('span', { textContent: `example for ${rec.name}` }) : null),
+        el('div', { className: 'small', textContent: fix }),
+        el('div', { className: 'muted small', textContent: 'Stand 5 s, walk the route, stand. Stops 15 s after arrival.' }),
+        el('div', { className: 'mo-acts' }, btn('Stop', () => send({ cmd: 'route_rec', act: 'stop' }), ''), btn('Cancel', close, 'ghost'))));
+      return;
+    }
+    if (!f) {
+      box.replaceChildren(el('div', { className: 'mo-acts' }, btn('Record a walk', () => start(), ''),
+        el('span', { className: 'muted small', textContent: 'Stand 5 s, walk the route, stand. Name it afterwards.' })));
+      return;
+    }
+    const n = f.walks.length;
+    const head = [`Recording ${tm(f.t0)}`, dur(Math.max(f.t1 - f.t0, 1)), `${f.dots} position fixes`, f.auto ? 'stopped on arrival' : null].filter(Boolean).join(' · ');
+    box.replaceChildren(el('div', { className: 'mo-recbox' },
+      el('div', { className: 'muted small', textContent: head }),
+      n ? el('b', { textContent: n > 1 ? `${n} walks found. Name the ones to keep:` : '1 walk found:' })
+        : el('div', { className: 'mo-why', textContent: f.final ? f.why : 'Reading the last seconds…' }),
+      ...f.walks.map((w, k) => el('div', { className: 'mo-found' }, thumb(Object.assign({ kind: 'walk' }, w), `${w.start} → ${w.end}`),
+        el('div', { className: 'vs-txt' },
+          el('div', { className: 'mo-text', textContent: `${n > 1 ? `${k + 1}. ` : ''}${w.start} → ${w.end}` }),
+          el('div', { className: 'muted small', textContent: [tm(w.t0), took(w), w.route ? `matches “${w.route}”, fit ${M(w.fit)}` : 'matches no named walk'].join(' · ') }),
+          w.saved ? el('div', { className: 'mo-saved small', textContent: `Saved as “${w.saved}”` })
+            : el('div', { className: 'mo-acts' },
+              ...[...new Map([[f.id, f.name], [w.route_id, w.route]].filter((q) => q[0])).entries()].map(([id, name]) => btn(`Add to “${name}”`, () => send({ cmd: 'route_add', id, path: w.path, pick: k }), '')),
+              ...nameBox(w, { pick: k }).els)))),
+      el('div', { className: 'mo-acts' }, btn('Record again', () => start(f.id), 'ghost'), btn('Close', close, 'ghost'))));
+  }
+  // while recording: a short range only, every 2.5 s
+  async function recPoll() {
+    const box = $v('#mo-rec');
+    if (!box || !box.offsetParent) return;       // another page is open: page() starts it again
+    cache.clear();
+    const d = await get(0.25, false);
+    if (!d) { recTimer = setTimeout(recPoll, 5000); return; }
+    routes = d.routes || routes;
+    recBox(d, Date.now() / 1000);
+    if (!d.recording && d.found && d.found.final) { cache.clear(); page(); }
+  }
+
+  // The named walks: how many examples, how many are used, each with its map and a delete
+  function routesBox() {
+    const box = $v('#mo-routes');
+    if (!box) return;
+    const sig = JSON.stringify(routes.map((r) => [r.id, r.name, r.ex.length, r.used, r.warn, r.nots, r.sound, r.sound_on, r.sound_vol]));
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.replaceChildren(...(routes.length ? [el('h3', { className: 'mo-h', textContent: `Named walks · ${routes.length}` })] : []), ...routes.map((r) => {
+      const bad = r.ex.length - r.used;
+      const det = el('details', { className: 'mo-route', open: openRoutes.has(r.id) },
+        el('summary', {}, el('b', { className: 'mo-name', textContent: r.name }),
+          el('span', { className: `small ${r.used ? 'muted' : 'mo-bad'}`, textContent: `${r.used} of ${r.ex.length} example${r.ex.length !== 1 ? 's' : ''} used${r.sound ? ' · sound on' : ''}` }),
+          r.warn.length ? el('span', { className: 'small mo-bad', textContent: 'conflict' }) : null),
+        ...r.warn.map((w) => el('p', { className: 'mo-why small', textContent: w })),
+        !r.used ? el('p', { className: 'mo-why small', textContent: 'No usable example: this walk cannot be recognised. Record one.' })
+          : bad ? el('p', { className: 'muted small', textContent: 'Unused examples do no harm; delete them to tidy up.' }) : null,
+        el('div', { className: 'mo-exs' }, ...r.ex.map((x, i) => el('div', { className: `mo-ex${x.ok ? '' : ' off'}` },
+          thumb({ kind: 'walk', path: x.path, boards: [] }, `${r.name} · example ${i + 1}`),
+          el('div', { className: 'small', textContent: x.ok ? `${i + 1} · used · ${M(x.m)}` : `${i + 1} · messy, not used: ${x.why}` }),
+          sure('Delete', 'Tap again', () => send({ cmd: 'route_ex_del', id: r.id, i, n: r.ex.length }))))),
+        el('div', { className: 'mo-acts' },
+          btn('Record an example', () => { send({ cmd: 'route_rec', act: 'start', id: r.id }); $v('#mo-rec').scrollIntoView({ block: 'center' }); }),
+          btn(r.sound ? 'Sound: on' : 'Sound: off', () => soundPanel(r), 'ghost small', { title: r.sound && window.Buzzer ? `Plays ${window.Buzzer.summary(r)}` : 'Play a sound when this walk happens' }),
+          sure('Delete walk', 'Tap again to delete', () => send({ cmd: 'route_del', id: r.id })),
+          r.nots ? el('span', { className: 'muted small', textContent: `${r.nots} marked wrong` }) : null));
+      det.ontoggle = () => { if (det.open) openRoutes.add(r.id); else openRoutes.delete(r.id); };
+      return det;
+    }));
   }
   // a named walk's sound: which, how loud, on which boards (buzzer.js's picker)
   function soundPanel(r) {
@@ -280,21 +357,21 @@
     if (!box || !window.Buzzer) return;
     const o = { sound: r.sound || 'rising', sound_on: r.sound_on || [], sound_vol: r.sound_vol || 0 };
     box.hidden = false;
-    box.replaceChildren(el('b', { textContent: `When \u201c${r.name}\u201d happens:` }), window.Buzzer.picker(o),
+    box.replaceChildren(el('b', { textContent: `Sound for ${r.name}` }), window.Buzzer.picker(o),
       el('div', { className: 'mo-acts' },
         el('button', { type: 'button', textContent: 'Save', onclick: () => { box.hidden = true; send({ cmd: 'route_sound', id: r.id, sound: o.sound, sound_on: o.sound_on, sound_vol: o.sound_vol }); } }),
         el('button', { type: 'button', className: 'ghost', textContent: 'Cancel', onclick: () => { box.hidden = true; } })),
-      el('p', { className: 'muted small', textContent: 'It plays about 30 s after the walk ends (once the map is sure it was this walk).' }));
+      el('p', { className: 'muted small', textContent: 'Plays 15 to 20 s after arrival, once it is certain the walk has ended.' }));
   }
   function momentsInto(box, sumEl, ms, now, opt) {
-    const sig = JSON.stringify([ms.length, ms[0] && ms[0].t0, ms.map((m) => m.route_id || '').join(), routes.length, opt.n]);
+    const sig = JSON.stringify([ms.length, ms[0] && [ms[0].t0, now - ms[0].t1 < 30], ms.map((m) => m.route_id || '').join(), routes.map((r) => r.name), opt.n]);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
     if (sumEl) sumEl.textContent = ms.length ? `${ms.length} walk${ms.length > 1 ? 's' : ''}${ms.some((m) => m.route) ? ` · ${ms.filter((m) => m.route).length} named` : ''}` : '';
     // named ones first on Home (they're what you taught it to look for), newest first after
     const list = opt.home ? [...ms.filter((m) => m.route), ...ms.filter((m) => !m.route)].slice(0, opt.n) : ms.slice(0, opt.n);
     box.replaceChildren(...(list.length ? list.map((m) => momentRow(m, now, opt))
-      : [el('p', { className: 'muted small', textContent: 'No walks from one place to another in this range.' })]));
+      : [el('p', { className: 'muted small', textContent: 'No walks in this range.' })]));
   }
 
   // Why no walks show: the map places people only with links between boards (2026-12-08: they
@@ -320,7 +397,7 @@
     if (old) old.remove();
     const msg = placeProblem(d);
     let text = msg;
-    if (!text && !n && d.health) text = `No walks yet: the map placed someone ${d.health.dots} times in this range, but never from one place to another.`;
+    if (!text && !n && d.health) text = `No walks: ${d.health.dots} position fixes in this range, none moving from one place to another.`;
     if (!text) return;
     if (!n) box.replaceChildren();                // the note says why: no second "no walks" line
     box.after(el('p', { className: `mo-health small ${msg ? 'warn' : 'muted'}`, textContent: text }));
@@ -376,7 +453,8 @@
       sel.value = names.includes(ST.board) ? ST.board : '';
     }
     routes = d.routes || routes;
-    routesBox(d, now);
+    recBox(d, now);
+    routesBox();
     const ms = (d.moments || []).filter((m) => m.t1 >= a && m.t0 <= b && (!ST.board || m.boards.includes(ST.board)));
     if ($v('#mo-list')) {
       momentsInto($v('#mo-list'), $v('#mo-sum'), ms, now, { teach: true, n: 40 });

@@ -402,7 +402,8 @@ class Dashboard:
         self.loc_check = None                    # how far off that is where the real spot is known
         self._pres_refused = set()               # boards whose hub or firmware refused PRES (older firmware)
         self.fast_end = {}                       # satellite key -> dict(seen, off_at, cut) (_fast_end)
-        self._route_rec = None                   # recording a named walk: dict(t0)
+        self._route_rec = None                   # recording a walk: dict(t0, id, name) (id/name: the named walk it is for)
+        self._route_found = None                 # ...and what it held: dict(t0, t1, auto, id, name, walks, dots, why, final)
         self._visits_lock = threading.Lock()     # History's stories: the tracking log's index (visits.py)
         self.sensorlog = sensors.SensorLog(sessions_dir)
         self.selfcheck = selfcheck.SelfCheck()    # how good the Map's dot is, from the house itself   # each board's periods: moving / still / empty ..., how sure
@@ -1896,6 +1897,7 @@ class Dashboard:
                 self._track_ix = visits_mod.TrackIndex(self.sessions_dir)
             rows = self._track_ix.rows(t0)
         m = self.map_load() or {}
+        rows = visits_mod.off_lines(rows, m.get('nodes'))
         off = set(m.get('track_off') or [])
         boards = [dict(name=n.get('name') or n['key'], x=n['x'], y=n['y']) for n in m.get('nodes') or []
                   if str(n.get('key', '')).startswith('sat:') and n['key'] not in off
@@ -1907,16 +1909,17 @@ class Dashboard:
             live = self.sensorlog.view(now)['now']
             own = {k for k, b in self.bstates.items() if b.get('own')}
         motion += [(x['since'], now, x['name']) for x in live if x.get('state') == 'moving' and x.get('key') in own]
-        routes = self.routes_load()
+        routes = self._routes_ready(m)
         stories = actlog.attach(visits_mod.build(rows, boards, zones, t0, now, motion, show_all=show_all),
                                 self.act_history(hours, main=True, now=now)['log'], show_all)
         return dict(visits=stories[:400],
                     moments=visits_mod.moments(rows, boards, zones, t0, now, routes)[:200],
-                    routes=[dict(id=r['id'], name=r['name'], examples=len(r.get('examples') or []),
-                                 sound=r.get('sound'), sound_on=r.get('sound_on') or [], sound_vol=r.get('sound_vol', 0),
-                                 nots=len(r.get('nots') or []), path=(r.get('examples') or [[]])[-1])
+                    routes=[dict(id=r['id'], name=r['name'], examples=len(r['ex']), used=len(r['use']), ex=r['ex'],
+                                 warn=r['warn'], sound=r.get('sound'), sound_on=r.get('sound_on') or [],
+                                 sound_vol=r.get('sound_vol', 0), nots=len(r['nots']),
+                                 path=(r['use'] or [e['path'] for e in r['ex']] or [[]])[-1])
                             for r in routes],
-                    recording=self._route_rec, hours=hours, now=now, tracking=bool(boards),
+                    recording=self._route_rec_view(now), found=self._route_found_view(now), hours=hours, now=now, tracking=bool(boards),
                     health=self._place_health(rows))
 
     def act_history(self, hours=24.0, main=False, everything=False, now=None):
@@ -2037,16 +2040,77 @@ class Dashboard:
             return None
         return pts if len(pts) >= 2 and all(math.isfinite(v) for q in pts for v in q) else None
 
-    def _route_rec_path(self, t0, t1):
+    def _routes_ready(self, m, routes=None):
+        """The named walks ready to match: their usable examples, cleaned (visits.route_report)."""
+        return [dict(r, **visits_mod.route_report(r, m.get('nodes'))) for r in (self.routes_load() if routes is None else routes)]
+
+    def _walk_rows(self, t0, t1):
+        """The positions from t0 to t1 with what walks need: (rows, line points left out, boards, zones, map)."""
         with self._visits_lock:
             if getattr(self, '_track_ix', None) is None:
                 self._track_ix = visits_mod.TrackIndex(self.sessions_dir)
-            rows = [r for r in self._track_ix.rows(t0) if r[0] <= t1]
-        return visits_mod._thin([[round(r[1], 2), round(r[2], 2)] for r in rows], visits_mod.PATH_MAX)
+            got = [r for r in self._track_ix.rows(t0) if r[0] <= t1]
+            lines = sum(t0 <= t <= t1 for t in self._track_ix.lines)
+        m = self.map_load() or {}
+        rows = visits_mod.off_lines(got, m.get('nodes'))
+        off = set(m.get('track_off') or [])
+        boards = [dict(name=n.get('name') or n['key'], x=n['x'], y=n['y']) for n in m.get('nodes') or []
+                  if str(n.get('key', '')).startswith('sat:') and n['key'] not in off
+                  and isinstance(n.get('x'), (int, float)) and isinstance(n.get('y'), (int, float))]
+        zones = [z for z in m.get('zones') or [] if not z.get('watch')]
+        return rows, lines + len(got) - len(rows), boards, zones, m
+
+    REC_DONE_S = 15.0     # a recording stops by itself this long after a walk arrived
+    REC_MAX_S = 600.0     # ...or after this long
+    REC_LATE_S = 5.0      # dots come a few seconds behind you: a recording listens on this long
+
+    def _route_find(self, t0, t1):
+        rows, lines, boards, zones, m = self._walk_rows(t0, t1)
+        return visits_mod.recorded(rows, boards, zones, t0, t1, self._routes_ready(m), lines)
+
+    def _route_stop(self, now, auto=False):
+        rec, self._route_rec = self._route_rec, None
+        if not rec:
+            return None
+        got = self._route_find(rec['t0'] - 2, now + 1)
+        self._route_found = f = dict(rec, t1=now, auto=auto, final=bool(got['walks']), **got)
+        return f
+
+    def _route_found_view(self, now):
+        """What the last recording held; one that held nothing is read again once its late dots are in."""
+        f = self._route_found
+        if f and now - f['t1'] > 3600:
+            self._route_found = f = None         # left open an hour: put away
+        if f and not f['final'] and now - f['t1'] >= self.REC_LATE_S:
+            f.update(self._route_find(f['t0'] - 2, f['t1'] + self.REC_LATE_S), final=True)
+        return f
+
+    def _route_rec_view(self, now):
+        """The running recording: how long, how many position fixes, the last one's age and place."""
+        rec = self._route_rec
+        if not rec:
+            return None
+        rows, lines, boards, zones, _m = self._walk_rows(rec['t0'], now + 1)
+        last = rows[-1] if rows else None
+        return dict(rec, dots=len(rows), lines=lines, last_s=round(max(0.0, now - last[0])) if last else None,
+                    at=visits_mod.place(last[1], last[2], boards, zones)['text'] if last else None)
+
+    def _route_rec_tick(self, now):
+        """A recording ends by itself once you arrived and stayed put, or after REC_MAX_S."""
+        rec = self._route_rec
+        if not rec:
+            return
+        if now - rec['t0'] < self.REC_MAX_S:
+            walks = self._route_find(rec['t0'], now)['walks']
+            if not walks or now - walks[-1]['t1'] < self.REC_DONE_S:
+                return
+        self._route_stop(now, auto=True)
 
     def route_command(self, what, c, now=None):
-        """Named walks: route_add (name + a walk's path, or a recording), route_not, route_del,
-        route_rec (start/stop/cancel recording a walk). One list for the whole house."""
+        """Named walks: route_add (name or id + a walk's path; pick = which of the recording's walks
+        it was), route_not, route_ex_del (one example), route_del, route_rec (start/stop/cancel).
+        A recording needs no name: stopping it lists the walks found in it (visits: found), to
+        pick from. With a name and one walk found, stop saves it right away."""
         now = now or time.time()
         if not self._routes_path():
             return False, 'named walks need a sessions folder'
@@ -2055,19 +2119,21 @@ class Dashboard:
         if what == 'route_rec':
             act = c.get('act')
             if act == 'start':
-                self._route_rec = dict(t0=now)
-                return True, 'Recording: walk your route now, then tap Stop'
+                r = next((r for r in routes if r['id'] == c.get('id')), {})
+                self._route_rec, self._route_found = dict(t0=now, id=r.get('id'), name=r.get('name')), None
+                return True, 'Recording. Stand 5 s, walk the route, stand 5 s. It stops on arrival'
             if act == 'cancel':
-                self._route_rec = None
-                return True, 'Recording cancelled'
+                self._route_rec = self._route_found = None
+                return True, 'Recording closed'
             if act != 'stop' or not self._route_rec:
                 return False, 'not recording'
-            t0, self._route_rec = self._route_rec['t0'], None
-            path = self._route_rec_path(t0 - 2, now + 1)
-            if len(path) < 3:
-                return False, ("The map didn't place you during that walk (too few dots). Walk at a normal pace "
-                               "between two places, and check your boards are placed on the Map page")
-            c = dict(c, path=path)
+            f = self._route_stop(now)
+            if not f['walks']:
+                return False, f['why']
+            if not (isinstance(name, str) and name.strip() and len(f['walks']) == 1):
+                n = len(f['walks'])
+                return True, f"{n} walk{'s' if n != 1 else ''} found: {'pick and name it' if n != 1 else 'name it'}"
+            c = dict(c, path=f['walks'][0]['path'], pick=0)
             what = 'route_add'
         if what in ('route_add', 'route_not'):
             path = self._route_pts(c.get('path') or [])
@@ -2088,6 +2154,9 @@ class Dashboard:
             r.setdefault(key, []).append(path)
             r[key] = r[key][-20:]
             self._routes_save(routes)
+            f, k = self._route_found, c.get('pick')
+            if what == 'route_add' and f and isinstance(k, int) and 0 <= k < len(f['walks']):
+                f['walks'][k]['saved'] = r['name']
             n = len(r['examples'])
             return True, (f"Learned \u201c{r['name']}\u201d ({n} example{'s' if n != 1 else ''}). "
                           'Each walk you confirm makes it surer' if what == 'route_add'
@@ -2100,6 +2169,14 @@ class Dashboard:
             self._routes_save(routes)
             return True, (f"\u201c{r['name']}\u201d plays {sounds.PRESETS[r['sound']][0].lower()}" if r['sound']
                           else f"\u201c{r['name']}\u201d plays no sound")
+        if what == 'route_ex_del':
+            r = next((r for r in routes if r['id'] == c.get('id')), None)
+            ex, i = (r or {}).get('examples') or [], c.get('i')
+            if r is None or not isinstance(i, int) or isinstance(i, bool) or not 0 <= i < len(ex) or c.get('n') != len(ex):
+                return False, 'the examples changed meanwhile: reload and try again'
+            del ex[i]
+            self._routes_save(routes)
+            return True, f"Example {i + 1} deleted, {len(ex)} left"
         if what == 'route_del':
             keep = [r for r in routes if r['id'] != c.get('id')]
             if len(keep) == len(routes):
@@ -2237,7 +2314,9 @@ class Dashboard:
         p = os.path.join(self.sessions_dir, 'track.jsonl')
         rec = dict(t=round(now, 2), links={k: round(v, 3) for k, v in lv.items()},
                    ml={k: v['p'] for k, v in self.mlb.items() if now - v['at'] <= 10},
-                   people=[[round(q.est['x'], 2), round(q.est['y'], 2), round(q.est['r'], 2)] for q in self.tracker.people if q.est],
+                   people=[[round(q.est['x'], 2), round(q.est['y'], 2), round(q.est['r'], 2)]
+                           + (['line'] if q.est.get('by') == 'line' else [])   # which line, not where (_line_fix)
+                           for q in self.tracker.people if q.est],
                    near=self.tracker.near['key'] if self.tracker.near else None,
                    house=bool(self.house_now[0]) if getattr(self, 'house_now', None) else None)
         try:
@@ -2900,26 +2979,19 @@ class Dashboard:
         if now - self._walk_at < 5:
             return
         self._walk_at = now
+        self._route_rec_tick(now)
         routes = [r for r in self.routes_load() if r.get('sound')]
         if not routes:
             return
-        m = self.map_load() or {}
-        off = set(m.get('track_off') or [])
-        boards = [dict(name=n.get('name') or n['key'], x=n['x'], y=n['y']) for n in m.get('nodes') or []
-                  if str(n.get('key', '')).startswith('sat:') and n['key'] not in off
-                  and isinstance(n.get('x'), (int, float)) and isinstance(n.get('y'), (int, float))]
-        zones = [z for z in m.get('zones') or [] if not z.get('watch')]
-        with self._visits_lock:
-            if getattr(self, '_track_ix', None) is None:
-                self._track_ix = visits_mod.TrackIndex(self.sessions_dir)
-            rows = self._track_ix.rows(now - 1200)
+        rows, _lines, boards, zones, m = self._walk_rows(now - 1200, now + 1)
+        routes = self._routes_ready(m, routes)
         by = {r['id']: r for r in routes}
         self._walk_fired = {k: t for k, t in self._walk_fired.items() if now - t < 3600}
         for mo in visits_mod.moments(rows, boards, zones, now - 1200, now, routes):
             r = by.get(mo['route_id'])
-            key = (mo['route_id'], round(mo['t0']))
-            # finished (no dots for a while) and recent, played once
-            if not r or key in self._walk_fired or not visits_mod.GAP_S <= now - mo['t1'] <= 180:
+            key = round(mo['t0'])
+            # arrived long enough ago that it wasn't a stop on the way, and recent: played once
+            if not r or key in self._walk_fired or not visits_mod.DRIFT_S <= now - mo['t1'] <= 180:
                 continue
             self._walk_fired[key] = now
             self._event('automation', f"Named walk: {r['name']} ({mo['start']} → {mo['end']})", 'walk', important=True)
