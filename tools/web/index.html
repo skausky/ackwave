@@ -56,6 +56,7 @@
       <div class="ov-map-slot" id="ov-map-slot"><div class="ov-map-zoom"><button type="button" id="ovm-in" title="Zoom in" aria-label="Zoom in">+</button><button type="button" id="ovm-out" title="Zoom out" aria-label="Zoom out">−</button><button type="button" id="ovm-fit" title="Back to all your boards" aria-label="Fit to your boards">⤢</button></div></div>
       <div class="ov-map-legend muted small"><span class="ov-map-how">drag (two fingers on a phone) to move · Ctrl + scroll or pinch to zoom · boards don't move here</span><span><i class="lg-cone"></i>where a board listens (red: the board itself sees motion, the surest sign)</span><span><i class="lg-dot"></i>someone, placed by two or more boards</span><span><i class="lg-still"></i>probably still there (its board saw motion, then went quiet)</span></div>
     </article>
+    <article class="card br-card" id="br-home" hidden></article>
     <div class="ov-boards" id="ov-boards"></div>
     <article class="card vs-card mo-card" id="mo-home-card" hidden>
       <div class="card-head"><h2>Walks · last 12 hours <span class="muted small" id="mo-home-sum"></span></h2><a href="#/log" class="small">Name a walk →</a></div>
@@ -88,6 +89,7 @@
   <!-- What each board saw, from when to when, how sure (web/sensors.js, tools/sensors.py) -->
   <section class="page" data-page="log" hidden>
     <header class="page-head"><h1>History</h1><p>What moved, when and where: the activity log first, every detail below it.</p></header>
+    <article class="card br-card" id="br-log" hidden></article>
     <article class="card ln-card" id="ln-card">
       <div class="card-head"><h2>Activity log <span class="muted small" id="ln-sum"></span></h2></div>
       <div class="seg" id="ln-range"></div>
@@ -591,6 +593,11 @@
       <div id="ov-rules" class="ov-rules"></div>
       <div id="ov-editor" class="ov-editor" hidden></div>
     </article>
+    <article class="card" id="ck-card">
+      <div class="card-head"><h2>Check-ins <span class="muted small">your phone is told when there has been <b>no</b> movement: by a time, or for some hours</span></h2></div>
+      <div id="ck-body"><p class="muted small">Loading…</p></div>
+      <details class="how"><summary>How this works</summary><p>Movement here is 30 seconds or more in one go that a sensor was likely or sure about: a sleeper turning doesn't count. Each check-in is run over your past days first, so you can pick a time that stays silent on a normal day. At most one message per check-in per day, through your phone settings (hours, daily cap). If a sensor wasn't heard for more than 5 % of the window, or the dashboard just started, nothing is sent and it says it can't tell. It can't know who moved, or why nobody did, and a fan or a pet can count as movement. It is an aid, not a medical or emergency alarm.</p></details>
+    </article>
     <h2 class="group-h">Where alerts go<span>your phone, a smart plug, the buzzers and lights</span></h2>
     <section class="card" id="notify-card">
       <div class="card-head">
@@ -782,5 +789,6 @@
 <script src="stats-live.js"></script>
 <script src="buzzer.js"></script>
 <script src="lights.js"></script>
+<script src="insights.js"></script>
 </body>
 </html>

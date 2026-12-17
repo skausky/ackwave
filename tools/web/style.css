@@ -1219,6 +1219,44 @@ button.small { padding: 3px 9px; font-size: 12px; }
 @media (max-width: 560px) { .ln-row { grid-template-columns: 1fr auto; } .ln-row .ln-t { grid-column: 1 / -1; }
   .ln-row.quiet { grid-template-columns: 1fr; } }
 
+/* ---------- daily brief and check-ins (insights.js) ---------- */
+.br-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 14px 32px; }
+.br-sec { min-width: 0; }
+.br-sec h3, .br-h3 { margin: 0 0 4px; font-size: 11.5px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.br-card .br-h3 { margin: 20px 0 6px; }
+.br-row { display: grid; grid-template-columns: 8.2em minmax(0, 1fr); gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); align-items: baseline; }
+.br-k { color: var(--muted); font-size: 13px; }
+.br-v { display: flex; flex-wrap: wrap; gap: 1px 10px; align-items: baseline; font-variant-numeric: tabular-nums; min-width: 0; }
+.br-v b { font-weight: 650; overflow-wrap: anywhere; }
+.br-m { color: var(--muted); font-size: 13px; }
+.br-chart { margin: 14px 0 4px; }
+.br-hours { display: flex; gap: 2px; height: 56px; border-bottom: 1px solid var(--line-strong); }
+.br-h, .br-h:hover { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.br-h:hover, .br-h:focus-visible { background: var(--accent-soft); }
+.br-h i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); border-radius: 3px 3px 0 0; }
+.br-h em { position: absolute; left: 0; right: 0; height: 2px; margin-bottom: -1px; background: var(--muted); box-shadow: 0 0 0 1px var(--card); }
+.br-h.blind { background: repeating-linear-gradient(135deg, var(--line-strong) 0 2px, transparent 2px 6px); }
+.br-axis { display: grid; grid-template-columns: repeat(4, 1fr); font-size: 11.5px; color: var(--muted); padding-top: 3px; }
+.br-cap { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.5em; }
+.br-sec.dev, .br-sec.gap { border-left: 3px solid var(--warn); padding-left: 11px; }
+.br-chart ~ .br-sec { margin-top: 12px; }
+.br-line { margin: 3px 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.br-line.none, .br-foot { color: var(--muted); }
+.br-foot { margin: 12px 0 0; font-size: 12.5px; }
+.br-table td { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ck-rule { padding: 11px 0; border-top: 1px solid var(--line); }
+.ck-rule:first-child { border-top: 0; }
+.ck-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.ck-st { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; }
+.ck-st.due, .ck-st.sent { color: var(--motion); border-color: var(--motion); }
+.ck-st.unknown, .ck-st.blocked { color: var(--warn); border-color: var(--warn); }
+.ck-st.ok, .ck-st.watching { color: var(--ok); border-color: var(--ok); }
+.ck-now { margin-top: 3px; }
+.ck-back { margin: 3px 0; color: var(--muted); font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.ck-warn { margin: 0 0 8px; padding-left: 11px; border-left: 3px solid var(--warn); }
+.ck-edit { padding: 11px 0; border-top: 1px solid var(--line); }
+.ck-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
 /* =====================================================================
    Redesign (2026-12-09): one type scale, one spacing rhythm, calmer cards.
    Every page opens with a title and one line; card subtitles sit under their
