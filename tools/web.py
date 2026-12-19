@@ -115,6 +115,7 @@ SPARK_S = 30.0                              # a link's score trace in its card
 # must still count: it was 15 and 20, and every link would have read weak.
 LINK_MIN_RATE, LINK_OK_RATE = 8.0, 11.0
 LINK_HZ = 20                                # pokes a second each device link gets at least: no more links than that allows
+SATC_WAIT_S = 60                 # after a start: wait this long for a board to say its slots (older firmware never does)
 LINK_EVENTS = 400                           # device-link motion periods remembered
 ALERT_MAX = 8                               # device links that may drive the alerts
 EXT_EVERY_S = 1.0                           # EXT,1 repeated this often (the board holds it 5 s)
@@ -444,6 +445,7 @@ class Dashboard:
         self.rule_off_at = {}                    # rule id -> when it last ended (phone: quiet_min before the next)
         self.picker = linkpick.LinkPicker()      # which devices each board pings: learned over time
         self.picker_off = {}                     # (board, device) -> when the picker dropped it
+        self._sat_first = {}                         # board -> when this run first planned its links
         self._picker_loaded = False
         self.heard_dev = {}              # other board -> {device: (rssi, when last in its survey)}, kept HEARD_KEEP_S
         self._mute_since = {}            # (board, device in a slot) -> since when it gives no answer
@@ -3111,6 +3113,9 @@ class Dashboard:
                 continue                                 # a model is on its way: not now
             if self._sat_busy(sat):
                 continue                                 # one command at a time
+            first = self._sat_first.setdefault(sat, now)
+            if sat not in self.sat_cfg and now - first < SATC_WAIT_S:
+                continue                                 # just started: how many slots it has isn't known yet, so nothing is swapped
             heard = self.surveys.get(sat, {})
             cap = self._link_cap(sat)
             sc = self.sat_cfg.get(sat)

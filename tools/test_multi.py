@@ -18,6 +18,7 @@ import web
 # these tests predate automatic links between boards (on only while an alert uses a line
 # between two boards, test_web): here they are on by hand, as they were
 web.SETTINGS['peer_auto'] = False
+SATC_WAIT_S, web.SATC_WAIT_S = web.SATC_WAIT_S, 0        # these boards never say their slots: no waiting for it
 import queue
 
 
@@ -682,6 +683,30 @@ def house_by_itself():
     print('the house follows the network, undo: ok')
 
 
+def slots_unknown_after_restart():
+    """Just started: a board that hasn't said how many slots it has gets no link orders yet. It used
+    to be taken for a 4-slot board, which cost it its link to the hub (seen on the Pi, 2026-12-18)."""
+    S1, S2 = mac(0xc4, 0x9e, 0x7e, 1, 1, 1), mac(0x68, 0x9d, 0xd2, 2, 2, 2)
+    web.SATC_WAIT_S = SATC_WAIT_S
+    try:
+        sent = []
+        d = Dashboard(State(60), send=sent.append, settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+        d.feed(f'ME,{FIRST}\n')
+
+        def step():
+            for x in (S1, S2):
+                d.feed(f'SAT,{x},-40,1,2,20,15,96,-57,2,60,{mac(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf1)},6\n')
+            d.feed(f'SURV,{S1},{S2}:1:-60,{FIRST}:1:-55\n')
+            sent.clear(); d.sat_cmds.clear(); d.sat_q.clear(); d._peer_at = 0; d.tick()
+            return [x for x in sent if 'POKE,' in x]
+        assert step() == [], sent
+        d._sat_first = {k: t - SATC_WAIT_S - 1 for k, t in d._sat_first.items()}   # older firmware: never says
+        assert f'SATCMD,{S1},POKE,{S2}' in step(), sent
+    finally:
+        web.SATC_WAIT_S = 0
+    print('slots unknown after a restart, nothing swapped: ok')
+
+
 def links_after_restart():
     """Just started, one board not heard yet: the others' links to it are board links, not
     devices to drop because Devices is Off (seen on the Pi, 2026-12-18)."""
@@ -1018,6 +1043,7 @@ if __name__ == '__main__':
     many_links()
     house_by_itself()
     links_after_restart()
+    slots_unknown_after_restart()
     poke_policy()
     wires_and_rules()
     live_stream_and_demo()
