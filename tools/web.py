@@ -2970,6 +2970,7 @@ class Dashboard:
         the links whose scores it reports now. So a poke the board restored from
         its own memory after a restart, or one asked for before the setting
         changed, is found and undone too."""
+        boards = set(boards) | set(self.sats) | set(self.cfg['paired'])   # one not heard yet (just started) is a board too
         if not pol['devices'] and not pol['boards']:
             return ('UNPOKE,all', 'Devices: Off, links between boards off') if n_dev > 0 or links else None
         if not pol['devices'] and sum(1 for o in links if o not in boards and o not in self.sats) >= 3:
@@ -2983,7 +2984,7 @@ class Dashboard:
             if not is_board and pol['manual'] is not None and o not in pol['manual']:
                 return f'UNPOKE,{o}', 'Devices: Manual, not one of your picks'
         if not pol['boards'] and n_dev > len(links):              # a slot poking something it reports nothing for:
-            known = sorted((set(boards) | set(self.sats) | set(self.cfg['paired'])) - {sat})   # may be a board that
+            known = sorted(boards - {sat})   # may be a board that
             for o in known:                                       # never answered: unpoked by its address (harmless if not)
                 if now - self._sat_policy_at.get((sat, f'UNPOKE,{o}'), -1e9) >= 3600:   # once, then hourly (cleared on restart)
                     return f'UNPOKE,{o}', 'links between boards off (a slot it reports nothing for)'

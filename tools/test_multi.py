@@ -682,6 +682,19 @@ def house_by_itself():
     print('the house follows the network, undo: ok')
 
 
+def links_after_restart():
+    """Just started, one board not heard yet: the others' links to it are board links, not
+    devices to drop because Devices is Off (seen on the Pi, 2026-12-18)."""
+    d = Dashboard(State(60), send=[].append, settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    A, B, DEV = mac(0xc4, 0x9e, 0x7e, 1, 1, 1), mac(0xc4, 0x9e, 0x7e, 1, 1, 2), mac(0x50, 0x02, 0x91, 0, 0, 1)
+    d.cfg['paired'] = [A, B]
+    d.sats[A] = dict(at=time.time(), links=1, via='air')
+    pol = dict(devices=False, boards=True, manual=None)
+    assert d._sat_unwanted(A, pol, {A}, 1, {B}, time.time()) is None
+    assert d._sat_unwanted(A, pol, {A}, 2, {B, DEV}, time.time())[0] == 'UNPOKE,' + DEV
+    print('links kept after a restart: ok')
+
+
 def poke_policy():
     """The settings reach every board, judged on what each one reports, not
     on what was asked: Devices Off stops all pokes on the satellites too (the
@@ -1004,6 +1017,7 @@ if __name__ == '__main__':
     follow_network()
     many_links()
     house_by_itself()
+    links_after_restart()
     poke_policy()
     wires_and_rules()
     live_stream_and_demo()
