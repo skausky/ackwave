@@ -89,7 +89,7 @@ window.AckMap = (() => {
     if (!s) return false;
     if (n.fit && !s.heardBy) return true;          // the Pi's router fit (signal and movement)
     if (!(s.a <= TRUST_M) || (s.heardBy || 0) < 3 || s.alt) return false;   // 1 board: a distance; 2: a mirror spot
-    return !(s.warn || []).some((w) => w.startsWith('outside the area'));
+    return !(s.warn || []).some((w) => w.startsWith('outside the area') || w.startsWith('at the edge'));
   }
   const WEAK_DBM = -80;                     // links weaker than this are drawn faint
   // ---------- life: every effect shows something real ----------

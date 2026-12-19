@@ -230,6 +230,12 @@ def dashboard():
     assert f['now']['state'] == 'uncalibrated' and f['recording'] is None
     assert not dash.command({'cmd': 'act_record', 'label': 'Bad Name!'})[0]
     assert not dash.command({'cmd': 'act_record', 'label': 'still', 'secs': 999})[0]
+    # several boards at once: each that has data starts, the rest are named, not fatal
+    ok, msg = dash.command({'cmd': 'act_record', 'label': 'still', 'delay': 0, 'secs': 8, 'abo': ['hub', 'sat:nope']})
+    assert ok and 'not started' in msg, msg
+    assert not dash.command({'cmd': 'act_record', 'label': 'still', 'abo': ['hub', 'hub']})[0], "each board once"
+    assert not dash.command({'cmd': 'act_record', 'label': 'still', 'abo': []})[0]
+    assert dash.command({'cmd': 'act_cancel', 'abo': ['hub']})[0]
     ok, msg = dash.command({'cmd': 'act_record', 'label': 'still', 'delay': 0, 'secs': 8})
     assert ok, msg
     assert not dash.command({'cmd': 'act_record', 'label': 'walking'})[0], "one recording at a time"

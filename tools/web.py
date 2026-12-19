@@ -812,7 +812,7 @@ class Dashboard:
                 if all(math.isfinite(x) for x in f):
                     self.feat.setdefault(key, deque(maxlen=120)).append((now, f))
                     tc = self.teach
-                    if tc and tc['board'] == key and tc['start'] <= now <= tc['until']:
+                    if tc and key in tc.get('boards', (tc['board'],)) and tc['start'] <= now <= tc['until']:
                         self._teach_save(key, tc['label'], f, now)
         except ValueError:
             pass
@@ -824,6 +824,8 @@ class Dashboard:
             with open(os.path.join(self.sessions_dir, 'ml_labels.jsonl'), 'a') as fh:
                 fh.write(json.dumps(dict(t=round(now, 2), board=key, label=label, f=[round(x, 4) for x in f])) + '\n')
             self.teach['n'] = self.teach.get('n', 0) + 1
+            nb = self.teach.setdefault('nb', {})
+            nb[key] = nb.get(key, 0) + 1
         except OSError:
             pass
 
@@ -2083,7 +2085,8 @@ class Dashboard:
                        live=now - self.feat[k][-1][0] < 30 if self.feat.get(k) else False,
                        ml=self.mlb.get(k)) for k in sorted(self.feat, key=lambda k: (k != 'hub', k))]
         tc = self.teach
-        rec = dict(board=tc['board'], label=tc['label'], n=tc.get('n', 0), secs=tc['secs'],
+        rec = dict(board=tc['board'], boards=list(tc.get('boards', (tc['board'],))), nb=dict(tc.get('nb') or {}),
+                   label=tc['label'], n=tc.get('n', 0), secs=tc['secs'],
                    phase='countdown' if now < tc['start'] else 'recording',
                    left=round((tc['start'] if now < tc['start'] else tc['until']) - now, 1)) \
             if tc and now <= tc['until'] else None
@@ -2342,9 +2345,12 @@ class Dashboard:
             try:
                 got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0,
                                      box=box, step=0.25 if box else 0.5)
-                outside = False
+                outside = edge = False
+                if router and got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box):
+                    edge = True                  # a router stays in the watched house (as the page and the router fit
+                                                 # keep it), but pressed on the edge it may be beyond it: said so
                 for _grow in range(2):           # stuck on the edge of the area you drew: it's beyond it
-                    if router:                   # a router stays in the watched house (as the page and the router fit keep it)
+                    if router:
                         break
                     if not (got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box)):
                         break
@@ -2357,6 +2363,9 @@ class Dashboard:
             if got:
                 if outside:
                     got['warn'] = ['outside the area you drew: placed beyond its edge'] + list(got.get('warn') or [])
+                elif edge:
+                    got['warn'] = ['at the edge of the area you drew: it may be beyond it (is the area too small?)'] \
+                        + list(got.get('warn') or [])
                 got.update(at=round(now), in_area=bool(box) and not outside, outside=outside)
                 out[key] = got
         widen = (self.loc_check or {}).get('widen') or 1.0
@@ -3774,21 +3783,26 @@ class Dashboard:
                 msg = (f"{cf['name']}: off" if not cf['enabled'] else
                        f"{cf['name']}: on with its alerts, off as soon as they are quiet" if not cf['off_after'] else
                        f"{cf['name']}: on with its alerts, off after {fmt_age(cf['off_after'])} quiet")
-            elif what == 'teach':                        # record labelled seconds of one board's features
+            elif what == 'teach':                        # record labelled seconds of one or more boards' features
                 board, label = c.get('which'), c.get('label')
                 secs = c.get('secs', 30)
                 if label == 'stop':
                     self.teach = None
                     return True, 'stopped'
-                if board not in self.feat or label not in mltrain.LABELS or isinstance(secs, bool) \
+                boards = board if isinstance(board, list) else [board]   # several at once: the same label on each
+                if not boards or len(boards) > 9 or not all(isinstance(b, str) and b in self.feat for b in boards) \
+                        or label not in mltrain.LABELS or isinstance(secs, bool) \
                         or not isinstance(secs, int) or not 5 <= secs <= 600:
                     return False, 'pick a board that sends its features (new firmware) and a label'
+                boards = sorted(set(boards), key=lambda k: (k != 'hub', k))
                 delay = c.get('delay', TEACH_DELAY_S.get(label, 5))
                 if isinstance(delay, bool) or not isinstance(delay, (int, float)) or not 0 <= delay <= 60:
                     return False, 'countdown 0-60 s'
                 start = time.time() + delay
-                self.teach = dict(board=board, label=label, start=start, until=start + secs, secs=secs, n=0)
-                name = 'the hub' if board == 'hub' else self.board_label(board[4:])
+                self.teach = dict(board=boards[0], boards=boards, label=label, start=start, until=start + secs,
+                                  secs=secs, n=0, nb={})
+                names = ['the hub' if b == 'hub' else self.board_label(b[4:]) for b in boards]
+                name = names[0] if len(names) == 1 else (', '.join(names[:-1]) + ' and ' + names[-1])
                 msg = (f"'{label}' on {name}: starts in {delay:.0f} s, records {secs} s" if delay
                        else f"Recording '{label}' on {name} for {secs} s")
             elif what == 'teach_train':                  # train on everything recorded, send to the boards
@@ -3950,6 +3964,16 @@ class Dashboard:
                 msg = ('Starter set on: it fills in until you record your own' if on else
                        'Starter set off: only your own clips are used')
             elif what.startswith('act_'):
+                abo = c.get('abo')
+                if what in ('act_record', 'act_cancel') and isinstance(abo, list):   # several boards at once
+                    if not 1 <= len(abo) <= 9 or len(set(map(str, abo))) != len(abo):
+                        return False, 'pick 1 to 9 boards'
+                    got = [self._act_command(what, dict(c, abo=b)) for b in abo]
+                    ok = [m for g, m in got if g]
+                    bad = [m for g, m in got if not g]
+                    if not ok:
+                        return False, '; '.join(bad)
+                    return True, '; '.join(ok) + (f" (not started: {'; '.join(bad)})" if bad else '')
                 return self._act_command(what, c)
             elif what.startswith('route_'):
                 return self.route_command(what, c)

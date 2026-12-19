@@ -103,6 +103,23 @@ def main():
     d.feed(f"FEAT,{HUB},{','.join(f'{x:.3f}' for x in feat('empty', r, 0.0))}\n")
     assert d._teach_view()['counts']['hub']['empty'] == before, "the countdown records nothing"
     d.command(dict(cmd='teach', which='hub', label='stop'))
+    # several boards at once: the same label on each, counted per board
+    before = {k: d._teach_view()['counts'][k]['empty'] for k in ('hub', 'sat:' + SAT)}
+    ok, msg = d.command(dict(cmd='teach', which=['hub', 'sat:' + SAT], label='empty', secs=10, delay=0))
+    assert ok and 'and' in msg, msg
+    assert d._teach_view()['rec']['boards'] == ['hub', 'sat:' + SAT]
+    for _ in range(4):
+        d.feed(f"FEAT,{HUB},{','.join(f'{x:.3f}' for x in feat('empty', r, 0.0))}\n")
+        d.feed(f"FEAT,{SAT},{','.join(f'{x:.3f}' for x in feat('empty', r, 0.6))}\n")
+    v = d._teach_view()
+    assert v['rec']['nb'] == {'hub': 4, 'sat:' + SAT: 4}, v['rec']
+    assert all(v['counts'][k]['empty'] == before[k] + 4 for k in before), v['counts']
+    d.command(dict(cmd='teach', which='hub', label='stop'))
+    assert not d.command(dict(cmd='teach', which=['hub', 'sat:nope'], label='empty'))[0], "every board must send features"
+    assert not d.command(dict(cmd='teach', which=[], label='empty'))[0]
+    # the several-board recordings are sessions of their own: take them out again for the counts below
+    for x in [x for x in d._teach_view()['sessions'] if x['label'] == 'empty' and x['n'] == 4]:
+        assert d.command(dict(cmd='teach_delete', which=x['board'], label='empty', t0=x['t0'], t1=x['t1']))[0]
     # recordings as made, one deleted (a file kept to undo by hand)
     ss = d._teach_view()['sessions']
     hub_mv = next(x for x in ss if x['board'] == 'hub' and x['label'] == 'moving')
