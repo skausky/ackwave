@@ -9,4 +9,5 @@ cp addon/ackwave/config.yaml addon/ackwave/Dockerfile addon/ackwave/run.sh addon
 cp tools/*.py tools/ml_motion.json "$OUT/tools/"
 rm -f "$OUT"/tools/test_*.py "$OUT"/tools/fake_csi.py
 cp -r tools/web "$OUT/tools/web"
+rm -rf "$OUT/tools/web/.claude"          # an editor's scratch folder, not part of the page
 echo "$OUT"
