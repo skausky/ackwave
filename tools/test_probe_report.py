@@ -62,6 +62,21 @@ def poke_ta_style():
     assert any('Other devices' in o for o in out)
 
 
+
+def ht_style():
+    """Another board with BOARD_HT_POKE: its HT pokes reach us with LLTF + HT-LTF."""
+    from probe_report import ht_frames
+    peer_ta = poke_ta('24:0a:c4:99:88:77', 4)
+    lines = [f"ME,{ME}"] + [probe('c', 1000 + i * 5000, peer_ta, ME, 1, 256, 0, -1, 0, 7000 + i) for i in range(50)]
+    lines += [probe('c', 9_000_000 + i, OTHER, 'ff:ff:ff:ff:ff:ff', 1, 256, 0, -1, 0, 80000 + i) for i in range(5)]
+    me, csi, _a, _s = parse(lines)
+    out = []
+    res = ht_frames(me, csi, out.append)
+    print('\n'.join(out))
+    assert res == {peer_ta: (50, 256)} and any('works' in o for o in out)
+    assert ht_frames(me, [r for r in csi if r['mac'] == OTHER], [].append) == {}
+
+
 def main():
     # Same vector as TA1_VEC in test/test_core.c, keeps the C and Python mirrors in sync
     mac = lambda *b: ':'.join(f'{x:02x}' for x in b)   # built here: no address literals in git
@@ -71,8 +86,10 @@ def main():
     old_style()
     poke_ta_style()
     assert report(*parse(["nothing here"]), out=lambda *_: None) == {}
+    ht_style()
     print("PROBE REPORT TESTS PASSED")
 
 
 if __name__ == '__main__':
     main()
+

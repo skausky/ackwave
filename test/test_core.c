@@ -180,7 +180,7 @@ int main(void) {
     static const uint8_t ME[6] = {0x24,0x0a,0xc4,0x11,0x22,0x33};
     uint8_t nf[NULL_FRAME_LEN];
     build_null_frame(nf, AP1, ME);
-    CHECK(nf[0] == 0x48 && nf[1] == 0x01);                 // null data, ToDS
+    CHECK(nf[0] == 0x48 && nf[1] == (POKE_CLASS1 ? 0x00 : 0x01));   // null data, ToDS (or Class 1)
     CHECK(nf[2] == 0 && nf[3] == 0);                       // duration (driver)
     CHECK(memcmp(nf + 4, AP1, 6) == 0);                    // RA = AP
     CHECK(memcmp(nf + 10, ME, 6) == 0);                    // TA = us

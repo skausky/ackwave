@@ -2343,6 +2343,8 @@ class Dashboard:
                                      box=box, step=0.25 if box else 0.5)
                 outside = False
                 for _grow in range(2):           # stuck on the edge of the area you drew: it's beyond it
+                    if router:                   # a router stays in the watched house (as the page and the router fit keep it)
+                        break
                     if not (got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box)):
                         break
                     box = dict(x=box['x'] - box['w'], y=box['y'] - box['h'], w=3 * box['w'], h=3 * box['h'])
