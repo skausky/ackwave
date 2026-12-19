@@ -67,6 +67,14 @@ Home Assistant starts it again, which also picks up a re-created USB device.
   given the hub's latitude and longitude; nothing else is sent. *Accuracy*
   colours each spot by how well the boards can pin someone down there;
   *Suggest a spot* tries every place for one board and shows the best move.
+- **The router's house** (Setup in the simple app, or the Map page): draw one
+  box around the house your router is in. The router and every device on that
+  network are kept inside it automatically. Each network remembers its own
+  house: switch networks and its house is watched. **Undo** takes back any map
+  change, and *Make automatic* frees whatever was placed by hand.
+- **Links**: every board's links in one grid, and every device any board has
+  heard in the last 2 hours with the reason it isn't used. Only devices on your
+  network's 2.4 GHz channel can be heard.
 - **Zones** (Map page): draw room-sized areas. The add-on tracks people all
   the time (no page needs to be open) and says when someone walks into one;
   with *notify me*, your phone too.

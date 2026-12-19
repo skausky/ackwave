@@ -265,9 +265,11 @@ The board remembers which network to watch, so switching routers needs no reflas
 
 The GUI opens a second window listing the devices the board hears talking to your network, with their maker from the [`oui`](https://github.com/Ringmast4r/OUI-Master-Database) tool's database if installed (`~/.oui-database/`), else the system IEEE list (`ieee-data` / `arp-scan`). Each device is judged after 3 minutes of watching: a **stationary** one has a real (not private) MAC, actually transmits, is stronger than -80 dBm and keeps a steady signal.
 
-Poke modes: **Auto** (default) pokes up to 4 stationary devices as extra sensing links, **All active** pokes the 4 busiest ones (phones included), **Manual** pokes exactly what you tick, **Off** pokes only the router. A poked device that stops answering is dropped for 30 minutes. Picks are sent to the board over USB while it runs (no reflash), the board refuses any MAC it hasn't seen on your network, and the GUI re-sends them after a board reboot. Your mode and picks are kept in `sessions/devices.json`.
+Poke modes: **Auto** (default) uses every stationary device that answers as an extra sensing link, **All active** the busiest ones (phones included), **Manual** pokes exactly what you tick, **Off** pokes only the router. A poked device that stops answering is dropped for 30 minutes. Picks are sent to the board over USB while it runs (no reflash), the board refuses any MAC it hasn't seen on your network, and the GUI re-sends them after a board reboot. Your mode and picks are kept in `sessions/devices.json`.
 
 Only the router link decides motion / still; device links are plotted dotted for comparison. Realistic expectations: the ESP32-S3 is **2.4 GHz only**, so devices on 5 GHz never appear, and devices asleep in power save mode don't answer pokes. On a mesh router that steers most clients to 5 GHz, expect few usable devices.
+
+**How many links.** A board has 12 slots, shared by devices and links to other boards (4 in firmware before 2026-12-18; the dashboard asks each board and never gives it more than it has). The links share the board's `DEVHZ` pokes, and none is given fewer than 20 a second: 10 links on a satellite at the standard 200. Replayed on ten recordings, a link keeps quiet down to about 8 answers a second and starts to invent movement at 5; a slower link also misses more. **When you update, flash every board:** the hub first, then the satellites.
 
 **Placement matters more than any setting.** The board is most sensitive along the line between it and the router, and close to either device. Place it so the area you want to watch lies between the two.
 
@@ -374,7 +376,7 @@ PROBE,...                                        only with CSI_PROBE=1
 Commands to the board (one per line on the USB port; the GUI sends them):
 
 ```
-POKE,<mac>      poke a device heard on our network (up to 4)
+POKE,<mac>      poke a device heard on our network, or another board (up to 12; SLOTS says)
 UNPOKE,<mac>    stop;  UNPOKE,all  stops all
 CAL             recalibrate, like the BOOT button
 RESTART         answers RESTART,ok, then restarts (nothing saved changes; Settings > Your boards >

@@ -145,8 +145,9 @@
     let word = 'Connecting…', sub = '', cls = '';
     if (slow) {
       if (!ss.length) { word = 'No boards heard'; sub = 'Check that the hub is plugged in'; } else if (mv.length) {
-        word = `Movement in ${list(mv.map((s) => s.name))}`; cls = 'move';
-        sub = [mv.length === 1 && whereNow(mv[0].key, mv[0].name), roomNow()].filter(Boolean).map(cap).join(' · ') || `Since ${clock(Math.min(...mv.map((s) => s.since)))}`;
+        word = `${list(mv.map((s) => s.name))} ${mv.length > 1 ? 'see' : 'sees'} movement`; cls = 'move';   // the sensor is sure of this much: it sees through walls and floors, so not "in" that room
+        const est = [mv.length === 1 && whereNow(mv[0].key, mv[0].name), roomNow()].filter(Boolean).join(', ');
+        sub = `Since ${clock(Math.min(...mv.map((s) => s.since)))} · ${est ? `Probably ${est}` : 'Where exactly isn\'t known'}`;
       } else if (ss.every((s) => s.state === 'gone')) { word = 'No boards heard'; sub = 'Check their power and the hub\'s USB cable'; } else if (ss.every((s) => ['calibrating', 'gone'].includes(s.state))) { word = 'Getting ready'; sub = 'Keep still for a few seconds'; } else {
         word = here.length ? 'Someone home, still' : 'All quiet'; cls = here.length ? 'here' : 'quiet';
         sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, roomNow(), last ? `Last movement ${ago(last.t1)} in ${last.name}` : null].filter(Boolean).join(' · ');
@@ -181,6 +182,8 @@
     const bad = hp && hp.boards >= 2 && hp.board_links === 0 && hp.peer_on !== false && (hp.up_s || 0) >= 300;
     warn.hidden = !bad;
     if (bad) warn.textContent = 'The boards aren\'t linked to each other right now, so nobody can be placed on the map. They retry by themselves. If it stays this way, restart them from each sensor\'s page.';
+    const ms = slow.map_state || {};
+    $('#map-house').textContent = ms.house ? 'House' : 'Draw the house'; $('#map-house').hidden = false;
     if (window.SimpleMap) $('#map-box').hidden = !window.SimpleMap.render($('#map'), slow);
     const top = all.slice(0, 5);
     if (changed('latest', [top.map((e) => [e.key, e.t0, e.live || Math.round(e.t1), e.live && whereNow(e.key, e.name)]), slow.clock12])) {
@@ -327,6 +330,7 @@
       $('#board-list').replaceChildren(...(rows.length ? rows.map(([k, nm, note, ok]) => el('li', { className: 'item' }, el('button', { type: 'button', className: 'open', disabled: !ok, onclick: () => boardSheet(k) }, el('b', { textContent: nm }), el('span', { textContent: note })),
         ok ? el('button', { type: 'button', className: 'btn ghost', textContent: 'Change', onclick: () => boardSheet(k) }) : null)) : [el('li', { className: 'empty', textContent: 'No boards found. Plug the hub into this machine\'s USB.' })]));
     }
+    if (window.SimpleHouse) window.SimpleHouse.card($('#house-box'));
     const net = slow.network || {}, best = new Map();
     for (const n of net.nets || []) if (n.name && (!best.has(n.name) || best.get(n.name) < n.rssi)) best.set(n.name, n.rssi);
     const nets = [...best].sort((a, b) => b[1] - a[1]), busy = net.state === 'scanning';
@@ -347,6 +351,7 @@
         field('Opens first on this device', chips([['simple', 'This app'], ['full', 'The console']], T.first(), (v) => { T.setFirst(v); toast(v === 'full' ? 'The console opens first on this device' : 'This app opens first on this device'); }, 'Opens first')));
     }
   }
+  $('#map-house').onclick = () => window.SimpleHouse.open();
   $('#map-photo').onclick = () => window.SimplePhoto.open();
   $('#wifi-scan').onclick = () => cmd({ cmd: 'scan' });
 

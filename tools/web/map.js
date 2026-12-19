@@ -61,7 +61,7 @@ window.AckMap = (() => {
       b.classList.toggle('on', !locked);
       b.textContent = locked ? '🔒 Locked' : '🔓 Editing';
       b.title = locked ? 'The map is locked: dragging only moves the view. Click to edit boards, routers and zones.'
-        : 'Editing: drag boards, routers and zones. Click to lock again.';
+        : 'Editing: drag boards, zones and what you placed by hand. Click to lock again.';
     }
   }
   let stageMark = null;                     // where the map lives on the Map page (it visits Home)
@@ -72,6 +72,8 @@ window.AckMap = (() => {
   let hearings = {};                        // slow.hearings: target key -> [[observer key, dBm]]
   let located = {};                         // slow.located: the Pi's spot for each unplaced radio (localize.py)
   let locCheck = null;                      // slow.loc_check: how far off that is where the real spot is known
+  let netName = '';                         // the network listened to now (slow.network): whose house the watched zone is
+  let handKey = null;                       // the router or device being placed by hand: only it can be dragged off automatic
   let devUse = {};                          // slow.devices_in_use: devices someone is holding or typing on
   const heardAvg = new Map();               // 'target|observer' -> smoothed dBm
   let locAt = 0;
@@ -84,7 +86,7 @@ window.AckMap = (() => {
   const TRUST_M = 3;
   function trusted(n) {
     if (!n || n === HUB || n.board || n.placed || (n.key || '').startsWith('sat:')) return true;
-    if (n.hint && n.hint.r <= 1) return true;      // your own spot
+    if (n.key === handKey || (n.hint && n.hint.r <= 1)) return true;      // your own spot, or the one you are placing
     const s = n.auto;
     if (!s) return false;
     if (n.fit && !s.heardBy) return true;          // the Pi's router fit (signal and movement)
@@ -151,7 +153,7 @@ window.AckMap = (() => {
     if (!n) {                                // first time heard: place it from its signal
       const d = r.rssi !== null && r.rssi !== undefined ? guessDist(r) : 5;
       const ang = r.key === 'ap:0' ? 0 : (-0.7 + 0.6 * k);
-      n = { key, name: r.label, x: d * Math.cos(ang), y: d * Math.sin(ang), placed: false };
+      n = { key, name: r.label, ...inHouse(d * Math.cos(ang), d * Math.sin(ang)), placed: false };
       M.nodes.set(key, n);
       scheduleSave();
     }
@@ -187,7 +189,7 @@ window.AckMap = (() => {
     let n = M.nodes.get(key);
     if (!n) {
       const d = rssi ? guessDist({ ap, rssi }) : 4, ang = Math.random() * 2 * Math.PI;
-      n = { key, name: name || key, x: near.x + d * Math.cos(ang), y: near.y + d * Math.sin(ang), placed: false };
+      n = { key, name: name || key, ...inHouse(near.x + d * Math.cos(ang), near.y + d * Math.sin(ang)), placed: false };
       M.nodes.set(key, n);
       scheduleSave();
     }
@@ -272,6 +274,19 @@ window.AckMap = (() => {
     if (key === 'hub' || key === 'light' || key.startsWith('sat:')) return false;
     return others.some((b) => (b.links || []).some((l) => l.key === key)) || radio.some((r) => r.ap && r.node === key);
   }
+  // Any router or device of the network listened to (linked or only heard), never a board:
+  // automatic, its place is the house you drew. One not heard now keeps its old spot
+  // (another network's, for when you switch back).
+  const isThing = (n) => !!n && n !== HUB && !n.board && !!n.key && n.key !== 'light' && !/^(hub$|sat:|old:)/.test(n.key);
+  const byHand = (n) => !!(n.placed || n.hint);
+  const ofNet = (key) => isThing({ key }) && (targetRouter(key) || !!hearings[key] || radio.some((r) => (r.node || r.key) === key));
+  // A first guess, pulled inside the house (a little off its walls) until its signals say more
+  function inHouse(x, y) {
+    const z = houseZone();
+    if (!z) return { x, y };
+    const keep = (v, a, len) => Math.min(a + 0.9 * len, Math.max(a + 0.1 * len, v));
+    return { x: keep(x, z.x, z.w), y: keep(y, z.y, z.h) };
+  }
   // The devices over there on one line through the middle of the watched house,
   // left to right in the order the boards hear them: each board's level for a
   // device, less what that board usually hears (its own facing and walls out),
@@ -281,7 +296,7 @@ window.AckMap = (() => {
     const now = Date.now();
     if (now - lineAt < 5000 && lineX.size) return lineX;
     lineAt = now;
-    const keys = [...M.nodes.keys()].filter((k) => targetRouter(k) && !M.nodes.get(k).placed && !M.nodes.get(k).hint);
+    const keys = [...M.nodes.keys()].filter((k) => ofNet(k) && !byHand(M.nodes.get(k)));
     const lv = new Map();                             // board -> [levels]
     const rows = keys.map((k) => {
       const obs = (hearings[k] || []).map(([by]) => [by, heardAvg.get(k + '|' + by)]).filter(([by, v]) => v !== undefined && anchorOf(by) && by !== 'hub');
@@ -304,12 +319,15 @@ window.AckMap = (() => {
       if (a && a !== n) obs.push([a, heardAvg.get(key + '|' + by), zOf(a), floorOf(a)]);
     }
     let hint = n.hint;                           // a rough spot: only inside it
-    // a router in the watched house: automatic means somewhere in that house, never outside it
-    const wz0 = watchZone();
-    const inHouse = wz0 && targetRouter(key);
-    if (inHouse) n.inHouse = true;
-    const box = inHouse ? { x0: wz0.x, x1: wz0.x + wz0.w, y0: wz0.y, y1: wz0.y + wz0.h } : null;
-    if (inHouse && !hint) hint = { x: wz0.x + wz0.w / 2, y: wz0.y + wz0.h / 2, r: Math.hypot(wz0.w, wz0.h) / 2 };
+    // a router or device of the watched house: automatic means somewhere in that house, never outside it
+    const wz0 = houseZone();
+    const home = wz0 && ofNet(key);
+    const box = home ? { x0: wz0.x, x1: wz0.x + wz0.w, y0: wz0.y, y1: wz0.y + wz0.h } : null;
+    if (home && !hint) hint = { x: wz0.x + wz0.w / 2, y: wz0.y + wz0.h / 2, r: Math.hypot(wz0.w, wz0.h) / 2 };
+    if (!obs.length && home && !n.hint) {          // no board says how loud: in the house, beside the others (not all on one spot)
+      const lx = lineOrder(wz0).get(key);
+      if (lx !== undefined) return { x: lx, y: hint.y, a: wz0.w / 4, b: wz0.h / 2, rot: 0, heardBy: 0, floor: n.floor || M.hubFloor };
+    }
     if (!obs.length) return hint ? { x: hint.x, y: hint.y, a: hint.r * 0.7, b: hint.r * 0.7, rot: 0, heardBy: 0, floor: n.floor || M.hubFloor } : null;
     // in the watched house with every board outside it: signal can't say where inside, so
     // the middle of your circle (or of the house) until the Pi's fit has an answer
@@ -429,24 +447,30 @@ window.AckMap = (() => {
     locAt = t;
     smoothHeard();
     envFit = fitEnv();
+    const wz = houseZone();
     let moved = false;
     for (const [key, n] of M.nodes) {
       if (n.placed || key === 'light') continue;
-      if (n.fit && (!n.hint || Math.hypot(n.fit.x - n.hint.x, n.fit.y - n.hint.y) <= n.hint.r + 0.5)) {   // the Pi fitted it (signal + movement)
+      // automatic, in the watched house: a spot from before the house was drawn or moved doesn't count
+      const home = wz && !n.hint && ofNet(key);
+      if (n.fit && !(home && !inZone(wz, n.fit)) && (!n.hint || Math.hypot(n.fit.x - n.hint.x, n.fit.y - n.hint.y) <= n.hint.r + 0.5)) {   // the Pi fitted it (signal + movement)
         n.x += (n.fit.x - n.x) * (n.auto ? 0.3 : 1); n.y += (n.fit.y - n.y) * (n.auto ? 0.3 : 1);
         n.auto = { x: n.fit.x, y: n.fit.y, a: 1, b: 1, rot: 0, heardBy: 0, floor: n.floor || M.hubFloor }; moved = true; continue;
       }
       if (n.hint && n.hint.r <= 1) { n.x = n.hint.x; n.y = n.hint.y; n.auto = null; continue; }   // your spot
       // the Pi's spot (localize.py: this house's own fading, inside the area you drew), else this page's own
-      const pl = located[key];
+      // (solved every 30 s: one from before the house or your circle was drawn is left out; outside: too loud to be in there)
+      const at = located[key], old = at && ((home && !at.outside && !inZone(wz, at))
+        || (n.hint && Math.hypot(at.x - n.hint.x, at.y - n.hint.y) > n.hint.r + 0.5)), pl = old ? null : at;
       const s = pl ? { x: pl.x, y: pl.y, a: pl.err_m, b: pl.err_m, rot: 0, heardBy: pl.heard_by, floor: n.floor || M.hubFloor,
         pi: true, warn: pl.warn || [], alt: pl.alt || null, inArea: !!pl.in_area } : solveOne(key, n);
       if (!s) { n.auto = null; continue; }
       // calm: a new estimate within half its own uncertainty is the same
       // place (signals wobble); past that it glides there
       const shift = n.auto ? Math.hypot(s.x - n.x, s.y - n.y) : Infinity;
-      if (shift > 0.5 * s.a || !n.auto) {
-        const k = n.auto ? 0.3 : 1;
+      const stray = home && !inZone(wz, n) && inZone(wz, s);   // outside the house: in at once, no gliding
+      if (shift > 0.5 * s.a || !n.auto || stray) {
+        const k = n.auto && !stray ? 0.3 : 1;
         n.x += (s.x - n.x) * k; n.y += (s.y - n.y) * k;
       }
       n.auto = s;
@@ -458,11 +482,12 @@ window.AckMap = (() => {
     }
     if (moved) { dirty = true; scheduleSave(); }
   }
-  // An unplaced node: back to the signals (a placed one keeps where you put it)
+  // Back to automatic: the house you drew, then its signals
   function unplace(key) {
     const n = M.nodes.get(key);
     if (!n) return;
-    n.placed = false; n.auto = null; locAt = 0; dirty = true; renderList(); scheduleSave();
+    if (handKey) setTool(null);
+    n.placed = false; n.hint = null; n.fit = null; n.auto = null; heatKey = ''; forceList = true; locAt = 0; dirty = true; renderList(); scheduleSave();
   }
 
   // How strongly a link sees motion: 1 = its threshold, 0 = quiet, quarter
@@ -1078,14 +1103,36 @@ window.AckMap = (() => {
   // not at all (auto, anywhere its signals fit).
   const SURE = [['auto', 0], ['r5', 1.524], ['r10', 3], ['r30', 9], ['r60', 18], ['exact', -1]];
   const DRAG_HINT = 3.05;                           // a router you drag: around there (10 ft); exact / 25 ft on its panel
+  // Automatic routers and devices can't be dragged (too easy by accident): this starts it
+  function handButton(n) {
+    const on = handKey === n.key;
+    const b = el('button', { type: 'button', className: 'ghost small', textContent: on ? 'Done' : 'Place by hand' });
+    b.onclick = () => { if (on) setTool(null); else startHand(n); forceList = true; renderList(); };
+    return b;
+  }
+  function backButton(n) {
+    const b = el('button', { type: 'button', className: 'ghost small', textContent: 'Back to automatic' });
+    b.onclick = () => unplace(n.key);
+    return b;
+  }
+  function startHand(n) {
+    setTool(null);                                  // one thing at a time
+    setZoneDraw(false);
+    handKey = n.key; dirty = true;
+    hint(`Drag ${n.name} to where it really is.`, 'Back to automatic', () => unplace(n.key));
+  }
+  // A tap on a router or device: what it is, and the way to change it, right there
+  function tapCard(n) {
+    const auto = !byHand(n), wz = houseZone();
+    hint(auto ? `${n.name}: placed automatically${wz && inZone(wz, n) ? ` in ${wz.name}` : ''}.` : `${n.name}: you placed it by hand.`,
+      auto ? 'Place by hand' : 'Back to automatic', () => { if (auto) startHand(n); else unplace(n.key); });
+  }
   // A router's spot: automatic (inside the watched house, from how loudly each
-  // board hears it), or where you dragged it (within 5 ft), with a way back
+  // board hears it), or where you put it (within 10 ft), with a way back
   function routerWhere(n) {
-    const wz = watchZone();
-    if (!targetRouter(n.key)) return el('span', { className: 'muted small', textContent: 'Not linked by your boards: left out (a neighbour\'s, or elsewhere).' });
-    if (n.hint || n.placed) {
-      const b = el('button', { type: 'button', className: 'ghost small', textContent: 'back to automatic' });
-      b.onclick = () => { n.hint = null; n.placed = false; n.auto = null; locAt = 0; heatKey = ''; dirty = true; renderList(); scheduleSave(); };
+    const wz = houseZone();
+    if (byHand(n)) {
+      const b = backButton(n);
       const sure = el('div', { className: 'seg small' });
       for (const [lab, r] of [['exact', 0], ['10 ft', 3.05], ['25 ft', 7.6]]) {
         const sb = el('button', { type: 'button', textContent: lab, className: (r === 0 ? n.placed : n.hint && Math.abs(n.hint.r - r) < 0.3) ? 'on' : '' });
@@ -1097,9 +1144,11 @@ window.AckMap = (() => {
         el('span', { className: 'small', textContent: ' · the Pi fine-tunes inside that · ' }), b);
     }
     const where = wz ? ` in ${wz.name}` : '';      // no watched area drawn: anywhere its signal fits
-    return el('span', { className: 'small', textContent: n.fit ? `Placed automatically${where} (fitted by the Pi from signal and movement). Drag it if you know better.`
-      : wz ? `On the line through ${wz.name}: left to right as your boards hear it (only the order is known). Drag it if you know better.`
-        : 'Placed automatically, from how loudly each board hears it. Drag it if you know better.' });
+    const au = n.auto || {};
+    return el('div', { className: 'map-floor-row' }, el('span', { className: 'small', textContent: au.warn && au.warn.length ? `Placed automatically: ${au.warn[0]}.`
+      : n.fit ? `Placed automatically${where} (fitted by the Pi from signal and movement).`
+        : au.line ? `Placed automatically${where}: left to right as your boards hear it (only the order is known).`
+          : `Placed automatically${where}${au.heardBy ? ', from how loudly each board hears it' : ''}.` }), handButton(n));
   }
   function whereSure(n) {
     const sel = el('select', { className: 'small', title: 'How sure you are of where this router is' });
@@ -1279,6 +1328,20 @@ window.AckMap = (() => {
   // motion there is what's watched. Movement around the boards themselves
   // (your own house) then never makes a person.
   const watchZone = () => (M.zones || []).find((z) => z.watch && !z.near) || null;
+  // The same, as the house of the network listened to now. After a switch to another network the
+  // watched zone is still the last one's house until you draw this one's: nothing goes in there.
+  const houseZone = () => { const z = watchZone(); return z && !(z.net && netName && z.net !== netName) ? z : null; };
+  const live = (z) => M.zones.find((q) => q.id === z.id) || z;   // a zone by its id: the list is replaced whenever the Pi answers
+  // One house is watched, and it is the house of the network listened to; a house belongs to one
+  // network. Not watched any more: not that network's house either (the Pi would watch it again).
+  function watchIt(z0, on) {
+    const z = live(z0);
+    for (const q of M.zones) { if (q !== z) { q.watch = false; if (netName && on && q.net === netName) delete q.net; } }
+    z.watch = on;
+    if (!on) delete z.net; else if (netName) z.net = netName;
+    track.people = []; zonesEl = null; locAt = 0; lineAt = 0; heatKey = ''; dirty = true;
+    renderList(); renderSummary(); scheduleSave();
+  }
   const inZone = (z, m) => !!m && m.x >= z.x && m.x <= z.x + z.w && m.y >= z.y && m.y <= z.y + z.h;
   // The dot is the Pi's (track.py, all the time, every line, checked by itself: tools/selfcheck.py),
   // so the page shows what the house measures; the browser no longer tracks on its own.
@@ -1679,22 +1742,45 @@ window.AckMap = (() => {
   // Draw a zone: the button, then a drag on the map is the zone's rectangle
   let zoneDraw = false;
   function setZoneDraw(on) {
+    if (on && (tool || handKey)) setTool(null);
     zoneDraw = on;
+    const first = !houseZone();
     const b = document.getElementById('map-zone');
     if (b) { b.classList.toggle('on', on); b.textContent = on ? 'Drag on the map…' : 'Draw a zone'; }
-    accNote(on ? 'Drag a rectangle over the area (e.g. the house with the routers). Then name it and tick its options in the Zones list.' : '');
+    accNote(!on ? '' : first ? 'Drag a rectangle over the house your router is in. Your router and every device on its network then go in it by themselves.'
+      : 'Drag a rectangle over the area. Then name it: it shows in the Zones list.');
+    renderAsk();
   }
   function finishZone(d) {
     setZoneDraw(false);
     const x = Math.min(d.wx0, d.wx1), y = Math.min(d.wy0, d.wy1), w = Math.abs(d.wx1 - d.wx0), h = Math.abs(d.wy1 - d.wy0);
     if (w < 0.5 || h < 0.5) return;                  // a tap, not a rectangle
-    const first = !watchZone();                      // the first area: the house, where routers and devices go
+    const first = !houseZone();                      // no house yet for this network: this is it, routers and devices go there
     const name = (prompt(first ? 'A name for the area around your house (the Pi places routers and devices inside it)'
       : 'A name for this area (e.g. Kitchen, Front door)', first ? 'House' : `Area ${M.zones.length + 1}`) || '').slice(0, 32)
       || (first ? 'House' : `Area ${M.zones.length + 1}`);
-    M.zones.push({ id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: false, night: false, light: false, watch: first });
-    if (first) { track.people = []; accNote(`${name} is the watched area: people are placed only inside it, and the Pi places your routers and devices inside it within a minute.`); }
+    const z = { id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: false, night: false, light: false, watch: false };
+    M.zones.push(z);
+    if (first) { watchIt(z, true); accNote(`${name} is the watched house: your router and every device on its network go in it by themselves, and people are placed only inside it.`); }
     zonesOpen = true; zonesEl = null; dirty = true; renderList(); scheduleSave();
+  }
+  // No house for this network yet: the one thing to do first, above the map
+  function renderAsk() {
+    const box = $('#map-ask');
+    if (!box) return;
+    const show = loaded && !readOnly && !zoneDraw && !houseZone();
+    box.hidden = !show;
+    if (!show) return;
+    const areas = (M.zones || []).filter((z) => !z.near), was = watchZone();
+    const sig = JSON.stringify([areas.map((z) => [z.id, z.name]), was && was.id]);
+    if (box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    const go = el('button', { type: 'button', className: 'primary', textContent: 'Draw the house', onclick: () => setZoneDraw(true) });
+    const use = areas.map((z) => el('button', { type: 'button', className: 'ghost', textContent: `It is ${z.name}`,
+      onclick: () => watchIt(z, true) }));
+    box.replaceChildren(el('div', {}, el('b', { textContent: 'Draw the house your router is in' }),
+      el('span', { className: 'small', textContent: (was ? `You switched networks, and ${was.name} is the other network's house. ` : '') +
+        'Your router and every device on its network then go in it by themselves.' })), go, ...use);
   }
   // Your side in the Watch view: a faint outline round your boards
   function drawYourSide() {
@@ -2278,6 +2364,9 @@ window.AckMap = (() => {
   let listParts = null, forceList = false;
   // The Map page's summary: what is placed and how surely, and which layers to trust most
   function renderSummary() {
+    renderAsk();
+    const ub = $('#map-undo');
+    if (ub) ub.disabled = undoing;
     const box = $('#map-sum');
     if (!box || readOnly) return;
     const nodes = [...M.nodes.values()].filter((n) => n.key !== 'light' && !String(n.key).startsWith('old:'));
@@ -2298,7 +2387,6 @@ window.AckMap = (() => {
     if (t) rows.push(['Check', t, locCheck && locCheck.mean_err <= 1.5 && !(locCheck.suspect || []).length ? 'good'
       : locCheck && (locCheck.mean_err > 3 || (locCheck.suspect || []).length) ? 'warn' : '']);
     else if (placedB < 2) rows.push(['Check', 'place two boards and the Pi checks how well signal places things here', 'warn']);
-    if (!watchZone()) rows.push(['Area', 'draw the area around your house (Draw a zone, tick "watch"): routers and devices are then kept inside it', 'warn']);
     const sig = JSON.stringify(rows);
     if (box.dataset.sig === sig) return;
     box.dataset.sig = sig;
@@ -2315,12 +2403,14 @@ window.AckMap = (() => {
   function renderList() {
     const root = $('#map-links');
     if (!listParts || listParts.top.parentNode !== root) {
-      listParts = { top: el('div'), floors: el('div'), zones: el('div'), list: el('div'), touched: 0 };
-      root.replaceChildren(listParts.top, listParts.floors, listParts.zones, listParts.list);
+      listParts = { top: el('div'), floors: el('div'), zones: $('#map-zones'), list: el('div'), touched: 0 };   // zones: in the open, above the folded list
+      root.replaceChildren(listParts.top, listParts.floors, listParts.list);
       // a picker or button in the list being used: the list waits (a rebuild closes a phone's picker)
       for (const ev of ['pointerdown', 'touchstart', 'focusin', 'input', 'change'])
         root.addEventListener(ev, (e) => { if (listParts.list.contains(e.target) || listParts.top.contains(e.target)) listParts.touched = performance.now(); }, { passive: true });
     }
+    const zp = zonesPanel();
+    if (listParts.zones.firstChild !== zp) listParts.zones.replaceChildren(zp);
     const busy = (part) => part.contains(document.activeElement) || performance.now() - listParts.touched < 4000;
     if (!forceList && (busy(listParts.list) || busy(listParts.top))) return;   // the floors and zones panels guard themselves
     forceList = false;
@@ -2340,8 +2430,6 @@ window.AckMap = (() => {
     }
     const fp = floorsPanel();
     if (listParts.floors.firstChild !== fp) listParts.floors.replaceChildren(fp);
-    const zp = zonesPanel();
-    if (listParts.zones.firstChild !== zp) listParts.zones.replaceChildren(zp);
     box = listParts.list;
     box.replaceChildren();
     const L = links();
@@ -2367,19 +2455,15 @@ window.AckMap = (() => {
           : diff < 0 ? `${-diff} dB weaker than open air would give here (${Math.round(exp)} dBm): walls, furniture or people in between`
             : `${diff} dB stronger than expected here (${Math.round(exp)} dBm): it may be closer than placed, or a strong device`);
       }
-      if (n !== HUB && !n.board && targetRouter(n.key)) rows.push(routerWhere(n));
-      if (n !== HUB && !n.placed && !n.hint && !(targetRouter(n.key) && watchZone())) {
+      if (isThing(n)) rows.push(routerWhere(n));
+      if (n !== HUB && !byHand(n) && !(isThing(n) && houseZone())) {
         const au = n.auto;
         rows.push(au ? `Placed automatically${au.pi ? ' by the Pi' : ''} from ${au.heardBy} board${au.heardBy > 1 ? 's' : ''} that hear it, within about ${fmtLen(au.a)}`
           + (au.inArea ? ', inside the area you drew' : au.pi && (au.warn || []).some((w) => w.startsWith('outside the area')) ? ', beyond the edge of the area you drew' : '')
           + (au.pi && au.warn && au.warn.length ? ` (${au.warn[0]})`
             : au.heardBy === 1 ? ' (one board gives only a distance: place more boards to pin it down)' : au.heardBy === 2 ? ' (two boards: it could be the mirror spot)' : '')
-          + '. Drag it if you know better.'
-          : 'Placed from its signal (rough): drag it to where it really is, or place the boards that hear it.');
-      } else if (n !== HUB && n.placed && !n.board && !r.ap && !(targetRouter(n.key) && watchZone())) {
-        const b = el('button', { type: 'button', className: 'ghost small', textContent: 'Place automatically' });
-        b.onclick = () => unplace(n.key);
-        rows.push(b);
+          + (n.board ? '. Drag it to where it really is.' : '.')
+          : n.board ? 'Placed from its signal (rough): drag it to where it really is.' : 'Placed from its signal (rough): place the boards that hear it.');
       }
       if (weak(r)) rows.push(`Weak (${WEAK_DBM} dBm or less): drawn faint; its board relies on it little.`);
       const bssid = r.ap ? bssidOf(n.key || '') : null;
@@ -2477,7 +2561,7 @@ window.AckMap = (() => {
 
   // Zones: areas on the map. The Pi tracks people all the time and says when
   // someone walks into one (the live stream), and can send a notification.
-  let zonesOpen = false, zonesEl = null, zonesSig = '';
+  let zonesOpen = true, zonesEl = null, zonesSig = '';
   function zonesPanel() {
     const ends = [];                                 // what a "near" zone can follow: routers and boards
     const seenE = new Set();
@@ -2487,7 +2571,7 @@ window.AckMap = (() => {
         if (!k || seenE.has(k) || !(k === 'hub' || k.startsWith('sat:') || k.startsWith('r:'))) continue;
         seenE.add(k); ends.push([k, nm]);
       }
-    const sig = JSON.stringify([(M.zones || []).map((z) => [z.id, z.name, z.notify, z.night, z.light, z.near, z.watch]), ends]);
+    const sig = JSON.stringify([(M.zones || []).map((z) => [z.id, z.name, z.notify, z.night, z.light, z.near, z.watch, z.net]), ends, netName]);
     if (zonesEl && sig === zonesSig) return zonesEl;
     zonesSig = sig;
     const det = el('details', { className: 'map-floors', open: zonesOpen });
@@ -2495,17 +2579,19 @@ window.AckMap = (() => {
     det.append(el('summary', { textContent: `Zones${M.zones.length ? ` (${M.zones.length})` : ''}` }));
     for (const z of M.zones) {
       const name = el('button', { type: 'button', className: 'ghost small', textContent: z.name });
-      name.onclick = () => { const v = prompt('Name this zone (e.g. Front door, Stairs, Kitchen)', z.name); if (v) { z.name = v.slice(0, 32); dirty = true; zonesEl = null; renderList(); scheduleSave(); } };
+      name.onclick = () => { const v = prompt('Name this zone (e.g. Front door, Stairs, Kitchen)', z.name); if (v) { live(z).name = v.slice(0, 32); dirty = true; zonesEl = null; renderList(); scheduleSave(); } };
       const del = el('button', { type: 'button', className: 'ghost small', textContent: 'Remove' });
-      del.onclick = () => { M.zones = M.zones.filter((q) => q !== z); dirty = true; zonesEl = null; renderList(); scheduleSave(); };
+      del.onclick = () => {
+        if (z.watch && !confirm(`Remove ${z.name}? Your router and devices are kept inside it.`)) return;
+        M.zones = M.zones.filter((q) => q.id !== z.id); dirty = true; zonesEl = null; renderList(); renderAsk(); scheduleSave(); };
       let watchBox = null;
       if (!z.near) {                                 // one watched area at most: ticking one unticks the others
         const cb = el('input', { type: 'checkbox', checked: !!z.watch });
-        cb.onchange = () => { for (const q of M.zones) q.watch = false; z.watch = cb.checked; dirty = true; zonesEl = null; track.people = []; renderList(); scheduleSave(); };
-        watchBox = el('label', { className: 'check small', title: 'Place people only in this area (e.g. the house with the routers); movement elsewhere is ignored' }, cb, 'watch only here');
+        cb.onchange = () => watchIt(z, cb.checked);
+        watchBox = el('label', { className: 'check small', title: 'The watched house: your router and every device on its network are kept in it, and people are placed only here' }, cb, 'my router is in here');
       }
       det.append(el('div', { className: 'map-zone-row' }, name, z.near ? el('span', { className: 'muted small', textContent: 'near it' }) : null,
-        watchBox, del));                               // the phone and the light: Home → Alerts
+        watchBox, z.net && z.net !== netName ? el('span', { className: 'muted small', textContent: `house of ${z.net}` }) : null, del));   // the phone and the light: Home → Alerts
     }
     const add = el('button', { type: 'button', textContent: 'Draw a zone on the map' });
     add.onclick = () => setZoneDraw(true);
@@ -2535,9 +2621,12 @@ window.AckMap = (() => {
       const n = M.nodes.get(b.key);
       if (n && Math.hypot(X(n.x) - px, Y(n.y) - py) <= 18) return n;
     }
-    for (const { n } of links().reverse()) if (Math.hypot(X(n.x) - px, Y(n.y) - py) <= 18) return n;
-    return null;
+    const near = links().reverse().map(({ n }) => n).filter((n) => n !== HUB && Math.hypot(X(n.x) - px, Y(n.y) - py) <= 18)
+      .filter((n) => !isThing(n) || !trustedOnly || trusted(n));   // one that isn't drawn can't be touched
+    return near.find((n) => n.key === handKey) || near.find(canDrag) || near[0] || null;
   }
+  // Boards, and what you placed by hand. An automatic router or device only after "Place by hand".
+  const canDrag = (n) => !isThing(n) || byHand(n) || n.key === handKey;
   function pos(e) { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }
   function down(e) {
     if (readOnly) { homeDown(e); return; }         // Home: the view moves, nothing on the map does
@@ -2559,6 +2648,8 @@ window.AckMap = (() => {
       drag = { layer: p, x0: x, y0: y, lx: p.x, ly: p.y };
       return;
     }
+    const hand = handKey && M.nodes.get(handKey);    // placing by hand: that one, even on a locked map or under another
+    if (hand && Math.hypot(X(hand.x) - x, Y(hand.y) - y) <= 18) { drag = { key: handKey }; autoFit = false; return; }
     if (locked && !tool) {                          // locked: a drag moves the view, never the map's things
       drag = { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
       autoFit = false; viewByUser = true;
@@ -2575,7 +2666,7 @@ window.AckMap = (() => {
     }
     const zh = !n && !tool ? zoneHit(x, y) : null;  // a zone: its corner resizes it, inside moves it
     if (zh) { const [wx, wy] = toWorld(x, y); drag = { zone: zh.z, corner: zh.corner, wx, wy, zx: zh.z.x, zy: zh.z.y, zw: zh.z.w, zhh: zh.z.h }; return; }
-    drag = n ? { key: n.key } : { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
+    drag = n && canDrag(n) ? { key: n.key } : { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
     autoFit = false; viewByUser = true;
     if (readOnly) homeTouched = true;
   }
@@ -2640,7 +2731,7 @@ window.AckMap = (() => {
       heatKey = ''; locAt = 0; dirty = true;
     } else if (drag.key) {
       const n = M.nodes.get(drag.key), [wx, wy] = toWorld(x, y);
-      n.x = wx; n.y = wy;
+      n.x = wx; n.y = wy; drag.moved = true;
       if (n.hint) { n.hint.x = wx; n.hint.y = wy; n.auto = null; locAt = 0; }   // the rough spot moves with it
       else if (!n.placed && !n.board && (n.key || '').startsWith('r:')) {   // a router: "within 5 ft" of your spot
         n.hint = { x: wx, y: wy, r: DRAG_HINT }; n.auto = null; n.fit = null; locAt = 0;
@@ -2668,6 +2759,10 @@ window.AckMap = (() => {
     ptrs.delete(e.pointerId);
     if (drag && drag.pan && drag.tap && tool && e.type === 'pointerup') toolTap(...toWorld(...pos(e)));
     else if (drag && drag.pan && drag.tap && walk && e.type === 'pointerup') walkMark(...toWorld(...pos(e)));
+    else if (drag && e.type === 'pointerup' && !readOnly && !tool && !handKey && ((drag.pan && drag.tap) || (drag.key && !drag.moved))) {
+      const n = hit(...pos(e));                      // a tap: a router or device says how it is placed
+      if (isThing(n)) tapCard(n); else hint('');
+    }
     if (drag && drag.zdraw) finishZone(drag);
     if (!readOnly && drag && (drag.key || drag.pan || drag.layer || drag.board || drag.facing || drag.zone)) { scheduleSave(); if (drag.facing) renderList(); }
     drag = ptrs.size === 1 && !readOnly ? { pan: true, x0: [...ptrs.values()][0].x, y0: [...ptrs.values()][0].y, vx: M.view.x, vy: M.view.y } : null;
@@ -2685,10 +2780,14 @@ window.AckMap = (() => {
   const nodeSer = (n) => Object.assign({ key: n.key, name: String(n.name).slice(0, 64), x: n.x, y: n.y, placed: !!n.placed },
     n.floor ? { floor: n.floor } : {}, typeof n.facing === 'number' ? { facing: n.facing } : {},
     n.hint ? { hint: [n.hint.x, n.hint.y, n.hint.r] } : {},
+    n.fitHere && n.fit && !n.placed ? { fit: [n.fit.x, n.fit.y] } : {},   // fitted on this page; the Pi's own it knows
     !n.placed && n.auto ? { auto: [Math.min(1000, n.auto.a), Math.min(1000, n.auto.b), n.auto.rot] } : {});
+  // one shape for both sides of the comparison below (net: the network whose house it is)
+  const zoneSer = (z) => Object.assign({ id: z.id, name: String(z.name).slice(0, 32),
+    notify: !!z.notify, night: !!z.night, light: !!z.light, watch: !!z.watch && !z.near },
+  z.near ? { near: z.near } : { x: z.x, y: z.y, w: z.w, h: z.h, ...(z.net ? { net: String(z.net).slice(0, 32) } : {}) });
   const sections = () => ({
-    zones: (M.zones || []).map((z) => Object.assign({ id: z.id, name: String(z.name).slice(0, 32),
-      notify: !!z.notify, night: !!z.night, light: !!z.light, watch: !!z.watch && !z.near }, z.near ? { near: z.near } : { x: z.x, y: z.y, w: z.w, h: z.h })),
+    zones: (M.zones || []).map(zoneSer),
     track_off: [...M.trackOff].sort(),
     plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.credit ? { credit: p.credit } : {}) })),
     unit: M.unit, env: M.env, hub: [M.hubFloor, M.floorH, typeof M.hubFacing === 'number' ? M.hubFacing : null],
@@ -2701,8 +2800,7 @@ window.AckMap = (() => {
       { hint: Array.isArray(n.hint) ? { x: n.hint[0], y: n.hint[1], r: n.hint[2] } : null,
         auto: Array.isArray(n.auto) ? { a: n.auto[0], b: n.auto[1], rot: n.auto[2] } : null })))]));
     base.secs = {
-      zones: JSON.stringify((m.zones || []).map((z) => Object.assign({ id: z.id, name: String(z.name).slice(0, 32),
-        notify: !!z.notify, night: !!z.night, light: !!z.light, watch: !!z.watch && !z.near }, z.near ? { near: z.near } : { x: z.x, y: z.y, w: z.w, h: z.h }))),
+      zones: JSON.stringify((m.zones || []).map(zoneSer)),
       track_off: JSON.stringify([...(m.track_off || [])].sort()),
       plans: JSON.stringify((m.plans || []).map((p) => ({ id: p.id, name: String(p.name || p.id).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot || 0, opacity: p.opacity === undefined ? 1 : p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.credit ? { credit: p.credit } : {}) }))),
       unit: JSON.stringify(m.unit || M.unit), env: JSON.stringify(m.env || M.env),
@@ -2717,7 +2815,10 @@ window.AckMap = (() => {
     for (const [k, v] of Object.entries(sc)) if (JSON.stringify(v) !== base.secs[k]) edits.push(k);
     return edits;
   }
-  async function save() {
+  let saving = null;                                  // the save under way: an undo waits for it
+  const save = () => (undoing || stale ? null : (saving = sendMap()));
+  async function sendMap() {
+    clearTimeout(saveRetry);
     const sc = sections();
     const body = { unit: M.unit, env: M.env, nodes: [...M.nodes.values()].slice(0, 64).map(nodeSer),
       hub_floor: M.hubFloor, floor_h: M.floorH, track_off: sc.track_off, zones: sc.zones, plans: sc.plans, edits: localEdits() };
@@ -2737,6 +2838,50 @@ window.AckMap = (() => {
     }
   }
   let saveFails = 0, saveRetry = null;
+  // Undo: the Pi keeps the layouts from before each change. What isn't sent yet goes first (it is
+  // the last change), nothing is sent meanwhile, and then this page takes the Pi's layout whole:
+  // its own copy, sent back, would undo the undo.
+  let undoing = false, mapGen = 0, stale = false;      // mapGen: an answer asked for before an undo is dropped
+  async function undoMap() {
+    if (undoing || drag || !loaded) return;
+    undoing = true; renderSummary();
+    try {
+      if (saving) await saving;
+      if (localEdits().length) await sendMap();
+      if (saveFails) return;                           // the Pi can't be reached: already said, and tried again
+      if (!(await window.ackCmd({ cmd: 'map_undo' }))) return;
+      mapGen++; stale = true;
+      if (handKey || tool) setTool(null);
+      hint(''); accNote('');
+      await fetchMap();
+    } catch (e) { /* the next poll takes it */ } finally {
+      undoing = false;
+      if (!stale && localEdits().length) scheduleSave();   // changed meanwhile: it waited
+      forceList = true; dirty = true; renderList(); renderSummary();
+    }
+  }
+  async function fetchMap() {
+    const gen = mapGen, r = await fetch('api/map', { headers: { 'X-Ackwave': '1' } });
+    if (!r.ok) return;
+    const m = await r.json();
+    if (gen !== mapGen || drag) return;
+    if (stale) { stale = false; takeWhole(m); } else takeRemote(m);
+  }
+  // The Pi's layout instead of this page's (after an undo). The view stays where you look.
+  function takeWhole(m) {
+    const view = M.view, mine = viewByUser, fitting = autoFit;
+    M.nodes.clear(); M.hubFacing = null; M.hubFloor = 1; M.floorH = 3.0;
+    const imgs = new Map(M.plans.map((p) => [p.id, p]));
+    apply({ ...m, view: null, plans: null });
+    M.plans = (m.plans || []).map((p) => { const q = imgs.get(p.id); return Object.assign({ name: p.id, rot: 0, opacity: 1, hidden: false }, q && { img: q.img, iw: q.iw, ih: q.ih }, p); });
+    for (const p of M.plans) if (!p.img) loadPicture(p);
+    M.view = view; viewByUser = mine; autoFit = fitting;
+    const sc = sections();                             // nothing here is this page's own change
+    base.nodes = new Map([...M.nodes.values()].map((n) => [n.key, JSON.stringify(nodeSer(n))]));
+    base.secs = Object.fromEntries(Object.entries(sc).map(([k, v]) => [k, JSON.stringify(v)]));
+    floorsEl = null; zonesEl = null; locAt = 0; lineAt = 0; heatKey = ''; dirty = true;
+    syncControls(); renderLayers();
+  }
   // Another page's changes: taken where this page hasn't changed the same item
   function takeRemote(m) {
     if (drag) return;                                  // never under your finger
@@ -2770,11 +2915,8 @@ window.AckMap = (() => {
     floorsEl = null; zonesEl = null; locAt = 0; heatKey = ''; dirty = true;
   }
   async function pollMap() {
-    if (!loaded || !visible || drag) return;
-    try {
-      const r = await fetch('api/map', { headers: { 'X-Ackwave': '1' } });
-      if (r.ok) { takeRemote(await r.json()); renderList(); }
-    } catch (e) { /* next time */ }
+    if (!loaded || !visible || drag || undoing) return;
+    try { await fetchMap(); renderList(); } catch (e) { /* next time */ }
   }
   function apply(m) {
     if (m.unit) M.unit = m.unit;
@@ -2807,12 +2949,14 @@ window.AckMap = (() => {
 
   // ---------- picture layers: add, move, scale, align ----------
   const plan = (id) => M.plans.find((p) => p.id === id);
-  function hint(text) {
+  function hint(text, act, run) {                     // act, run: one more button beside Done
     $('#map-hint').hidden = !text;
     $('#map-hint-text').textContent = text || '';
+    const b = $('#map-hint-act');
+    if (b) { b.hidden = !act; b.textContent = act || ''; b.onclick = () => { hint(''); if (run) run(); }; }
   }
   function setTool(t) {
-    tool = t;
+    tool = t; handKey = null;                        // one thing at a time
     const p = t && plan(t.id), nm = p ? `“${p.name}”` : '';
     hint(!t ? '' : t.kind === 'move' ? `Drag to slide ${nm}. Tap Done when it lines up.`
       : t.kind === 'scale' ? (t.pts.length ? 'Now tap the second point.' : `Scale ${nm}: tap a point on it whose distance to another you know (a wall, a fence, the house).`)
@@ -3130,9 +3274,9 @@ window.AckMap = (() => {
       accNote(selfFit ? `Your routers already fit everyday movement well (checked ${recs.length} moments): nothing moved.`
         : `Your routers already fit the walk well (typical error about ${fmtLen(before)}): nothing moved.`);
     } else if (selfFit) {                             // moved inside their circles; they stay rough
-      for (const n of routers) { n.auto = null; n.placed = false; n.hint = { x: n.x, y: n.y, r: n.hint ? n.hint.r : DRAG_HINT }; }
+      for (const n of routers) { n.auto = null; n.placed = false; if (n.hint) n.hint = { x: n.x, y: n.y, r: n.hint.r }; else { n.fit = { x: n.x, y: n.y }; n.fitHere = true; } }   // automatic stays automatic
       accNote(`Routers fitted to ${recs.length} moments of everyday movement: they fit ${Math.round((1 - after / before) * 100)}% better. ` +
-        'Each keeps a rough circle where it now sits; drag one if it looks wrong.');
+        'They stay automatic.');
       scheduleSave();
     } else {
       for (const n of routers) { n.auto = null; n.hint = null; }
@@ -3332,10 +3476,12 @@ window.AckMap = (() => {
         satMsg.textContent = `Couldn't get it: ${err.message}.`;
       } finally { $('#sat-go').disabled = false; }
     };
-    $('#map-hint-done').onclick = () => setTool(null);
+    $('#map-hint-done').onclick = () => { setTool(null); forceList = true; renderList(); };
+    $('#map-undo').onclick = undoMap;
     $('#map-auto').onclick = () => {           // routers and devices back to their signals; boards stay
-      if (!confirm('Let ackwave place every router and device from the signals your boards hear? (Boards stay where you put them.)')) return;
-      for (const [key, n] of M.nodes) if (!n.board && !key.startsWith('sat:') && key !== 'light') { n.placed = false; n.auto = null; }
+      if (!confirm('Let ackwave place every router and device from the signals your boards hear? (Boards stay where you put them, and spots you set by hand are forgotten.)')) return;
+      if (handKey) setTool(null);
+      for (const n of M.nodes.values()) if (isThing(n)) { n.placed = false; n.hint = null; n.fit = null; n.auto = null; }
       locAt = 0; dirty = true; renderList(); scheduleSave();
     };
     renderLayers();
@@ -3372,6 +3518,11 @@ window.AckMap = (() => {
   }
 
   // The hub's own verdict (the badge may show another board's motion)
+  // The network listened to, once it is known (not while switching)
+  function takeNet(slow) {
+    const n = slow.network;
+    netName = n && n.name && n.how !== 'none' && n.how !== '?' && n.how !== 'switching' && n.name.length <= 32 ? n.name : '';
+  }
   const hubMoving = (h) => !!(h && h.badge && (h.badge.hub !== undefined ? h.badge.hub : h.badge.word === 'MOTION'));
 
   let started = false;
@@ -3394,7 +3545,7 @@ window.AckMap = (() => {
         if (pageView) { M.view = pageView; pageView = null; }
       }
       readOnly = !!ro;
-      if (readOnly && tool) setTool(null);
+      if (readOnly) { setTool(null); if (zoneDraw) setZoneDraw(false); }   // Home: no half-done placing over it
       dirty = true;
     },
     show() {
@@ -3412,7 +3563,7 @@ window.AckMap = (() => {
       if (!started) { init(); started = true; }
       apply(m || {}); loaded = true; visible = true;
       syncControls(); resize();
-      radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; if (slow.channel) channel = slow.channel;
+      takeNet(slow); radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; if (slow.channel) channel = slow.channel;
       boardMotion = hubMoving(header);
       renderList(); draw(performance.now());
     },
@@ -3423,7 +3574,7 @@ window.AckMap = (() => {
       if (slow && slow.wires) wireView = slow.wires;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
-      if (slow) { radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; devUse = slow.devices_in_use || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
+      if (slow) { takeNet(slow); radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; devUse = slow.devices_in_use || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {
         boardMotion = hubMoving(header);
         hubAct = header.activity && header.activity.pct !== undefined ? header.activity.pct / 100 : null;

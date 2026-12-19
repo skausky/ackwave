@@ -45,7 +45,7 @@ from presence import Presence, describe as presence_text
 from timeline import Timeline
 from keys import SECRET_RE, Pairing, new_secret, redact
 from boards import HOUSE_RULES, HOUSE_TEXT, House, OtherBoard, SatLink, Travel, split_tag
-from devices import MAX_DEVS, MODES, Devices, Oui, fmt_age
+from devices import MAX_DEVS, MODES, SLOTS_MAX, Devices, Oui, fmt_age, mac_is_random
 from stats import Sessions, summarize
 from doppler import FREQS, LOW_HZ, Doppler
 from light import Light, http_call
@@ -109,7 +109,11 @@ MAC_RE = re.compile(r'[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}')
 SPARK_S = 30.0                              # a link's score trace in its card
 # ACKs a second (over its last 2 s) a link needs for a verdict of its own: weak
 # under the first, until back over the second
-LINK_MIN_RATE, LINK_OK_RATE = 15.0, 20.0
+# (replayed on recordings, 2026-12-18: at 8 to 20 answers a second a link invents next to no movement,
+# at 5 up to a minute an hour, at 3 four). Links get LINK_HZ pokes each, so one that misses a few
+# must still count: it was 15 and 20, and every link would have read weak.
+LINK_MIN_RATE, LINK_OK_RATE = 8.0, 11.0
+LINK_HZ = 20                                # pokes a second each device link gets at least: no more links than that allows
 LINK_EVENTS = 400                           # device-link motion periods remembered
 ALERT_MAX = 8                               # device links that may drive the alerts
 EXT_EVERY_S = 1.0                           # EXT,1 repeated this often (the board holds it 5 s)
@@ -440,6 +444,8 @@ class Dashboard:
         self.picker = linkpick.LinkPicker()      # which devices each board pings: learned over time
         self.picker_off = {}                     # (board, device) -> when the picker dropped it
         self._picker_loaded = False
+        self.heard_dev = {}              # other board -> {device: (rssi, when last in its survey)}, kept HEARD_KEEP_S
+        self._mute_since = {}            # (board, device in a slot) -> since when it gives no answer
         self.house = House()             # every board's verdict combined (boards.py)
         self.travel = Travel()           # someone walking from board to board (boards.py)
         self.travel_ev = None            # its live-stream entry while the path grows
@@ -1295,6 +1301,10 @@ class Dashboard:
                                  f"{self.board_label(d['mac'])} → {tname}")
         else:
             self.surveys[d['mac']] = {e['mac']: dict(kind=e['kind'], rssi=e['rssi'], at=now) for e in d['seen'][:40]}
+            mem = self.heard_dev.setdefault(d['mac'], {})    # a survey holds 2 minutes: a plug that speaks every
+            mem.update({e['mac']: (e['rssi'], now) for e in d['seen'][:40] if e['kind'] == 'device'})   # 10 must not be forgotten
+            for m in [m for m, (_r, at) in mem.items() if now - at > self.HEARD_KEEP_S]:
+                del mem[m]
 
     def _target_key(self, mac, flags):
         """A satellite link's far end as the Map names it: the hub, another
@@ -1638,6 +1648,12 @@ class Dashboard:
                 self._sat(line)
             elif line.startswith('SATC,'):
                 self._sat_cfg_line(line)
+            elif line.startswith('SLOTS,') and line[6:].strip().isdigit():   # the hub's poke slots (newer firmware)
+                self.hub_slots = max(1, min(SLOTS_MAX, int(line[6:])))
+                self._hub_links()
+            elif line.startswith('DEVHZ,') and line.split(',')[1].strip().isdigit():
+                self.hub_devhz = int(line.split(',')[1])
+                self._hub_links()
             elif line.startswith('POLICY,'):
                 ev = parse_line(line)
                 if ev:
@@ -2781,13 +2797,14 @@ class Dashboard:
                 pass
 
     AUTOFIT_EVERY_S = 900
+    LOUD_DB = 20.0                   # a device would have to send this much louder than a board to be in the watched area: it isn't
     LOCATE_EVERY_S, HEARD_EVERY_S, HEARD_GONE_S = 30, 5, 600
 
     def _locate_step(self):
         """Every radio you haven't placed, placed by the Pi from how loudly your placed boards hear
         it (localize.py), whether a page is open or not: every 5 s the levels are smoothed, every
-        30 s each spot is solved, with its error radius. Routers and devices your boards link to stay
-        inside the area you drew around the house. Also the check: each placed board (and any router
+        30 s each spot is solved, with its error radius. Routers stay inside the area you drew
+        around the house; so do devices, unless heard far too loudly for that distance (LOUD_DB). Also the check: each placed board (and any router
         you placed) located from the others, its error in metres. Display only: no verdict uses it."""
         now = time.time()
         if now - getattr(self, '_heard_at', 0.0) >= self.HEARD_EVERY_S:
@@ -2811,7 +2828,7 @@ class Dashboard:
         for (key, by), (v, _at) in self._heard_avg.items():
             heard.setdefault(key, []).append([by, round(v, 1)])
         floor_h, hub_floor = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1
-        area = next((z for z in layout.get('zones', []) if z.get('watch')), None)
+        area = self._watch_area(layout)
         heard = {k: v for k, v in heard.items() if not k.startswith('ap:')}   # kept from before the fix above
         try:                                     # first the check: it says which boards to trust
             was = set((self.loc_check or {}).get('suspect') or [])
@@ -2823,7 +2840,6 @@ class Dashboard:
         if len(anchors) - len(suspect) >= 2:     # a board located far from where you put it doesn't vote
             anchors = {k: a for k, a in anchors.items() if k not in suspect}
         env = localize.fit_env(anchors, heard, floor_h, hub_floor)
-        linked = set((self.wv or {}).get('ends', {}))
         out = {}
         for n in layout.get('nodes', []):
             key = n.get('key', '')
@@ -2838,7 +2854,7 @@ class Dashboard:
             box = None
             if hint:                             # your rough circle bounds it
                 box = dict(x=hint[0] - hint[2], y=hint[1] - hint[2], w=2 * hint[2], h=2 * hint[2])
-            elif area and (key.startswith(('r:', 'ap:')) or key in linked):
+            elif area and not key.startswith('sat:'):   # heard as part of the watched network: in the house you drew
                 box = dict(x=area['x'], y=area['y'], w=area['w'], h=area['h'])
             router = key.startswith(('r:', 'ap:'))
             p0 = (env['A'] if env else None) if not router else (env['A'] + 3 if env else None)
@@ -2849,20 +2865,21 @@ class Dashboard:
                 if router and got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box):
                     edge = True                  # a router stays in the watched house (as the page and the router fit
                                                  # keep it), but pressed on the edge it may be beyond it: said so
-                for _grow in range(2):           # stuck on the edge of the area you drew: it's beyond it
-                    if router:
-                        break
-                    if not (got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box)):
-                        break
-                    box = dict(x=box['x'] - box['w'], y=box['y'] - box['h'], w=3 * box['w'], h=3 * box['h'])
-                    got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, box=box, step=0.5)
-                    outside = True
+                elif got and box and not hint:
+                    # a device stays in there too: how well the levels fit can't tell inside from outside
+                    # (a loud radio far off looks like a quiet one near), and half of the devices truly
+                    # inside land on the edge. Only one far too loud for that distance is elsewhere:
+                    # your own house's printer, on the same network
+                    if got['P'] - (p0 if p0 is not None else -40.0) > self.LOUD_DB:
+                        got, outside = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, step=0.5), True
+                    else:
+                        edge = localize.on_edge(got, box)
             except Exception as e:               # placement must never stop the dashboard
                 print(f"placement: {key}: {e}", file=sys.stderr)
                 continue
             if got:
                 if outside:
-                    got['warn'] = ['outside the area you drew: placed beyond its edge'] + list(got.get('warn') or [])
+                    got['warn'] = ['heard too loudly to be in the area you drew: placed where it fits'] + list(got.get('warn') or [])
                 elif edge:
                     got['warn'] = ['at the edge of the area you drew: it may be beyond it (is the area too small?)'] \
                         + list(got.get('warn') or [])
@@ -2883,7 +2900,7 @@ class Dashboard:
             return
         self._autofit_at = now
         layout = json.loads(json.dumps(self._layout()))
-        if not any(z.get('watch') for z in layout.get('zones', [])):
+        if not self._watch_area(layout):
             return
         snaps, heard = list(self.snaps)[-120:], self._hearings()
         skip = set()                             # your circle bounds it: the fit works inside where you put it
@@ -2955,6 +2972,8 @@ class Dashboard:
         changed, is found and undone too."""
         if not pol['devices'] and not pol['boards']:
             return ('UNPOKE,all', 'Devices: Off, links between boards off') if n_dev > 0 or links else None
+        if not pol['devices'] and sum(1 for o in links if o not in boards and o not in self.sats) >= 3:
+            return 'UNPOKE,all', 'Devices: Off'                   # at once, not one by one; the board links are asked for again
         for o in sorted(links):
             is_board = o in boards or o in self.sats
             if is_board and not pol['boards']:
@@ -3012,6 +3031,22 @@ class Dashboard:
             except Exception as e:
                 print(f"command not sent ({line}): {e}", file=sys.stderr)
 
+    def _hub_links(self):
+        """The hub's own links, limited like a satellite's: its pokes are shared too."""
+        n = getattr(self, 'hub_slots', MAX_DEVS)
+        self.s.devices.slots = min(n, max(MAX_DEVS, getattr(self, 'hub_devhz', 100) // LINK_HZ))
+
+    def _slots_of(self, sat):
+        return (self.sat_cfg.get(sat) or {}).get('cap', MAX_DEVS)
+
+    def _link_cap(self, sat):
+        """How many links this board is given: its slots, but never so many that each is answered
+        less than LINK_HZ times a second (they share its DEVHZ): below that a link invents movement."""
+        c = self.sat_cfg.get(sat) or {}
+        line = (c.get('lines') or {}).get('DEVHZ', '')
+        hz = int(line[6:]) if line[6:].isdigit() else 200
+        return min(self._slots_of(sat), max(MAX_DEVS, int(hz // LINK_HZ)))
+
     def _peer_step(self):
         """What the satellites poke. First the settings are enforced on what each
         board reports (Devices Off: no devices; Links between boards off: no board
@@ -3035,6 +3070,7 @@ class Dashboard:
             self.picker_off.clear()
         self._pol_key = key
         self._enforce_usb_others(pol, now)
+        self.s.devices.picks_max = max([self.s.devices.slots] + [c.get('cap', MAX_DEVS) for c in self.sat_cfg.values()])
         hub = (self.cfg['hub'] or self.s.me or '').lower()
         live = {m for m, d in self.sats.items() if now - d['at'] <= SAT_GONE_S and d.get('via') != 'usb'}
         boards = live | ({hub} if hub else set())
@@ -3074,9 +3110,16 @@ class Dashboard:
             if self._sat_busy(sat):
                 continue                                 # one command at a time
             heard = self.surveys.get(sat, {})
-            if targets is not None and pol['devices']:   # a watched area: every slot used, the devices worth it learned (linkpick)
-                devs = {m: e['rssi'] for m, e in heard.items() if e['kind'] == 'device' and now - e['at'] < 60
-                        and m not in boards and m not in self.sats}
+            cap = self._link_cap(sat)
+            sc = self.sat_cfg.get(sat)
+            held = set(sc['slots']) if sc and now - sc['at'] < 30 else set()   # what its slots poke, as it says
+            phones = [m for m in sorted(held) if m not in boards and m not in self.sats and mac_is_random(m)] \
+                if self.s.devices.mode == 'auto' else []
+            if phones:                                   # left from All, or from its memory: not in Auto
+                self._sat_send(sat, f'UNPOKE,{phones[0]}', 'Devices: Auto leaves phones out')
+                continue
+            if self._slots_of(sat) <= MAX_DEVS and targets is not None and pol['devices']:   # 4 slots and a watched area: every slot used, the devices worth it learned (linkpick)
+                devs = self._heard_devs(sat, boards, now)
                 lk = self.sat_links.get(sat, {})
                 linked = {m for m, ln in lk.items() if not (ln.flags & 2) and m not in boards and m not in self.sats
                           and ln.at is not None and now - ln.at < 300 and m not in self.picker_off.get(sat, {})}
@@ -3130,8 +3173,12 @@ class Dashboard:
                     self.peer_tries.pop((sat, m), None)  # it took: a later drop gets its full retries
                 picks = sorted(m for m in (pol['manual'] or ()) if m in heard and heard[m]['kind'] == 'device'
                                and now - heard[m]['at'] < 60 and m not in self.sat_links.get(sat, {}))
-                free = MAX_DEVS - self.sats[sat].get('links', 0)
-                cands = (picks + [m for m in cands if m not in linked][:max(0, PEER_POKE_MAX - len(linked))])[:max(0, free)]
+                free = cap - (len(held) if sc and now - sc['at'] < 30 else self.sats[sat].get('links', 0))
+                ask = [m for m in cands if m not in linked][:max(0, PEER_POKE_MAX - len(linked))]
+                # slots the boards hold (one that went quiet still has its slot) or are about to
+                n_boards = len(linked | {m for m in held if m in boards or m in self.sats}
+                               | {m for m in ask if self.peer_tries.get((sat, m), (0, 0.0))[0] < PEER_TRIES})
+                cands = (picks + ask)[:max(0, free)]
             for other in cands:
                 if not self._peer_may(sat, other, now):
                     continue
@@ -3142,6 +3189,117 @@ class Dashboard:
                       f"{'the hub' if other == hub else self.board_label(other) if other in boards else self.s.devices.name(other) or 'a device'}",
                       flush=True)
                 break
+            else:                                        # no board or pick left to ask for: the rest goes to devices
+                if pol['devices'] and pol['manual'] is None:
+                    self._fill_devices(sat, cap, boards, n_boards, now)
+
+    HEARD_KEEP_S = 2 * 3600.0                        # a device is remembered this long after a board last heard it
+
+    def _heard_devs(self, sat, boards, now):
+        """{device: rssi} this board could link to: heard within HEARD_KEEP_S; in Auto no phones
+        (private addresses): one carried around looks like someone moving."""
+        auto = self.s.devices.mode == 'auto'
+        return {m: r for m, (r, at) in self.heard_dev.get(sat, {}).items() if now - at < self.HEARD_KEEP_S
+                and m not in boards and m not in self.sats and not (auto and mac_is_random(m))}
+
+    def _link_table(self):
+        """The Links page: every board's links and their state, every device any board heard lately,
+        and why one isn't used."""
+        now, dv = time.time(), self.s.devices
+        hub = (self.cfg['hub'] or self.s.me or '').lower()
+        live = {m for m, d in self.sats.items() if now - d['at'] <= SAT_GONE_S}
+        boards = {hub: 'hub', **{m: 'sat:' + m for m in self.sats}}
+        ends, out = {}, []
+
+        def end(mac, kind, name):
+            return ends.setdefault(mac, dict(key=boards.get(mac, mac), name=name or 'Unknown device', kind=kind, links={}, heard={}, why='',
+                                             tail=f"…{mac[-5:]}" if kind == 'device' else ''))
+
+        def far(mac, flags):
+            if mac in boards:
+                return end(mac, 'board', self._act_board_name('hub') if mac == hub else self.board_label(mac))
+            return end(mac, 'router', self._target_key(mac, flags)[1]) if flags & 2 else end(mac, 'device', dv.name(mac))
+
+        used = {}
+        for sat in self.sats:
+            sc, n = self.sat_cfg.get(sat), 0
+            slots = set(sc['slots']) if sc and now - sc['at'] < 30 else set()
+            for m, ln in self.sat_links.get(sat, {}).items():
+                fresh = sat in live and ln.at is not None and now - ln.at <= SAT_GONE_S
+                if not fresh and m not in slots:
+                    continue
+                st = 'silent' if not fresh else 'learning' if not ln.settled else 'moving' if ln.confirmed else 'brief' if ln.moving else 'quiet'
+                far(m, ln.flags)['links'][boards[sat]] = dict(state=st, level=round(wires.level_of(ln), 2) if fresh else 0.0)
+                n += not ln.flags & 2
+            for m in slots - set(self.sat_links.get(sat, {})):
+                far(m, 0)['links'][boards[sat]] = dict(state='silent', level=0.0)
+                n += 1
+            used[sat] = len(slots) or n
+            for m, (r, at) in self.heard_dev.get(sat, {}).items():
+                if m not in boards:
+                    far(m, 0)['heard'][boards[sat]] = [r, round(now - at)]
+        for w in (self.wv or {}).get('wires', []):           # the hub's own
+            o = w['b'] if w['a'] == 'hub' else w['a'] if w['b'] == 'hub' else None
+            mac = o and o.replace('sat:', '').replace('r:', '')
+            if mac and MAC_RE.fullmatch(mac) and (o.startswith('r:') or mac in dv.poking):
+                st = {'moving': 'moving', 'off': 'silent'}.get(w['state'], 'quiet')
+                far(mac, 2 if o.startswith('r:') else 0)['links']['hub'] = dict(state=st, level=w['level'])
+        for m, d in dv.devs.items():
+            if m not in boards and not d.board and now - d.last_heard < self.HEARD_KEEP_S:
+                far(m, 0)['heard']['hub'] = [round(d.rssi), round(now - d.last_heard)]
+        full = all(used.get(s, 0) >= self._link_cap(s) for s in live) if live else False
+        for m, e in ends.items():
+            if e['kind'] != 'device' or e['links']:
+                continue
+            rest = [u for s in live if (u := self.picker.rest.get((s, m), 0)) > now]
+            by = [r for k, (r, _a) in e['heard'].items() if k != 'hub']
+            e['why'] = 'Device links are off' if dv.mode == 'off' else \
+                'Not one of your picks (Manual)' if dv.mode == 'manual' and m not in dv.manual else \
+                'Private address, so probably a phone. Auto leaves these out' if dv.mode == 'auto' and mac_is_random(m) else \
+                "Only the hub hears it, and the hub doesn't link to devices" if not by and not self.cfg['hub_devices'] else \
+                'Too faint for a steady link' if by and max(by) <= linkpick.MIN_RSSI else \
+                f"Tried, not used for now. Next try in {max(1, round((min(rest) - now) / 60))} min" if rest else \
+                'Every slot is taken' if full else 'Next in line'
+        out.append(dict(key='hub', name=self._act_board_name('hub'), slots=dv.slots, used=len(dv.poking), old=False))
+        out += [dict(key=boards[s], name=self.board_label(s), slots=self._link_cap(s), used=used[s],
+                     old=self._slots_of(s) <= MAX_DEVS) for s in sorted(self.sats, key=self.board_label)]
+        order = dict(router=0, board=1, device=2)
+        return dict(boards=out, ends=sorted(ends.values(), key=lambda e: (order[e['kind']], e['name'], e['key'])), mode=dv.mode,
+                    net=self._net_name(), channel=self.s.channel[0] if self.s.channel else None)
+
+    SILENT_S = 150                                   # a slot whose device never answered this long: freed
+
+    def _fill_devices(self, sat, cap, boards, n_boards, now):
+        """Auto and All: every slot the board links don't need goes to a device that answers,
+        chosen and swapped by what each one shows (linkpick). Auto leaves phones and laptops
+        out (private addresses): one carried around looks like someone moving."""
+        ours = set(boards) | set(self.sats)
+        devs = self._heard_devs(sat, boards, now)
+        off = self.picker_off.setdefault(sat, {})
+        live = {m for m, ln in self.sat_links.get(sat, {}).items() if not (ln.flags & 2) and m not in ours
+                and ln.at is not None and now - ln.at < 60}
+        sc = self.sat_cfg.get(sat)
+        slots = {m for m in sc['slots'] if m not in ours} if sc and now - sc['at'] < 30 else set()
+        for m in [m for (s, m) in self._mute_since if s == sat and (m in live or m not in slots)]:
+            self._mute_since.pop((sat, m))
+        mute = [m for m in sorted(slots - live) if now - self._mute_since.setdefault((sat, m), now) >= self.SILENT_S]
+        if mute:
+            act = ('unpoke', mute[0])
+            self._mute_since.pop((sat, mute[0]))
+            self.picker.silent(sat, mute[0])
+        else:
+            linked = slots or {m for m in live if m not in off}
+            act = self.picker.choose(sat, devs, linked, slots=max(0, cap - n_boards))
+        if not act:
+            return
+        verb, dev = act
+        if verb == 'unpoke':
+            off[dev] = now
+        else:
+            off.pop(dev, None)
+        self._sat_send(sat, f'{verb.upper()},{dev}', 'link learner')
+        print(f"{self.board_label(sat)}: {'trying a link to' if verb == 'poke' else 'dropping its link to'} "
+              f"{self.s.devices.name(dev) or 'a device'}#{zlib.crc32(dev.encode()) % 1000:03d}", flush=True)
 
     # ---------- commands for the other boards: one queue each ----------
     @staticmethod
@@ -3338,6 +3496,8 @@ class Dashboard:
         the board saves each one itself, so this only repairs one it never got. The
         recommended ones follow once it reports what it has (_sat_recommend)."""
         self._rec_sent.discard(mac)
+        if why == 'restarted':
+            self.heard_dev.pop(mac, None)                # it forgot them too, and refuses one it hasn't heard
         for kind, line in sorted(self.cfg['board_cfg'].get(mac, {}).items()):
             if self.sat_applied.get(mac, {}).get(kind) not in ('done', 'verified') or why == 'restarted':
                 self.sat_applied.setdefault(mac, {})[kind] = 'pending'
@@ -3510,6 +3670,7 @@ class Dashboard:
             self._peer_step()
             self._autofit_step()
             try:
+                self._zone_follow()
                 self._locate_step()
             except Exception as e:               # placement must never stop the dashboard
                 print(f"placement: {e}", file=sys.stderr)
@@ -4538,6 +4699,8 @@ class Dashboard:
                 return self.checkin_command(what, c)
             elif what in ('sound_test', 'quiet', 'mute'):
                 return self.sound_command(what, c)
+            elif what in ('map_undo', 'map_auto'):
+                return self.map_command(what)
             elif what == 'mode':
                 if c.get('mode') not in MODES:
                     return False, 'bad mode'
@@ -4830,7 +4993,7 @@ class Dashboard:
                                   light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
                        sounds=self.sounds_view(),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
-                       located=self.located, loc_check=self.loc_check,
+                       located=self.located, loc_check=self.loc_check, map_state=self._map_state(), link_table=self._link_table(),
                        devices_in_use={k: dict(e, since=r2(e['since']), last=r2(e['last'])) for k, e in self.dev_use.items()},
                        selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),
@@ -5012,7 +5175,7 @@ class Dashboard:
         out['nodes'] = list(nodes.values())[:64]
         return out
 
-    def map_save(self, m, who=''):
+    def map_save(self, m, who='', internal=False):
         """Validate and store a layout; (ok, message). Written atomically. With
         'edits' (what this page changed), merged into what is stored (_map_merge)."""
         edits = m.pop('edits', None) if isinstance(m, dict) else None
@@ -5027,6 +5190,8 @@ class Dashboard:
             # a page from before the merge (still open somewhere): it may only add what's new,
             # never replace your zones, settings or placements with its old copy
             m = self._map_merge(m, set())
+        if isinstance(edits, list) and 'zones' in edits and not internal:
+            self._zone_net_keep(before, m)
         p = self._map_path()
         if not p:
             return False, 'nowhere to save the map (no sessions folder)'
@@ -5036,6 +5201,12 @@ class Dashboard:
                 print(f"map: zones {zn(before)} -> {zn(m)}, left out {before.get('track_off', [])} -> "
                       f"{m.get('track_off', [])} (edits: {sorted(edits) if isinstance(edits, list) else 'an old page'}; {who[:60]})",
                       flush=True)
+        if not internal and isinstance(edits, list):   # (the very first change too: back to an empty map)
+            self._undo_note(before, m, edits)
+        return self._map_write(m)
+
+    def _map_write(self, m):
+        p = self._map_path()
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = p + '.tmp'
@@ -5044,7 +5215,176 @@ class Dashboard:
             os.replace(tmp, p)
         except OSError as e:
             return False, f'could not save the map ({e.strerror})'
+        self._layout_at = -9.0                       # read again at once, not in a second
         return True, 'saved'
+
+    # ---------- the watched house follows the network; every layout change can be undone ----------
+    UNDO_MAX, UNDO_JOIN_S, NET_STEADY_S = 20, 3.0, 10.0
+
+    def _net_name(self):
+        how, name = self.s.network or ('none', '')
+        return name if name and how not in ('none', 'switching') and len(name) <= 32 else ''
+
+    def _zone_net_keep(self, before, m):
+        """Zones edited by a page: the network each belongs to is kept (an older page drops it),
+        a newly watched one becomes the house of the network listened to now, and one you stop
+        watching is no longer that network's (or it would be watched again at once)."""
+        old = {z['id']: z for z in before.get('zones', [])}
+        zones = [z for z in m.get('zones', []) if 'near' not in z]
+        for z in zones:
+            was = old.get(z['id'], {})
+            if 'net' not in z and was.get('net'):
+                z['net'] = was['net']
+        on = [z for z in zones if z.get('watch')]
+        new = [z for z in on if not old.get(z['id'], {}).get('watch')]
+        net = self._net_name()
+        if new:
+            if net:
+                new[0]['net'] = net
+            for z in zones:                          # one house is watched at a time
+                if z is not new[0]:
+                    z.pop('watch', None)
+                    if z.get('net') == new[0].get('net'):
+                        z.pop('net', None)
+        elif not on:
+            for z in zones:
+                if old.get(z['id'], {}).get('watch'):
+                    z.pop('net', None)
+
+    def _zone_follow(self):
+        """The house you drew for the network listened to is the watched one, by itself: switch
+        networks and its zone is watched, with that network's routers and devices in it."""
+        now, net = time.monotonic(), self._net_name()
+        if net != getattr(self, '_net_was', None):
+            self._net_was, self._net_since = net, now
+        if not net or now - self._net_since < self.NET_STEADY_S:
+            return
+        zones = [z for z in self._layout().get('zones', []) if 'near' not in z]
+        mine = next((z for z in zones if z.get('net') == net), None)
+        watched = next((z for z in zones if z.get('watch')), None)
+        if mine is not None and mine is watched or mine is None and (watched is None or watched.get('net')):
+            return
+        m = self.map_load()
+        pick = (mine or watched)['id']               # a watched zone from before this had no network: it is this one's
+        for z in m.get('zones', []):
+            if z['id'] == pick:
+                z['watch'], z['net'] = True, net
+            else:
+                z.pop('watch', None)
+        ok, _msg = self._map_write(m)
+        if ok and mine is not None:
+            print(f"map: now watching {mine['name']!r}, the house of the network listened to", flush=True)
+
+    def _watch_area(self, layout):
+        """The watched house, when it is the house of the network listened to (else None: the
+        routers heard are not in there)."""
+        z, net = next((z for z in layout.get('zones', []) if z.get('watch')), None), self._net_name()
+        return None if z and net and z.get('net') and z['net'] != net else z
+
+    def _undo_path(self):
+        p = self._map_path()
+        return p and p + '.undo'
+
+    def _undo_list(self):
+        try:
+            with open(self._undo_path()) as f:
+                got = json.load(f)
+            return [e for e in got if isinstance(e, dict) and isinstance(e.get('map'), dict)] if isinstance(got, list) else []
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def _undo_write(self, rows):
+        p = self._undo_path()
+        with open(p + '.tmp', 'w') as f:
+            json.dump(rows[-self.UNDO_MAX:], f)
+        os.replace(p + '.tmp', p)
+
+    @staticmethod
+    def _undo_sig(m):
+        """What you decide in a layout; the Pi's own guesses, the view and the unit are not."""
+        nodes = sorted((n['key'], bool(n.get('placed')), n.get('hint'), n.get('floor'), n.get('facing'),
+                        (n['x'], n['y']) if n.get('placed') else None) for n in m.get('nodes', [])
+                       if n.get('placed') or n.get('hint') or 'facing' in n or n.get('floor'))
+        return json.dumps([nodes] + [m.get(k) for k in ('zones', 'track_off', 'plans', 'hub_floor', 'floor_h', 'hub_facing')],
+                          sort_keys=True)
+
+    def _undo_note(self, before, after, edits):
+        if self._undo_sig(before) == self._undo_sig(after):
+            return
+        try:
+            rows, now, what = self._undo_list(), time.time(), sorted(e for e in edits if e not in ('view', 'unit'))
+            if rows and rows[-1].get('what') == what and 0 <= now - rows[-1].get('at', 0) < self.UNDO_JOIN_S:
+                rows[-1]['at'] = now                 # one drag saves several times: one step back
+            else:
+                rows.append(dict(at=now, what=what, map=before))
+            self._undo_write(rows)
+            self._undo_n = len(rows[-self.UNDO_MAX:])
+        except OSError as e:
+            print(f"map undo: {e}", file=sys.stderr)
+
+    def map_command(self, what):
+        """map_undo: the layout from before the last change. map_auto: every router and device
+        back to automatic, in the watched house (boards stay where you put them)."""
+        cur = self.map_load()
+        if what == 'map_auto':
+            m = json.loads(json.dumps(cur))
+            mine = [n for n in m.get('nodes', []) if n['key'] != 'hub' and not n['key'].startswith('sat:')
+                    and (n.get('placed') or n.get('hint'))]
+            if not mine:
+                return True, 'Everything is automatic already'
+            for n in mine:
+                n['placed'] = False
+                for k in ('hint', 'fit', 'auto'):
+                    n.pop(k, None)
+                self.user_touch.pop(n['key'], None)
+            self._undo_note(cur, m, ['map_auto'])
+            ok, msg = self._map_write(m)
+            self._locate_at = 0.0
+            return ok, f"{len(mine)} back to automatic" if ok else msg
+        rows = self._undo_list()
+        if not rows:
+            return False, 'Nothing to undo'
+        try:
+            m = clean_map(rows[-1]['map'])
+        except ValueError:
+            return False, 'That step can\'t be read any more'
+        was = {p['id']: p for p in m.get('plans', [])}   # a picture itself isn't kept: one removed stays removed
+        m['plans'] = [was.get(p['id'], p) for p in cur.get('plans', [])]
+        for k in ('view', 'unit'):
+            m.pop(k, None)
+            if k in cur:
+                m[k] = cur[k]
+        seen = {n['key'] for n in m.get('nodes', [])}    # heard since then: kept
+        m['nodes'] = (m.get('nodes', []) + [n for n in cur.get('nodes', []) if n['key'] not in seen])[:MAP_NODES]
+        ok, msg = self._map_write(m)
+        if not ok:
+            return False, msg
+        try:
+            self._undo_write(rows[:-1])
+        except OSError as e:
+            print(f"map undo: {e}", file=sys.stderr)
+        self._undo_n = len(rows) - 1
+        self._locate_at = 0.0
+        return True, 'Undone'
+
+    def _map_state(self):
+        """For the pages: is the house of this network drawn, what you placed by hand, and can it be undone."""
+        if getattr(self, '_undo_n', None) is None:
+            self._undo_n = len(self._undo_list())
+        lay = self._layout()
+        z, net = self._watch_area(lay), self._net_name()
+        now = time.time()
+        lk = {(b, m) for b, ls in self.sat_links.items() for m, ln in ls.items()
+              if not (ln.flags & 2) and ln.at is not None and now - ln.at <= SAT_GONE_S}
+        hub = (self.cfg['hub'] or self.s.me or '').lower()
+        lk |= {(hub, m) for m in self.s.devices.poking}
+        ours = set(self.sats) | {hub}
+        caps = [self._link_cap(b) for b in self.sats]
+        links = dict(devices=sum(1 for _b, m in lk if m not in ours), boards=sum(1 for _b, m in lk if m in ours),
+                     max=max(caps, default=MAX_DEVS), old=any(self._slots_of(b) <= MAX_DEVS for b in self.sats))
+        return dict(links=links, net=net, house=z['name'] if z else None, house_id=z['id'] if z else None, undo=self._undo_n,
+                    by_hand=sum(1 for n in lay.get('nodes', []) if (n.get('placed') or n.get('hint'))
+                                and n['key'] != 'hub' and not n['key'].startswith(('sat:', 'old:'))))
 
     def _radio(self):
         """Every live ACK link (always, not only with per-link analysis): what the
@@ -5390,7 +5730,7 @@ class Dashboard:
                     tiles={k: dict(value=v, color=c, detail=t) for k, (v, c, t) in tiles.items()},
                     recent=recent, board={None: 'n/a', True: 'motion', False: 'still'}[s.board_motion],
                     counts=dict(motion=n_long, brief=n_brief, scans=len(s.hist_scans)),
-                    devices=f"{len(dv.devs)} heard · poking {len(dv.poking)}/{MAX_DEVS} ({dv.mode})",
+                    devices=f"{len(dv.devs)} heard · poking {len(dv.poking)}/{dv.slots} ({dv.mode})",
                     log=self.log_name, board_connected=bool(self.send),
                     alerting=[s.devices.link_label(x) for x in self._alerting()] if self.send else [],
                     light=dict(self.light.view(), live=bool(self.send) or self.demo),
@@ -5539,7 +5879,7 @@ class Dashboard:
                              why=r['why'], link=r['link'], poked=r['poked'], picked=r['picked'],
                              status=r['status'], ap=r['ap'], router=r['router'],
                              board=r['board']))
-        return dict(mode=dv.mode, modes=list(MODES), rows=rows, max=MAX_DEVS,
+        return dict(mode=dv.mode, modes=list(MODES), rows=rows, max=max(dv.slots, dv.picks_max),
                     poking=len(dv.poking), seen=dv.board_seen)
 
     def _network(self):
@@ -5660,6 +6000,8 @@ def clean_map(m):
                          w=_num(z.get('w'), 0.3, 1000), h=_num(z.get('h'), 0.3, 1000))
             if z.get('watch') and 'near' not in c:
                 c['watch'] = True                    # the watched area: people placed only in here
+            if z.get('net') and 'near' not in c:     # whose house it is: the network its routers and devices are on
+                c['net'] = _text(z['net'], 32)
             out['zones'].append(c)
     if 'plans' in m:                            # picture layers: where each sits, in metres
         plans = m['plans']

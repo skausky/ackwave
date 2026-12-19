@@ -7,8 +7,8 @@ for. It is pure logic fed with parsed board events, so it is tested without
 hardware; the GUI shows it and sends the commands.
 
 Modes:
-  auto    poke up to 4 devices that look stationary (the default)
-  all     poke up to 4 of the most active devices, phones included
+  auto    poke the devices that look stationary, as many as the board has slots (the default)
+  all     poke the most active devices, phones included
   manual  poke exactly the ones you tick
   off     poke no devices (the router link always runs)
 
@@ -29,7 +29,8 @@ import threading
 import time
 from collections import deque
 
-MAX_DEVS = 4
+MAX_DEVS = 4                     # poke slots of a board that doesn't say (older firmware)
+SLOTS_MAX = 12                   # ...and of the newest (SLOTS,<n>)
 OBSERVE_S = 180          # watch this long before calling a device stationary
 MIN_TX = 20              # frames it must have sent
 MIN_SAMPLES = 4          # signal readings needed to judge steadiness
@@ -162,6 +163,8 @@ class Devices:
         self.clock = clock
         self.mode = mode if mode in MODES else 'auto'
         self.manual = set(manual)
+        self.slots = MAX_DEVS            # this board's poke slots (its SLOTS line)
+        self.picks_max = MAX_DEVS        # how many you can tick: the roomiest board's slots (the dashboard sets it)
         self.devs = {}
         self.router_name = None          # node index -> name (the dashboard sets it); None: 'Router N'
         self.board_name = None           # another board's MAC -> your name for it, or None
@@ -294,9 +297,9 @@ class Devices:
         if self.mode == 'off':                           # no devices; links to other boards still (their own switch)
             bs = [dv for dv in self.devs.values() if self.status(dv, now)[0] == 'board' and self.allow_boards]
             bs.sort(key=lambda dv: (dv.mac not in self.poking, -dv.rssi, dv.mac))
-            return {dv.mac for dv in bs[:MAX_DEVS]}
+            return {dv.mac for dv in bs[:self.slots]}
         if self.mode == 'manual':
-            return set([m for m in sorted(self.manual) if self._may(m)][:MAX_DEVS])
+            return set([m for m in sorted(self.manual) if self._may(m)][:self.slots])
 
         def ok(dv):
             r = self.refused.get(dv.mac)
@@ -311,7 +314,7 @@ class Devices:
                      if ok(dv) and dv.tx > 0 and self._may(dv.mac)
                      and self.status(dv, now)[0] not in ('gone', 'dropped', 'board_other')]
             cands.sort(key=lambda dv: (dv.mac not in self.poking, not dv.board, -dv.tx_rate(now), dv.mac))
-        return {dv.mac for dv in cands[:MAX_DEVS]}
+        return {dv.mac for dv in cands[:self.slots]}
 
     def _may(self, mac):
         """A board while board links are allowed; a device while device links are."""
@@ -337,7 +340,7 @@ class Devices:
             return []
         want = self.desired()
         cmds = [f"UNPOKE,{m}" for m in sorted(self.poking) if m not in want]
-        room = MAX_DEVS - (len(self.poking) - len(cmds))
+        room = self.slots - (len(self.poking) - len(cmds))
         cmds += [f"POKE,{m}" for m in sorted(want - set(self.poking))][:max(room, 0)]
         return cmds
 
@@ -357,7 +360,7 @@ class Devices:
             self.mode = 'manual'
         if mac in self.manual:
             self.manual.discard(mac)
-        elif len(self.manual) < MAX_DEVS:
+        elif len(self.manual) < max(self.slots, self.picks_max):
             self.manual.add(mac)
             self.dropped.pop(mac, None)
         return self.reconcile()

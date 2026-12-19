@@ -19,7 +19,7 @@ from collections import Counter
 import numpy as np
 
 VERDICT = {-1: 'dropped', 0: 'AP frame', 1: 'ACK'}
-MAX_NODES = 8                         # keep in sync with main/csi_core.h
+MAX_NODES = 20                        # keep in sync with main/csi_core.h
 
 
 def poke_ta(me, node):
@@ -27,7 +27,7 @@ def poke_ta(me, node):
     local bit flipped, unicast, 2nd byte kept, last 4 bytes FNV-1a(MAC, node)."""
     b = [int(x, 16) for x in me.split(':')]
     h = 2166136261
-    for x in b + [node & 0xFF]:
+    for x in b + [node if node < 12 else node + 1]:          # 12 is the reports' own (REPORT_HASH)
         h = ((h ^ x) * 16777619) & 0xFFFFFFFF
     out = [(b[0] ^ 0x02) & 0xFE, b[1], h >> 24, (h >> 16) & 0xFF, (h >> 8) & 0xFF, h & 0xFF]
     return ':'.join(f'{x:02x}' for x in out)

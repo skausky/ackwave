@@ -14,7 +14,7 @@
 
 #define CSI_MAX_LEN 384
 #define MAX_APS     8                     // APs learned from beacons: nodes 0..7
-#define MAX_DEVS    4                     // devices you picked to poke: nodes 8..11
+#define MAX_DEVS    12                    // poke slots for devices and other boards: nodes 8..19 (they share DEVHZ: more links, the same airtime)
 #define MAX_NODES   (MAX_APS + MAX_DEVS)
 #define DEV_NODE(k) (MAX_APS + (k))
 
@@ -205,8 +205,12 @@ typedef struct { seen_dev_t d[MAX_SEEN]; } seen_list_t;
 // f = 802.11 frame without FCS. Returns the entry touched, or -1.
 static inline int seen_note(seen_list_t *l, const node_table_t *t, const uint8_t *f,
                             int len, int rssi, uint32_t now_ms) {
-    if (!f || len < 24 || (f[0] & 0x0C) != 0x08) return -1;     // data frames only
-    int ds = f[1] & 0x03;                                        // ToDS | FromDS<<1
+    if (!f || len < 16) return -1;
+    // Data frames; and the short ones a device sends its router: RTS, block ACK (request) and the
+    // power-save poll, often the only thing heard from one that sleeps or only downloads
+    bool ctl = f[0] == 0xB4 || f[0] == 0x84 || f[0] == 0x94 || f[0] == 0xA4;
+    if (!ctl && (len < 24 || (f[0] & 0x0C) != 0x08)) return -1;
+    int ds = ctl ? 1 : f[1] & 0x03;                              // ToDS | FromDS<<1
     const uint8_t *bssid, *dev;
     bool sent_by_dev;
     if (ds == 1)      { bssid = f + 4;  dev = f + 10; sent_by_dev = true;  }  // to AP
@@ -951,8 +955,12 @@ static inline uint32_t poke_hash(const uint8_t me[6], int node) {
     h ^= (uint8_t)node; h *= 16777619u;
     return h;
 }
+// The reports' address (REPORT_NODE) is hashed as 12 for good: it was node 12 when a board had 12
+// nodes, and hubs send their orders to it, so boards with older and newer firmware must agree on
+// it. The nodes from 12 up are hashed one higher.
+#define REPORT_HASH 12
 static inline void poke_ta(const uint8_t me[6], int node, uint8_t out[6]) {
-    uint32_t h = poke_hash(me, node);
+    uint32_t h = poke_hash(me, node < REPORT_HASH ? node : node == MAX_NODES ? REPORT_HASH : node + 1);
     out[0] = (uint8_t)((me[0] ^ 0x02) & 0xFE);
     out[1] = me[1];
     out[2] = (uint8_t)(h >> 24); out[3] = (uint8_t)(h >> 16);
@@ -979,7 +987,7 @@ static inline int poke_ta_node(const uint8_t me[6], const uint8_t *dmac) {
 // The hello carries no network name, but it is not encrypted: anyone nearby
 // with a sniffer could read whether a board sees motion.
 #define HELLO_LEN    71         // a report with no extra sections (version 4's size)
-#define REPORT_MAX_LEN 480      // a report with every section (version 5): 53 + 10 + links 110 + order 9 + breathing 6 + learned 22 + survey 242 + tag 8 = 460
+#define REPORT_MAX_LEN 560      // a report with every section (version 5): 53 + 10 + links 182 + order 9 + breathing 6 + learned 22 + survey 242 + tag 8 = 532
                                 // (the config section, 47 with 4 slots, goes only in reports without the survey)
 #define HELLO_V1_LEN 40         // a hello: who and where (broadcast, every board)
 #define HELLO_EVERY_MS 500      // hellos and reports each at a fixed rate: timing says nothing
@@ -1025,7 +1033,7 @@ typedef struct {
 enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7, TLV_BUILD = 8 };
 enum { RL_ACK = 1, RL_AP = 2, RL_DEVICE = 4 };           // link flags
 enum { RS_ROUTER = 0, RS_BOARD = 1, RS_DEVICE = 2 };     // survey kinds
-#define REP_LINKS_MAX 12
+#define REP_LINKS_MAX 20         // MAX_APS + MAX_DEVS
 #define REP_SEEN_MAX  30
 typedef struct { uint8_t mac[6]; uint8_t flags, ks, kl; } rep_link_t;      // 9 bytes on air
 typedef struct { uint8_t mac[6]; uint8_t kind; int8_t rssi; } rep_seen_t;  // 8 bytes on air
@@ -1034,14 +1042,15 @@ typedef struct { uint8_t mac[6]; uint8_t kind; int8_t rssi; } rep_seen_t;  // 8 
 // just sent, and a slot that pokes something silent is seen by its address.
 // Extra bits in rep_cfg_t.pol (above the POL_* ones): what the board has. A board
 // that sets CFG_HW says whether a buzzer works (CFG_BUZZER); older ones set neither.
-enum { CFG_BUZZER = 0x40, CFG_HW = 0x80 };
+// CFG_SLOTS: it has MAX_DEVS (12) poke slots; a board that doesn't say has 4.
+enum { CFG_SLOTS = 0x20, CFG_BUZZER = 0x40, CFG_HW = 0x80 };
 typedef struct {
     uint8_t pol;                // POL_* bits, and CFG_HW / CFG_BUZZER
     uint16_t sens, devhz;       // SENS x100 (0 = built in), device pokes/s
     uint8_t snd_mode, snd_vol; uint16_t snd_hz;
     uint8_t led_mode, led_pat, led_bright; uint32_t led_rgb;
     uint8_t out_mode; uint16_t out_secs;
-    uint8_t n_slots, slot[4][6];  // MAC of each poke slot in use (MAX_DEVS)
+    uint8_t n_slots, slot[MAX_DEVS][6];  // MAC of each poke slot in use (MAX_DEVS)
 } rep_cfg_t;
 #define REP_CFG_LEN 19          // + 6 per slot
 // Its counters (STATS, as /s over the last 5 s): pokes sent, ACKs matched, frames
@@ -1169,7 +1178,7 @@ static inline int build_report(uint8_t out[REPORT_MAX_LEN], const uint8_t me[6],
     }
     if (x && x->has_cfg && x->n_seen == 0) {   // never with the survey: both would pass REPORT_MAX_LEN
         const rep_cfg_t *c = &x->cfg;
-        int ns = c->n_slots < 4 ? c->n_slots : 4;
+        int ns = c->n_slots < MAX_DEVS ? c->n_slots : MAX_DEVS;
         m[n++] = TLV_CONFIG; m[n++] = (uint8_t)(REP_CFG_LEN + 6 * ns);
         m[n++] = c->pol;
         m[n++] = (uint8_t)c->sens; m[n++] = (uint8_t)(c->sens >> 8);
@@ -1287,7 +1296,7 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
                 c->led_rgb = (uint32_t)v[12] << 16 | (uint32_t)v[13] << 8 | v[14];
                 c->out_mode = v[15]; c->out_secs = (uint16_t)(v[16] | v[17] << 8);
                 c->n_slots = 0;
-                for (int k = 0; k < v[18] && k < 4 && REP_CFG_LEN + 6 * (k + 1) <= tl; k++) {
+                for (int k = 0; k < v[18] && k < MAX_DEVS && REP_CFG_LEN + 6 * (k + 1) <= tl; k++) {
                     memcpy(c->slot[k], v + REP_CFG_LEN + 6 * k, 6);
                     c->n_slots++;
                 }
@@ -2009,7 +2018,13 @@ static inline int parse_csi_data(const char *p, int len, int8_t *buf) {
 // Everything is time-based, so 10 Hz beacons and 100 Hz ACKs score alike.
 
 #define N_SC        52
-#define MAX_STREAMS (MAX_NODES * 2)
+// Routers: their ACKs and their own frames. Devices and boards: their ACKs only (nothing ever
+// used their own frames' scores, and each stream takes 1.4 KB of a board's RAM).
+#define MAX_STREAMS (MAX_APS * 2 + MAX_DEVS)
+static inline int md_slot(int node, int kind) {   // -1: not scored
+    if (node < 0 || node >= MAX_NODES || kind < 0 || kind > 1) return -1;
+    return node < MAX_APS ? node * 2 + kind : kind == CSI_KIND_ACK ? MAX_APS + node : -1;
+}
 #define MD_TOP_K    8
 #define MD_RING     1200            // floor samples kept: 120 s at 10 Hz
 #define MD_QRING 64                 // per-link quiet samples (1 Hz)
@@ -2662,8 +2677,8 @@ static inline float md_top_mean(const float *e) {
 // ready yet / the packet is unusable.
 static inline float md_update(motion_det_t *d, int node, int kind, int64_t ts, int rssi,
                               const int8_t *buf, int len) {
-    if (node < 0 || node >= MAX_NODES || kind < 0 || kind > 1) return -1;
-    if (ts < d->settle_until) return -1;
+    int slot = md_slot(node, kind);
+    if (slot < 0 || ts < d->settle_until) return -1;
     float a[N_SC];
     if (!lltf_amplitudes(buf, len, a)) return -1;
     float mean = 0;
@@ -2671,7 +2686,7 @@ static inline float md_update(motion_det_t *d, int node, int kind, int64_t ts, i
     mean /= N_SC;
     if (mean <= 0) return -1;
 
-    md_stream_t *s = &d->s[node * 2 + kind];
+    md_stream_t *s = &d->s[slot];
     const md_cfg_t *c = &d->c;
     if (s->n > 0) {
         // Scan check, ACK streams only (steady 100/s; a router's own frames are

@@ -88,7 +88,7 @@ int main(void) {
         float s = md_update(&det, src, kind, ts, rssi, buf, len);
         if (s >= 0)
             printf("SCORE %lld %d %d %.6f %.6f\n", ts, src, kind, s,
-                   det.s[src * 2 + kind].score_l);
+                   det.s[md_slot(src, kind)].score_l);
         int change = md_eval(&det, ts);
         if (md_take_cal_event(&det))
             printf("CALIB %lld %s %s\n", ts, md_phase_name(det.phase), md_why_name(det.why));

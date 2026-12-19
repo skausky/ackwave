@@ -1528,7 +1528,7 @@ function renderSlow() {
   else if (page === 'log' && window.Sensors) { window.Sensors.bindLog(); window.Sensors.logPage(slow); if (window.Visits) window.Visits.page(); if (window.Night) window.Night.render(); }
   else if (page === 'classic') { renderHome(); drawTimeline('#home-tl', true); drawWhere(); window.AckMap.update(slow, fast && fast.header); }
   else if (page === 'graphs') { if (window.Graphs) window.Graphs.slow(); if (!window.Graphs || window.Graphs.isHub()) drawTimeline(); }
-  else if (page === 'links') { renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
+  else if (page === 'links') { if (window.LinkGrid) window.LinkGrid.render(slow); renderLinks(); renderRates(); renderGates(); renderRouters(); renderDev(); renderAlerts(); }
   else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); renderPlaceCheck('#map-place'); }
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }

@@ -358,7 +358,7 @@ def main():
     try:
         st, body = request(port, 'GET', '/')
         assert st == 200 and b'ackwave' in body and b'simple.js' in body, "the simple app opens first"
-        for page in ('/simple.html', '/simple.js', '/simple.css', '/simple-map.js', '/simple-photo.js', '/simple-alerts.js', '/simple-teach.js', '/theme.js', '/index.html'):   # and the full dashboard stays one link away
+        for page in ('/simple.html', '/simple.js', '/simple.css', '/simple-map.js', '/simple-photo.js', '/simple-house.js', '/simple-alerts.js', '/simple-teach.js', '/theme.js', '/index.html'):   # and the full dashboard stays one link away
             st, body = request(port, 'GET', page)
             assert st == 200 and body, f'{page} not served'
         st, body = request(port, 'GET', '/snapshot?win=120')

@@ -8,6 +8,9 @@
 (() => {
   'use strict';
   const FT = 0.3048, GLOW_S = 7, TRAIL_S = 45, JUMP_M = 3, VAGUE_M = 3, CELL = 0.25;
+  // A spot is never claimed closer than this: beside a radar that measures distance (2026-12-18) the
+  // estimate was off by 5.4 ft half of the time.
+  const SURE_M = 1.65, off_ = (p) => Math.max(SURE_M, p.r), LOST_M = 6;   // past LOST_M either way it isn't a place any more: said so, not drawn
   // unlikely -> likeliest: transparent, violet, orange, pale yellow (reads in order without its colour too)
   const STOPS = [[0, 60, 30, 120, 0], [0.12, 80, 35, 150, 0.25], [0.4, 190, 50, 110, 0.6], [0.7, 250, 130, 40, 0.8], [1, 255, 240, 165, 0.95]];
   const LUT = new Uint8ClampedArray(256 * 4);
@@ -148,8 +151,8 @@
     for (let k = 1; k * step * unit() < far; k++) { ctx.beginPath(); ctx.arc(X(0), Y(0), k * step * unit() * V.s, 0, 2 * Math.PI); ctx.stroke(); }
     ctx.beginPath(); ctx.moveTo(X(0), 0); ctx.lineTo(X(0), V.H); ctx.moveTo(0, Y(0)); ctx.lineTo(V.W, Y(0)); ctx.stroke();
     for (const z of m.zones || []) {
-      if (z.watch || !Number.isFinite(z.w)) continue;
-      ctx.strokeStyle = 'rgba(160,180,200,.4)'; ctx.strokeRect(X(z.x), Y(z.y), z.w * V.s, z.h * V.s);
+      if (!Number.isFinite(z.w)) continue;
+      ctx.strokeStyle = z.watch ? 'rgba(79,214,207,.6)' : 'rgba(160,180,200,.4)'; ctx.strokeRect(X(z.x), Y(z.y), z.w * V.s, z.h * V.s);
       label(z.name || '', X(z.x) + 6, Y(z.y) + 11, { size: 11, color: '#94a1b2' });
     }
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
@@ -168,7 +171,7 @@
     const [dx, dy, room] = [[0, -1, Y(0)], [0, 1, V.H - Y(0)], [1, 0, V.W - X(0)], [-1, 0, X(0)]].sort((a, b) => b[2] - a[2])[0];   // ring distances, where there's most room
     for (let k = 1; k * step * unit() * V.s < room - 16; k++) { const d = k * step * unit() * V.s; label(len(k * step * unit()), X(0) + dx * d + (dx ? 0 : 5), Y(0) + dy * d + (dx ? 9 : 0), { size: 11, w: 500, color: '#94a1b2', align: dx ? 'center' : 'left' }); }
     for (const [k, p] of at_) if (!isBoard(k)) { ctx.save(); ctx.translate(X(p.x), Y(p.y)); ctx.rotate(Math.PI / 4); ctx.fillStyle = '#94a1b2'; ctx.fillRect(-4, -4, 8, 8); ctx.restore(); }
-    const placed = live && now - peopleAt < 5000 ? people : [];
+    const placed = live && now - peopleAt < 5000 ? people.filter((p) => p.r <= LOST_M) : [];
     for (const [k, p] of at_) {
       if (!isBoard(k)) continue;
       const s = st[k], c = COL[s && s.state] || '#7d8794', x = X(p.x), y = Y(p.y), left = x > V.W / 2;
@@ -189,12 +192,12 @@
         }
       }
       for (const p of placed) {
-        const x = X(p.x), y = Y(p.y), r = Math.max(14, p.r * V.s);
+        const x = X(p.x), y = Y(p.y), r = Math.max(14, off_(p) * V.s);
         ctx.globalAlpha = p.age > 1.5 ? 0.5 : 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
-        ctx.beginPath(); ctx.moveTo(x - 7, y); ctx.lineTo(x + 7, y); ctx.moveTo(x, y - 7); ctx.lineTo(x, y + 7); ctx.stroke();
+        // no mark in the middle: the person is somewhere in the circle, not at its centre
         if (p.heading !== null && p.speed > 0.25 && p.r <= VAGUE_M) { ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(x + 10 * Math.cos(p.heading), y + 10 * Math.sin(p.heading)); ctx.lineTo(x + 24 * Math.cos(p.heading), y + 24 * Math.sin(p.heading)); ctx.stroke(); }
-        label(`Person ${placed.indexOf(p) + 1}`, x, y - r - 9 > 8 ? y - r - 9 : Math.min(V.H - 34, y + r + 9), { align: 'center' });
+        label(`Somewhere in here${placed.length > 1 ? ` (${placed.indexOf(p) + 1})` : ''}`, x, y - r - 9 > 8 ? y - r - 9 : Math.min(V.H - 34, y + r + 9), { align: 'center' });
         ctx.globalAlpha = 1;
       }
       for (const p of truth || []) { ctx.strokeStyle = '#4fd6cf'; ctx.lineWidth = 2; ctx.strokeRect(X(p.x) - 5, Y(p.y) - 5, 10, 10); label('real (simulated)', X(p.x) + 10, Y(p.y) + 12, { size: 11, color: '#4fd6cf' }); }
@@ -232,12 +235,14 @@
     if (people.length && Date.now() - peopleAt < 5000) {
       return people.map((p, i) => {
         const [k, d] = at_.map(([kk, b]) => [kk, Math.hypot(b.x - p.x, b.y - p.y)]).sort((a, b) => a[1] - b[1])[0];
-        if (p.r > VAGUE_M) return [`Person ${i + 1}: somewhere around ${(st[k] && st[k].name) || 'the hub'}`, `within ${len(p.r)}${p.age > 1.5 ? ', just lost' : ''}`];
-        return [`Person ${i + 1}: ${len(d)} from ${(st[k] && st[k].name) || 'the hub'}`, [`within ${len(p.r)}`, p.age > 1.5 ? 'just lost' : p.speed > 0.25 ? `${unit() === 1 ? p.speed.toFixed(1) : (p.speed / FT).toFixed(1)} ${unit() === 1 ? 'm' : 'ft'}/s` : 'staying put'].join(', ')];
+        if (p.r > LOST_M) return ['Someone is moving', 'Where exactly isn\'t known: the links don\'t agree on a place.'];
+        const who = people.length > 1 ? `Estimate ${i + 1}` : 'Estimate';
+        if (off_(p) > VAGUE_M) return [`${who}: somewhere around ${(st[k] && st[k].name) || 'the hub'}`, `give or take ${len(off_(p))}${p.age > 1.5 ? ', just lost' : ''}`];
+        return [`${who}: about ${len(d)} from ${(st[k] && st[k].name) || 'the hub'}`, [`give or take ${len(off_(p))}`, p.age > 1.5 ? 'just lost' : p.speed > 0.25 ? `${unit() === 1 ? p.speed.toFixed(1) : (p.speed / FT).toFixed(1)} ${unit() === 1 ? 'm' : 'ft'}/s` : 'staying put'].join(', ')];
       });
     }
     const mv = Object.values(st).filter((s) => s.state === 'moving');
-    return mv.length ? [[`Movement by ${window.Ack.list(mv.map((s) => s.name))}`, 'Too few lines see it to say where exactly.']] : [['Nobody moving', 'Heat appears where someone moves.']];
+    return mv.length ? [[`${window.Ack.list(mv.map((s) => s.name))} ${mv.length > 1 ? 'see' : 'sees'} movement`, 'Where exactly isn\'t known: too few links see it.']] : [['Nobody moving', 'Heat appears where someone moves.']];
   }
   function list() {
     const r = rows(), box = $('#radar-list');
@@ -272,7 +277,8 @@
     return true;
   }
   window.addEventListener('resize', () => { V = null; kick(); });
-  window.SimpleMap = { render, feed, setMode, get mode() { return mode; }, save, spots, pics, isBoard, len,
+  const reload = () => { at = 0; V = null; load(); };       // the layout was changed on the Pi (undo, automatic)
+  window.SimpleMap = { render, reload, feed, setMode, get mode() { return mode; }, save, spots, pics, isBoard, len,
     get layout() { return m; }, get unit() { return m && m.unit === 'm' ? 'm' : 'ft'; },
     get dim() { return dim; }, set dim(v) { dim = v; try { localStorage.setItem('ackwave.dim', v); } catch (e) { /* private mode */ } kick(); }, redraw() { V = null; kick(); } };
 })();

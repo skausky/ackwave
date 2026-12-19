@@ -5,7 +5,9 @@ import json
 import os
 import tempfile
 import time
+import types
 
+import analyze
 from boards import ClockMap, House, SatLink, board_ts, split_tag
 from compare import compare, report
 from fake_csi import OTHER_BOARDS, generate_boards
@@ -386,14 +388,25 @@ def pi_places_radios():
     c = d.loc_check
     assert {r['key'] for r in c['rows']} == {'hub', A_, B_, C_} and c['mean_err'] < 1.0, c
     assert c['env'] and abs(c['env']['n'] - 2.8) < 0.1
-    # a device nobody links to: not held inside the area
+    # a device nobody links to is kept in the area too (signal strength can't say it isn't)...
     heard[FAR] = [[o, lvl(spots[o], (14.0, 3.0), -45.0)] for o in spots]
     nodes.append(dict(key=FAR, name='far', x=0.0, y=0.0, placed=False))
     d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='House', x=-1.0, y=-1.0, w=9.0, h=9.0, watch=True)]))
     d._layout_at = -9.0
     d._locate_at = d._heard_at = 0.0
     d._locate_step()
-    assert FAR in d.located and not d.located[FAR]['in_area']
+    g = d.located[FAR]
+    assert g['in_area'] and not g['outside'] and -1 <= g['x'] <= 8 and -1 <= g['y'] <= 8, g
+    # ...but one beside your boards, far too loud for a watched house 20 m away, is placed by the boards
+    d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='Other', x=25.0, y=-1.0, w=9.0, h=9.0, watch=True)], edits=['zones']))
+    heard[DEV] = [[o, lvl(spots[o], (1.0, 1.0), -42.0)] for o in spots]
+    d._heard_avg.clear()
+    d._layout_at = -9.0
+    d._locate_at = d._heard_at = 0.0
+    d._locate_step()
+    g = d.located[DEV]
+    assert g['outside'] and math.dist((g['x'], g['y']), (1.0, 1.0)) < 1.5, g
+    d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='House', x=-1.0, y=-1.0, w=9.0, h=9.0, watch=True)], edits=['zones']))
     # placed by you: left alone; the router you placed joins the check
     nodes = [dict(n, placed=True, x=3.0, y=2.0) if n['key'] == R else n for n in nodes]
     assert d.map_save(dict(nodes=nodes, edits=['node:' + R]))[0]
@@ -554,6 +567,119 @@ def follow_network():
     sent2.clear()
     d2.command(dict(cmd='use', name='Net'))
     assert sent2 == ['USE,Net'], sent2
+
+
+def many_links():
+    """A board with 12 slots keeps its links to the other boards and gives every other slot to
+    a device that answers; one that never answers is dropped; phones stay out in Auto; a
+    board that doesn't say (older firmware) is asked for no more than it has."""
+    SAT, SAT2, HUB = (mac(0xc4, 0x9e, 0x7e, 1, 1, i) for i in (1, 2, 3))
+    DEVS = [mac(0x50, 0x02, 0x91, 0, 0, i) for i in range(11)]
+    PHONE, MUTE = mac(0x02, 0, 0, 0, 0, 9), DEVS[4]
+    cfg = lambda slots, tail: f"SATC,{SAT},1,1,0,200,off,10,2700,status,40,strength,ff0000,off,0,{'|'.join(slots)},buzzer{tail}"
+    assert analyze.parse_line(cfg([], ''))[1]['cap'] == 4 and analyze.parse_line(cfg(DEVS, ',slots12'))[1]['cap'] == 12
+    real = time.time
+    for tail, cap in ((',slots12', 12), ('', 4)):
+        for mode in ('auto', 'off'):
+            now = [real()]
+            web.time.time = lambda: now[0]
+            try:
+                d = Dashboard(State(60), send=[].append, settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+                d.cfg['hub'] = HUB
+                d.s.devices.mode = mode
+                d._peer_on = lambda: True
+                d.picker.clock = lambda: now[0]
+                slots, most, late = [PHONE], 0, 100     # (a phone left in its memory); the second board joins late
+                def order(sat, line, why='', front=False):
+                    verb, _, o = line.partition(',')
+                    if sat != SAT or verb not in ('POKE', 'UNPOKE'):
+                        return
+                    if verb == 'UNPOKE':
+                        slots[:] = [] if o == 'all' else [x for x in slots if x != o]
+                    elif o not in slots:
+                        assert len(slots) < min(cap, 10), f'asked for more than its {cap} slots'
+                        slots.append(o)
+                d._sat_send = order
+                d._sat_busy = lambda m: False
+                for step in range(260):
+                    now[0] += 6
+                    for m in (SAT, SAT2):
+                        d.sats[m] = dict(d.sats.get(m, {}), at=now[0], links=len(slots) if m == SAT else 0, via='air')
+                    d._sat_cfg_line(cfg(slots, tail))
+                    d.surveys[SAT] = {m: dict(rssi=-55 - i, kind=k, at=now[0]) for i, (m, k) in enumerate(
+                        ([(SAT2, 'board')] if step > late else []) + [(HUB, 'board')] + [(x, 'device') for x in DEVS + [PHONE]])}
+                    d.sat_links[SAT] = {m: types.SimpleNamespace(flags=1, at=now[0], settled=True, confirmed=False, moving=False,
+                                                                 level=lambda: 0.2) for m in slots if m != MUTE}
+                    if step < 3:                         # the devices spoke once, at the start: quiet ones are remembered
+                        d.heard_dev[SAT] = {x: (-57 - i, now[0]) for i, x in enumerate(DEVS + [PHONE])}
+                    d._peer_step()
+                    most = max(most, len(slots))
+                boards = {SAT2, HUB}
+                t = d._link_table()                      # the Links page says what happened to each
+                e = {x['key']: x for x in t['ends']}
+                assert t['boards'][1]['slots'] == min(cap, 10) and t['boards'][1]['old'] == (cap == 4), t['boards']
+                assert all(bool(e[x]['links']) == (x in slots) and (e[x]['links'] or e[x]['why']) for x in DEVS), e
+                assert 'phone' in e[PHONE]['why'] or mode == 'off', e[PHONE]
+                assert boards <= set(slots) and PHONE not in slots, (cap, mode, slots)
+                if mode == 'off':
+                    assert set(slots) == boards, slots
+                elif cap == 12:
+                    assert len(slots) == 10 and MUTE not in slots, (len(slots), slots)   # 200 pokes/s: 20 each
+                else:
+                    assert len(slots) == 4 and MUTE not in slots, slots
+            finally:
+                web.time.time = real
+    print('every slot used: ok')
+
+
+def house_by_itself():
+    """The zone you draw is the house of the network listened to: switching networks switches the
+    watched zone; unwatching sticks; another network's house never takes this one's routers;
+    every change can be undone; hand-placed routers can all go back to automatic."""
+    d = Dashboard(State(60), send=[].append, settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))
+    R, S = 'r:' + mac(0xaa, 0xbb, 0xcc, 1, 2, 3), 'sat:' + mac(0xc4, 0x9e, 0x7e, 1, 1, 1)
+    zone = lambda i, x, **k: dict(id=i, name=i, x=x, y=0.0, w=8.0, h=8.0, **k)
+    zs = lambda: {z['id']: (bool(z.get('watch')), z.get('net')) for z in d.map_load().get('zones', [])}
+    def net(name):
+        d.s.network = ('chosen', name)
+        d._net_was, d._net_since = name, -1e9
+        d._layout_at = -9.0
+        d._zone_follow()
+    net('Home')
+    nodes = [dict(key=S, x=5.0, y=0.0, placed=True), dict(key=R, x=1.0, y=1.0)]
+    assert d.map_save(dict(nodes=nodes, zones=[zone('a', 0.0, watch=True)], edits=['zones', 'node:' + S, 'node:' + R]))[0]
+    assert zs() == {'a': (True, 'Home')}, zs()               # bound to the network by the Pi, not by the page
+    net('Guest')                                             # no house drawn for it: the old one isn't its routers' box
+    assert zs() == {'a': (True, 'Home')} and d._watch_area(d._layout()) is None and d._map_state()['house'] is None
+    assert d.map_save(dict(zones=[zone('a', 0.0, watch=True), zone('b', 40.0, watch=True)], edits=['zones']))[0]
+    assert zs() == {'a': (False, 'Home'), 'b': (True, 'Guest')}, zs()   # (an old page without 'net' loses nothing)
+    net('Home')
+    assert zs() == {'a': (True, 'Home'), 'b': (False, 'Guest')}, zs()
+    d.s.network = ('switching', 'Guest')                     # on its way: nothing moves yet
+    d._zone_follow()
+    assert zs()['a'][0]
+    net('Home')
+    assert d.map_save(dict(zones=[zone('a', 0.0), zone('b', 40.0)], edits=['zones']))[0]
+    net('Home')
+    assert not any(w for w, _n in zs().values()), zs()       # you unticked it: it stays so
+    # a router dragged away by accident: one step back, then all automatic, then back again
+    n = {x['key']: x for x in d.map_load()['nodes']}
+    time.sleep(0.01)
+    assert d.map_save(dict(nodes=[dict(n[R], x=99.0, placed=True)], edits=['node:' + R]))[0]
+    at = lambda: next(x for x in d.map_load()['nodes'] if x['key'] == R)
+    assert at()['placed'] and d._map_state()['by_hand'] == 1
+    assert d.map_command('map_undo') == (True, 'Undone') and not at().get('placed') and at()['x'] == 1.0
+    assert d.map_save(dict(nodes=[dict(n[R], x=99.0, placed=True)], edits=['node:' + R]))[0]
+    assert d.map_command('map_auto')[0] and not at().get('placed') and d._map_state()['by_hand'] == 0
+    assert next(x for x in d.map_load()['nodes'] if x['key'] == S)['placed']       # boards stay
+    assert d.map_command('map_undo')[0] and at()['placed']
+    k = d._map_state()['undo']                               # looking around or a guess moving is no step
+    assert d.map_save(dict(view=dict(x=1.0, y=1.0, s=20.0), edits=['view']))[0] and d._map_state()['undo'] == k
+    while d.map_command('map_undo')[0]:
+        pass
+    assert not d.map_load().get('zones')                     # all the way: the first change is undone too
+    assert d.map_command('map_undo') == (False, 'Nothing to undo')
+    print('the house follows the network, undo: ok')
 
 
 def poke_policy():
@@ -876,6 +1002,8 @@ if __name__ == '__main__':
     pi_places_radios()
     devices_in_use()
     follow_network()
+    many_links()
+    house_by_itself()
     poke_policy()
     wires_and_rules()
     live_stream_and_demo()

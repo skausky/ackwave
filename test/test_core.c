@@ -212,6 +212,22 @@ int main(void) {
     CHECK(poke_ta_node(ME, AP1) == -1);
     CHECK(poke_ta_node(ME, NULL) == -1);
     uint8_t tax[6]; poke_ta(ME, REPORT_NODE, tax);
+    {   // each scored stream has its own place, all inside the table; a device's own frames have none
+        bool used[MAX_STREAMS] = {false};
+        for (int n = 0; n < MAX_NODES; n++) for (int k = 0; k < 2; k++) {
+            int s = md_slot(n, k);
+            if (n >= MAX_APS && k == CSI_KIND_AP) { CHECK(s == -1); continue; }
+            CHECK(s >= 0 && s < MAX_STREAMS && !used[s]);
+            if (s >= 0 && s < MAX_STREAMS) used[s] = true;
+        }
+        for (int s = 0; s < MAX_STREAMS; s++) CHECK(used[s]);
+        CHECK(md_slot(MAX_NODES, 1) == -1 && md_slot(-1, 0) == -1);
+    }
+    {   // the report's address never changes between firmwares (a hub's orders go to it), and is no poke's
+        uint32_t h = poke_hash(ME, 12);
+        CHECK(tax[2] == (uint8_t)(h >> 24) && tax[3] == (uint8_t)(h >> 16) && tax[4] == (uint8_t)(h >> 8) && tax[5] == (uint8_t)h);
+        for (int i = 0; i < MAX_NODES; i++) { uint8_t o[6]; poke_ta(ME, i, o); CHECK(memcmp(o, tax, 6) != 0); }
+    }
     CHECK(poke_ta_node(ME, tax) == -1);                    // the report's address is no node
     {   // Boards from one batch, a few MACs apart: no address of one is the
         // other's (it used to be MAC + n: 4 apart shared 5 addresses), and no
@@ -452,6 +468,20 @@ int main(void) {
               && sl.d[e].rssi_x16 / 16 == -55 && sl.d[e].last_ms == 1100); // AP's RSSI ignored
         memcpy(df + 4, BC, 6);
         CHECK(seen_note(&sl, &dt, df, 24, -40, 1100) == -1);   // broadcast
+        {   // the short frames: receiver at 4, sender at 10. From a device to our AP: listed; else not
+            static const uint8_t kinds[4] = { 0xB4, 0x84, 0x94, 0xA4 };
+            for (int q = 0; q < 4; q++) {
+                seen_list_t s2 = {0};
+                uint8_t c[16] = { kinds[q], 0 };
+                memcpy(c + 4, AP1, 6); memcpy(c + 10, PLUG, 6);
+                int n = seen_note(&s2, &dt, c, 16, -61, 2000);
+                CHECK(n >= 0 && memcmp(s2.d[n].mac, PLUG, 6) == 0 && s2.d[n].n_tx == 1 && s2.d[n].rssi_x16 == -61 * 16);
+                CHECK(seen_note(&s2, &dt, c, 15, -61, 2000) == -1);           // cut short
+                memcpy(c + 4, PLUG, 6); memcpy(c + 10, AP1, 6);               // the AP's to a device: says nothing of its signal
+                CHECK(seen_note(&s2, &dt, c, 16, -61, 2000) == -1);
+                c[0] = 0xD4; CHECK(seen_note(&s2, &dt, c, 16, -61, 2000) == -1);   // an ACK names nobody
+            }
+        }
         df[1] = 0x01; memcpy(df + 4, AP2, 6); memcpy(df + 10, PLUG, 6);
         CHECK(seen_note(&sl, &dt, df, 24, -40, 1100) == -1);   // AP2 isn't ours here
         CHECK(sl.d[e].ap == node_find(&dt, AP1) && node_is_ap(sl.d[e].ap));  // its AP is kept
@@ -905,7 +935,7 @@ int main(void) {
         md_init(&vd, &vc, 0);
         const int64_t T = 100000000;
         md_stream_t *fr = &vd.s[0 * 2 + CSI_KIND_AP], *ack = &vd.s[0 * 2 + CSI_KIND_ACK];
-        md_stream_t *dev = &vd.s[DEV_NODE(0) * 2 + CSI_KIND_ACK];
+        md_stream_t *dev = &vd.s[md_slot(DEV_NODE(0), CSI_KIND_ACK)];
         fr->n = 50;  fr->t_last = T;  fr->score_s = 5;  fr->score_l = 4;
         ack->n = 50; ack->t_last = T; ack->score_s = 1; ack->score_l = 1;
         dev->n = 50; dev->t_last = T; dev->score_s = 9; dev->score_l = 9;
@@ -1429,7 +1459,7 @@ int main(void) {
             x.has_ml = true; x.ml_motion = 1; x.ml_p[0] = 10; x.ml_p[1] = 20; x.ml_p[2] = 225;
             for (int i = 0; i < 8; i++) x.ml_f[i] = (int16_t)(i * 1000 - 3500);
             int n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
-            CHECK(n == 460 && n <= REPORT_MAX_LEN);
+            CHECK(n == 532 && n <= REPORT_MAX_LEN);
             CHECK(hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_breath && y.br_level == BR_CLEAR &&
                   y.br_rate2 == 28 && y.br_prom == 200 && y.br_agree == 75 && y.has_order && y.n_seen == REP_SEEN_MAX);
             CHECK(y.has_ml && y.ml_motion == 1 && y.ml_p[2] == 225 && y.ml_f[0] == -3500 && y.ml_f[7] == 3500);
@@ -1442,22 +1472,22 @@ int main(void) {
             x.has_breath = true; x.has_ml = true;
             x.has_cfg = true;
             rep_cfg_t *c = &x.cfg;
-            c->pol = POL_DEVICES | CFG_HW; c->sens = 160; c->devhz = 200; c->snd_mode = SND_BEEP; c->snd_vol = 3; c->snd_hz = 2700;
+            c->pol = POL_DEVICES | CFG_HW | CFG_SLOTS; c->sens = 160; c->devhz = 200; c->snd_mode = SND_BEEP; c->snd_vol = 3; c->snd_hz = 2700;
             c->led_mode = 1; c->led_pat = 2; c->led_bright = 40; c->led_rgb = 0x12ab34; c->out_mode = OUT_MODE_MOTION; c->out_secs = 300;
-            c->n_slots = 4;
-            for (int i = 0; i < 4; i++) { memcpy(c->slot[i], PLUG, 6); c->slot[i][5] = (uint8_t)(0x40 + i); }
+            c->n_slots = MAX_DEVS;
+            for (int i = 0; i < MAX_DEVS; i++) { memcpy(c->slot[i], PLUG, 6); c->slot[i][5] = (uint8_t)(0x40 + i); }
             int n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
             CHECK(n <= REPORT_MAX_LEN);
             CHECK(hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_cfg && y.has_order && y.n_links == REP_LINKS_MAX);
-            CHECK(y.cfg.pol == (POL_DEVICES | CFG_HW) && !(y.cfg.pol & CFG_BUZZER) && !(y.cfg.pol & POL_BOARDS) &&   // says: no buzzer
+            CHECK(y.cfg.pol == (POL_DEVICES | CFG_HW | CFG_SLOTS) && (CFG_SLOTS & (POL_DEVICES | POL_BOARDS | CFG_HW | CFG_BUZZER)) == 0 && !(y.cfg.pol & CFG_BUZZER) && !(y.cfg.pol & POL_BOARDS) &&   // says: no buzzer
                   (CFG_HW & (POL_DEVICES | POL_BOARDS)) == 0 && (CFG_BUZZER & (POL_DEVICES | POL_BOARDS)) == 0 && y.cfg.sens == 160 && y.cfg.devhz == 200 && y.cfg.snd_hz == 2700 &&
-                  y.cfg.led_rgb == 0x12ab34 && y.cfg.out_secs == 300 && y.cfg.n_slots == 4 && y.cfg.slot[3][5] == 0x43);
+                  y.cfg.led_rgb == 0x12ab34 && y.cfg.out_secs == 300 && y.cfg.n_slots == MAX_DEVS && y.cfg.slot[MAX_DEVS - 1][5] == 0x40 + MAX_DEVS - 1);
             x.has_stats = true;                  // its counters ride with the config, and it all still fits
             x.st = (rep_stats_t){ 300, 280, 4100, 7, 60, 1, 20 };
             n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);
             CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y) && y.has_cfg && y.has_stats);
             CHECK(y.st.poke == 300 && y.st.ack == 280 && y.st.drop == 4100 && y.st.qfull == 7 && y.st.apcap == 60 &&
-                  y.st.tx_err == 1 && y.st.peer_hz == 20 && y.cfg.n_slots == 4);
+                  y.st.tx_err == 1 && y.st.peer_hz == 20 && y.cfg.n_slots == MAX_DEVS);
             x.has_build = true;                  // and its build, at the longest: still fits
             memset(x.ver, 'a', BUILD_VER_MAX); x.ver[BUILD_VER_MAX] = '\0';
             memcpy(x.ver, "08e155c4-dirty", 14);

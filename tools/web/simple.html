@@ -35,7 +35,7 @@
       <figure class="map-box" id="map-box" hidden>
         <div class="map-top"><div id="heat-mode"></div><button type="button" class="chip" id="map-big" aria-pressed="false">Expand</button></div>
         <canvas id="map" role="img" aria-label="Radar"></canvas>
-        <div class="heat-key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></div>
+        <div class="heat-key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span><button type="button" class="btn text" id="map-house" hidden>House</button><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></div>
         <ul id="radar-list" class="radar-list"></ul>
       </figure>
       <div>
@@ -97,6 +97,8 @@
         <button type="button" id="wifi-scan" class="btn ghost">Find networks</button></div>
       <ul id="wifi-list" class="list plain"></ul>
     </div>
+    <h2 class="sec">The router's house</h2>
+    <div class="card" id="house-box"></div>
     <details class="card"><summary>Where to put a board</summary>
       <ul class="tips">
         <li>One per room, about chest height, on a shelf or the wall.</li>
@@ -109,7 +111,7 @@
     <div class="card" id="display-box"></div>
     <h2 class="sec">Console</h2>
     <nav class="links" aria-label="Console pages">
-      <a href="index.html#/map"><b>Map</b><span>Place boards, floor plan, areas</span></a>
+      <a href="index.html#/map"><b>Map</b><span>Move boards, floor plan, other areas</span></a>
       <a href="index.html#/log"><b>Walks</b><span>Routes, stories, export</span></a>
       <a href="index.html#/activity"><b>Activities</b><span>Every clip, per board</span></a>
       <a href="index.html#/graphs"><b>Live charts</b><span>Signal, breathing, scores</span></a>
@@ -126,6 +128,7 @@
 <script src="simple.js"></script>
 <script src="simple-map.js"></script>
 <script src="simple-photo.js"></script>
+<script src="simple-house.js"></script>
 <script src="simple-alerts.js"></script>
 <script src="simple-teach.js"></script>
 </body>

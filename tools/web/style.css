@@ -1912,6 +1912,13 @@ label.bz-row > span { min-width: 0; padding-top: 1px; }
 .ms-row.warn span::before { content: '! '; color: var(--warn); font-weight: 800; }
 .ms-trust { font-size: var(--fs-sm); background: var(--card2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .ms-trust ol { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 4px; color: var(--text-2); }
+.map-ask { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 10px; padding: 12px 14px;
+  border: 1px solid var(--accent); border-radius: 12px; background: var(--card2); }
+.map-ask[hidden] { display: none; }
+.map-ask > div { flex: 1 1 260px; display: grid; gap: 2px; }
+.map-more { margin-bottom: 8px; }
+.map-more > summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
+.map-more[open] > summary { margin-bottom: 8px; }
 .map-all > summary { cursor: pointer; padding: 8px 0; }
 .map-all[open] > summary { margin-bottom: 8px; }
 /* light: the state words without their dark-theme glow (it blurs on white) */
@@ -1919,3 +1926,13 @@ label.bz-row > span { min-width: 0; padding-top: 1px; }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) .badge, :root:not([data-theme="dark"]) .hero-word, :root:not([data-theme="dark"]) .bh-word { text-shadow: none; }
 }
+
+/* the Links page's grid: boards across, what they link to down */
+.lg { border-collapse: separate; border-spacing: 3px; width: 100%; }
+.lg th { text-align: left; font-weight: 600; padding: 6px 8px; white-space: nowrap; } .lg th small { display: block; font-weight: 400; color: var(--muted); }
+.lg tbody th { position: sticky; left: 0; background: var(--card); z-index: 1; max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.lg td { padding: 6px 8px; min-width: 92px; border: 1px solid var(--line); border-radius: 6px; font-size: 13px; }
+.lg-mv { border-color: var(--motion) !important; color: var(--motion); font-weight: 600; } .lg-bl { border-color: var(--brief) !important; color: var(--brief); }
+.lg-dim, .lg-none { color: var(--muted); } .lg-none, .lg-self { border-style: dashed !important; opacity: .7; }
+.lg-bar { display: block; height: 4px; margin-top: 5px; border-radius: 2px; background: var(--line); overflow: hidden; } .lg-bar i { display: block; height: 100%; background: currentColor; }
+.lg-idle { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; } .lg-idle span, .lg-idle small { display: block; } .lg-idle small { color: var(--muted); }

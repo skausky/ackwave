@@ -387,9 +387,17 @@
 
   <!-- ======================= LINKS ======================= -->
   <section class="page" data-page="links" hidden>
+    <section class="card" id="lg-card">
+      <div class="card-head"><h2>Links</h2><span class="muted small" id="lg-sum"></span>
+        <div class="dlg-tools"><div class="seg" id="lg-only"><button type="button" class="on" data-v="all">All</button><button type="button" data-v="moving">Moving now</button></div></div></div>
+      <p class="cap">Each link is judged on its own. One that moves says someone crossed or came near that path, not where along it.</p>
+      <div class="table-wrap" id="lg"></div>
+      <details class="how"><summary id="lg-idle-n">Heard, not used</summary><ul id="lg-idle" class="lg-idle"></ul></details>
+      <p class="muted small" id="lg-note"></p>
+    </section>
     <section class="card" id="links-card">
       <div class="card-head">
-        <h2>Per-link analysis <span class="chip warn">experimental</span></h2>
+        <h2>The hub's links, charted</h2>
         <label class="switch inline"><input type="checkbox" id="set-per-link"><span class="track"><span class="knob"></span></span><span class="small sw-word"></span></label>
       </div>
       <p class="muted small" id="links-off">Off. Switch it on to judge every link (router and each poked device) on its own, against its own quiet level. Display only: the board's verdict still comes from the router link.</p>
@@ -428,8 +436,8 @@
       <div class="card-head"><h2>Devices on your network</h2>
         <div class="dlg-tools"><div class="seg" id="dev-mode"></div><span id="dev-state" class="muted"></span></div></div>
       <div class="table-wrap"><table><thead><tr><th>Poke</th><th>Device</th><th>Router</th><th>Signal</th><th>Frames/min</th><th>Heard</th><th>Looks</th><th>Link</th></tr></thead><tbody id="dev-list"></tbody></table></div>
-      <details class="how"><summary>How this works</summary><p>Only devices talking to your own network are listed (2.4 GHz only). Each poked device adds a sensing link and shares its board's device budget: the hub about 93 answers a second in all (its USB carries every line), a satellite about 190 (new firmware), so 4 device links on a satellite get about 45 a second each. The router's own rate is never touched. Auto pokes up to 4 stationary ones; tick a device to choose yourself. <b>Off</b> applies to every board: none of them pokes a device or another board (each board's own memory of its pokes is cleared too, and checked again after it restarts).</p></details>
-      <p class="small"><b>Every board has its own 4 device slots.</b> With a watched house, the satellites fill theirs by themselves and learn which links see movement over there (kept) and which only see your side or noise (swapped for a new one every 10 min). A device you tick here is kept on every board that hears it.</p>
+      <details class="how"><summary>How this works</summary><p>Only devices talking to your own network are listed (2.4 GHz only). Each poked device adds a sensing link and shares its board's device budget: the hub about 93 answers a second in all (its USB carries every line), a satellite about 190, and no board gets so many links that each falls under 20 a second. The router's own rate is never touched. Auto uses every stationary one that answers; tick a device to choose yourself. <b>Off</b> applies to every board: none of them pokes a device or another board (each board's own memory of its pokes is cleared too, and checked again after it restarts).</p></details>
+      <p class="small"><b>Every board has its own slots: 12 with the newest firmware, 4 before.</b> With a watched house, the satellites fill theirs by themselves and learn which links see movement over there (kept) and which only see your side or noise (swapped for a new one every 10 min). A device you tick here is kept on every board that hears it.</p>
     </section>
   </section>
 
@@ -441,27 +449,32 @@
         <div class="card-head">
           <h2>Where the board senses motion <span class="muted small" id="map-wave"></span></h2>
           <div class="tools">
-            <div class="seg" id="map-unit"><button type="button" data-u="ft">ft</button><button type="button" data-u="m">m</button></div>
-            <select id="map-env" data-adv title="How fast the signal fades with distance indoors"></select>
             <button type="button" id="map-lock" class="map-lock" aria-pressed="true">🔒 Locked</button>
-            <button type="button" id="map-fit">Fit</button>
-            <button type="button" id="map-auto" data-adv title="Place routers and devices from the signals your boards hear">Auto-place</button>
+            <button type="button" id="map-undo" title="Take back the last change to the map: a moved board, a zone, a setting">Undo</button>
             <button type="button" id="map-zone" title="Drag a rectangle on the map: a zone (an area to watch, to alert on, to switch the light)">Draw a zone</button>
+            <button type="button" id="map-fit">Fit</button>
             <button type="button" id="map-trust" class="on" title="Show only what the boards can back up: spots you placed, and spots the Pi is sure of (within 3 m, heard by 3 or more boards). Quiet links as thin lines. Motion and alerts use every link either way">Trusted only</button>
             <button type="button" id="map-acc" title="How precisely each spot can be located with the boards where they are">Accuracy</button>
+          </div>
+        </div>
+        <div class="map-ask" id="map-ask" hidden></div>
+        <details class="map-more"><summary>More map tools</summary>
+          <div class="tools">
+            <button type="button" id="map-auto" data-adv title="Every router and device back to automatic, in the house you drew">All back to automatic</button>
+            <div class="seg" id="map-unit"><button type="button" data-u="ft">ft</button><button type="button" data-u="m">m</button></div>
+            <select id="map-env" data-adv title="How fast the signal fades with distance indoors"></select>
             <button type="button" id="map-suggest" data-adv title="Try every spot for a board and show where it helps most">Suggest a spot</button>
             <button type="button" id="map-walk" data-adv title="Walk around and tap where you really are: shows the real error">Walk check</button>
             <button type="button" id="map-walkfit" data-adv title="Move the routers to where your walk-check taps say they fit best">Fit routers to my walk</button>
             <button type="button" id="map-selffit" data-adv title="No walking needed: moves automatic and rough routers to where everyday movement fits best">Fit routers automatically</button>
             <button type="button" id="map-reset" data-adv class="ghost">Reset</button>
-          </div>
-        </div>
+          </div></details>
         <p class="map-check small" id="map-check"></p>
         <p class="map-check small" id="map-place" hidden></p>
-        <details class="muted small map-howto"><summary>How to read the map</summary><p class="cap">Every board (squares), router and poked device (dots), and each link between them. The glow is where a person changes that link's signal, an estimate: strongest inside the thin outline (the 1st Fresnel zone, drawn to scale), fading outward as reflections carry the change around the room, and strong right next to either end. It pulses red while that link sees motion. Walls and furniture bend it. While there is motion, a red haze with a dashed ring shows where it most likely is: every link votes by how strongly it sees motion (yes here, or not here), and a link whose far end is only estimated votes more vaguely, so the ring widens rather than guess. Place the hub and your boards (drag the squares) and aim each one: drag the arrow by its square to the way it faces (its antenna hears best ahead, least through the wall behind). Routers are optional: place any you know; the others are guessed roughly, and the tracking leans on the boards. Pinch or scroll to zoom, drag empty space to pan: the view stays where you leave it.</p></details>
+        <details class="muted small map-howto"><summary>How to read the map</summary><p class="cap">Every board (squares), router and poked device (dots), and each link between them. The glow is where a person changes that link's signal, an estimate: strongest inside the thin outline (the 1st Fresnel zone, drawn to scale), fading outward as reflections carry the change around the room, and strong right next to either end. It pulses red while that link sees motion. Walls and furniture bend it. While there is motion, a red haze with a dashed ring shows where it most likely is: every link votes by how strongly it sees motion (yes here, or not here), and a link whose far end is only estimated votes more vaguely, so the ring widens rather than guess. Place the hub and your boards (drag the squares) and aim each one: drag the arrow by its square to the way it faces (its antenna hears best ahead, least through the wall behind). Draw the house your router is in: the router and every device on its network go in it by themselves. If you know exactly where one is, tap it and choose Place by hand. Pinch or scroll to zoom, drag empty space to pan: the view stays where you leave it.</p></details>
         <p class="small acc-note" id="acc-note" hidden></p>
         <div class="map-stage"><canvas id="map-cv"></canvas><div class="overlay" id="map-msg"></div>
-          <div class="map-hint" id="map-hint" hidden><span id="map-hint-text"></span><button type="button" id="map-hint-done">Done</button></div></div>
+          <div class="map-hint" id="map-hint" hidden><span id="map-hint-text"></span><button type="button" id="map-hint-act" hidden></button><button type="button" id="map-hint-done">Done</button></div></div>
         <!-- hot spots: one panel, moved with the map (map.js mount) -->
         <div class="hot-panel" id="hot-panel">
           <div class="hot-bar"><b>Hot spots</b>
@@ -475,6 +488,7 @@
       </section>
       <section class="card">
         <div class="card-head"><h2>On the map</h2></div>
+        <div id="map-zones"></div>
         <div id="map-sum" class="map-sum"></div>
         <details class="map-all"><summary><b>Every link, router and device</b> <span class="muted small">names, rough spots, each link's state</span></summary>
         <div id="map-links"></div>
@@ -482,7 +496,7 @@
         <details class="map-notes">
           <summary>How to read this</summary>
           <p>A link's motion zone depends only on its length and the channel, so once the dots are where things really are, the ovals are exact. Motion right next to the board or the device counts too, even outside the oval, because that end of the link is so close.</p>
-          <p>The dashed ring around a dot means ackwave placed it from the signals: every placed board that hears it gives a distance, and together they give a spot. The faint area around it is how sure that is: one board gives only a ring, two a pair of spots, three or more a point. Walls make things look farther away, so it is a good start, not a survey. Drag a dot to fix it; <b>Place automatically</b> (in its row) or <b>Auto-place</b> hands it back.</p>
+          <p>The dashed ring around a dot means ackwave placed it from the signals: every placed board that hears it gives a distance, and together they give a spot. The faint area around it is how sure that is: one board gives only a ring, two a pair of spots, three or more a point. Walls make things look farther away, so it is a good start, not a survey. Tap a dot, then <b>Place by hand</b>, to fix it; <b>Back to automatic</b> hands it back.</p>
           <p>The "open air" estimate uses the free-space loss and the environment's fade rate. A link that is many dB weaker than that has walls or furniture in between.</p>
         </details>
         <details class="map-notes">
@@ -854,5 +868,6 @@
 <script src="lights.js"></script>
 <script src="graphs.js"></script>
 <script src="insights.js"></script>
+<script src="links.js"></script>
 </body>
 </html>

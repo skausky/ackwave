@@ -19,7 +19,7 @@ kept on the Pi across restarts (to_json / from_json).
 """
 import time
 
-SLOTS = 4                        # the firmware's device slots per board (MAX_DEVS)
+SLOTS = 4                        # device slots of a board that doesn't say (older firmware); choose(slots=) otherwise
 EXPLORE_S = 600                  # a trial link: 10 min, then kept or swapped
 MIN_RSSI = -82                   # too faint to give a steady link
 MIN_EVIDENCE_S = 20              # seconds of 'over there' before a score means much
@@ -119,7 +119,7 @@ class LinkPicker:
             st.n_mine -= ep['mine']; st.hit_mine -= ep['mine']
             st.n_quiet += moved; st.hit_quiet += moved
 
-    def choose(self, board, heard, linked, pinned=()):
+    def choose(self, board, heard, linked, pinned=(), slots=SLOTS):
         """What this board should do now: ('poke', dev), ('unpoke', dev) or None.
         heard: {device: rssi} it hears; linked: the devices it pings now."""
         now = self.clock()
@@ -143,7 +143,7 @@ class LinkPicker:
                 self.unheard.setdefault((board, d), now)
         heard = {d: r for d, r in heard.items() if self.rest.get((board, d), 0) <= now}
         for d in sorted(pinned - set(linked)):   # your picks first: on every board that hears them
-            if len(linked) < SLOTS:
+            if len(linked) < slots:
                 self.asked[(board, d)] = now
                 return ('poke', d)
             free = [x for x in linked if x not in pinned]
@@ -155,7 +155,11 @@ class LinkPicker:
         if tr and tr[0] not in linked and now - tr[1] > 120:
             self.trial.pop(board, None)          # never took (older firmware, gone): free the slot
             tr = None
-        if len(linked) < SLOTS:                  # a free slot: filled now, the best candidate
+        if len(linked) > slots:                  # a slot is wanted back (a board to link to): the worst device goes
+            over = [d for d in linked if d not in pinned]
+            if over:
+                return self._drop(board, min(over, key=score), now)
+        if len(linked) < slots:                  # a free slot: filled now, the best candidate
             fresh = sorted(cands - set(linked), key=lambda d: (-score(d), -(heard.get(d) or -100)))
             if fresh:
                 if not tr:
@@ -170,7 +174,7 @@ class LinkPicker:
         if tr and now - tr[1] >= EXPLORE_S:      # the trial is over: kept if it beats the worst keeper
             self.trial.pop(board, None)
             keepers = [d for d in linked if d != tr[0] and d not in pinned]
-            if len(keepers) >= SLOTS - 1:
+            if len(keepers) >= slots - 1 and cands - set(linked):   # someone else is waiting for the slot
                 worst = min(keepers, key=score)
                 if score(tr[0]) > score(worst):
                     return self._drop(board, worst, now)   # the new one stays, the worst goes
@@ -193,6 +197,13 @@ class LinkPicker:
             if score(worst) < max(best_new, 0.2):
                 return self._drop(board, worst, now)
         return None
+
+    def silent(self, board, d):
+        """Poked but never answered: its slot goes to another device, this one rests."""
+        self.rest[(board, d)] = self.clock() + REST_S
+        self.asked.pop((board, d), None)
+        if self.trial.get(board, (None,))[0] == d:
+            self.trial.pop(board)
 
     def _drop(self, board, d, now):
         """Unpoke d, and leave it alone a while: the free slot goes to someone else."""

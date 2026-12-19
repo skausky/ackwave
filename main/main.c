@@ -268,7 +268,7 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
         printf("%s\n", line);
     }
     if (x->has_cfg) {                    // SATC,<mac>,<devices>,<boards>,<sens>,<devhz>,<sound>,<vol>,<hz>,
-        const rep_cfg_t *c = &x->cfg;    //   <led mode>,<bright>,<pattern>,<rgb>,<out mode>,<secs>,<slot>|<slot>[,buzzer|no-buzzer]
+        const rep_cfg_t *c = &x->cfg;    //   <led mode>,<bright>,<pattern>,<rgb>,<out mode>,<secs>,<slot>|<slot>[,buzzer|no-buzzer[,slots12]]
         int k = snprintf(line, sizeof line, "SATC," MACF ",%d,%d,%u,%u,%s,%u,%u,%s,%u,%s,%06" PRIx32 ",%s,%u,", MACA(who),
                          c->pol & POL_DEVICES ? 1 : 0, c->pol & POL_BOARDS ? 1 : 0, c->sens, c->devhz,
                          c->snd_mode <= SND_ALARM ? SND_NAMES[c->snd_mode] : "?", c->snd_vol, c->snd_hz,
@@ -278,7 +278,8 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
         for (int i = 0; i < c->n_slots && k < (int)sizeof line - 20; i++)
             k += snprintf(line + k, sizeof line - (size_t)k, "%s" MACF, i ? "|" : "", MACA(c->slot[i]));
         if (c->pol & CFG_HW)             // + its buzzer, when it says (newer firmware)
-            snprintf(line + k, sizeof line - (size_t)k, ",%s", c->pol & CFG_BUZZER ? "buzzer" : "no-buzzer");
+            snprintf(line + k, sizeof line - (size_t)k, ",%s%s", c->pol & CFG_BUZZER ? "buzzer" : "no-buzzer",
+                     c->pol & CFG_SLOTS ? ",slots12" : "");   // + its 12 poke slots (older boards: 4)
         printf("%s\n", line);
     }
     if (x->has_build)                    // SATB,<mac>,<build>,<compiled>: its firmware
@@ -482,9 +483,11 @@ static int devhz_now(void) {
 }
 static volatile uint8_t policy = POL_DEVICES | POL_BOARDS;   // what we may poke (POLICY, saved)
 static volatile int peer_hz = PEERHZ_DEFAULT;  // pokes/s to each other board (POLICY's 3rd number, saved)
+_Static_assert(MAX_DEVS == 12, "SATC says slots12");
 static volatile int board_slots;               // bit k: device slot k holds another board (policy_apply)
 static void print_policy(void) {
     printf("POLICY,%d,%d,%d\n", policy & POL_DEVICES ? 1 : 0, policy & POL_BOARDS ? 1 : 0, peer_hz);
+    printf("SLOTS,%d\n", MAX_DEVS);          // poke slots this firmware has
 }
 static char my_ver[BUILD_VER_MAX + 1], my_when[BUILD_WHEN_MAX + 1];   // our build (set at boot, then read only)
 static void build_load(void) {
@@ -875,6 +878,12 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
         return;
     }
 #endif
+    if (type == WIFI_PKT_CTRL) {                        // RTS, block ACKs, power-save polls: who sent them
+        taskENTER_CRITICAL(&seen_mux);
+        seen_note(&seen, &nodes, pkt->payload, (int)pkt->rx_ctrl.sig_len - 4, pkt->rx_ctrl.rssi, now_ms());
+        taskEXIT_CRITICAL(&seen_mux);
+        return;
+    }
     if (type == WIFI_PKT_DATA) {
         const uint8_t *f = pkt->payload;
         int flen = (int)pkt->rx_ctrl.sig_len - 4;
@@ -1025,7 +1034,7 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info) {
 // Polite Wi-Fi: Null frame to the AP at 6 Mbps; its OFDM ACK gives us CSI.
 // Two schedules on one 1 ms tick (poke_sched_step): APs get POKE_HZ/s whatever
 // happens, and the device links share their own DEVHZ/s (200 on a satellite,
-// so 4 links get ~50 answers/s each instead of ~23); a slot with no device to
+// shared by up to 12 links); a slot with no device to
 // poke stays silent. Hellos and reports ride on device turns.
 static void poke_task(void *arg) {
     uint8_t frame[NULL_FRAME_LEN];
@@ -1089,14 +1098,14 @@ static void poke_task(void *arg) {
             if (ext.has_build) { memcpy(ext.ver, my_ver, sizeof ext.ver); memcpy(ext.when, my_when, sizeof ext.when); }
             if (ext.has_cfg) {
                 rep_cfg_t *c = &ext.cfg;
-                c->pol = (uint8_t)(policy | CFG_HW | (buzzer_ok ? CFG_BUZZER : 0));
+                c->pol = (uint8_t)(policy | CFG_HW | CFG_SLOTS | (buzzer_ok ? CFG_BUZZER : 0));
                 c->sens = (uint16_t)sens_x100; c->devhz = (uint16_t)devhz_now();
                 c->snd_mode = (uint8_t)snd_mode; c->snd_vol = (uint8_t)snd_vol; c->snd_hz = (uint16_t)snd_hz;
                 c->led_mode = led_cfg.mode; c->led_pat = led_cfg.pattern; c->led_bright = led_cfg.bright;
                 c->led_rgb = led_cfg.rgb;
                 c->out_mode = (uint8_t)out_mode; c->out_secs = (uint16_t)(out_secs > 65535 ? 65535 : out_secs);
                 c->n_slots = 0;
-                for (int k = 0; k < MAX_DEVS && k < 4; k++)
+                for (int k = 0; k < MAX_DEVS; k++)
                     if (node_active(&nodes, DEV_NODE(k))) memcpy(c->slot[c->n_slots++], nodes.mac[DEV_NODE(k)], 6);
             }
             if (n_reports++ % 20 == 0) {
@@ -1963,7 +1972,7 @@ static void print_calib(const motion_det_t *d, int64_t ts) {
 // Prints every packet and runs the on-device motion detector
 static void print_task(void *arg) {
     static char line[1024];
-    static motion_det_t det;                 // ~24 KB: keep it off the stack
+    static motion_det_t det;                 // ~48 KB: keep it off the stack
     md_cfg_t cfg;
     md_cfg_default(&cfg);
 #ifdef MD_ON_SHORT
@@ -2090,7 +2099,7 @@ static void print_task(void *arg) {
             int64_t stale = (int64_t)(det.c.stale_s * 1e6f);
             for (int node = 0; node < MAX_NODES && lx.n_links < REP_LINKS_MAX; node++) {
                 if (!node_active(&nodes, node)) continue;
-                const md_stream_t *ack = &det.s[node * 2 + CSI_KIND_ACK], *own = &det.s[node * 2 + CSI_KIND_AP];
+                const md_stream_t *ack = &det.s[md_slot(node, CSI_KIND_ACK)], *own = node < MAX_APS ? &det.s[md_slot(node, CSI_KIND_AP)] : ack;
                 const md_stream_t *st = md_live(ack, p.ts, stale) && ack->score_s >= 0 ? ack
                                       : md_live(own, p.ts, stale) && own->score_s >= 0 ? own : NULL;
                 if (!st) continue;
@@ -2261,7 +2270,7 @@ void app_main(void) {
     sat_q = xQueueCreate(16, sizeof(sat_rx_t));      // NULL: no SAT lines, sensing goes on
     ord_q = xQueueCreate(2, sizeof(ord_rx_t));       // NULL: no orders taken, sensing goes on
     ord_tx_q = xQueueCreate(8, sizeof(int));
-    xTaskCreate(print_task, "csi_print", 4096, NULL, 5, NULL);
+    xTaskCreate(print_task, "csi_print", 4608, NULL, 5, NULL);
 #if CSI_PROBE
     probe_q = xQueueCreate(64, sizeof(probe_rec_t));
     configASSERT(probe_q);
@@ -2287,7 +2296,8 @@ void app_main(void) {
         .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA |
                        WIFI_PROMIS_FILTER_MASK_CTRL
     };
-    wifi_promiscuous_filter_t ctrl = { .filter_mask = WIFI_PROMIS_CTRL_FILTER_MASK_ACK };
+    wifi_promiscuous_filter_t ctrl = { .filter_mask = WIFI_PROMIS_CTRL_FILTER_MASK_ACK | WIFI_PROMIS_CTRL_FILTER_MASK_RTS |
+                       WIFI_PROMIS_CTRL_FILTER_MASK_BA | WIFI_PROMIS_CTRL_FILTER_MASK_BAR | WIFI_PROMIS_CTRL_FILTER_MASK_PSPOLL };
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous_filter(&filt));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous_ctrl_filter(&ctrl));
     ESP_ERROR_CHECK(esp_wifi_set_promiscuous_rx_cb(promisc_cb));
@@ -2303,9 +2313,9 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(csi_cb, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_csi(true));
 
-    xTaskCreatePinnedToCore(control_task, "ch_ctrl", 4096, NULL, 6, NULL, WIFI_CORE);
+    xTaskCreatePinnedToCore(control_task, "ch_ctrl", 4608, NULL, 6, NULL, WIFI_CORE);
     if (ord_tx_q) xTaskCreatePinnedToCore(ord_tx_task, "ord_tx", 2048, NULL, 7, NULL, WIFI_CORE);
 #if POKE_HZ > 0
-    xTaskCreatePinnedToCore(poke_task, "poke", 3072, NULL, 5, NULL, WIFI_CORE);
+    xTaskCreatePinnedToCore(poke_task, "poke", 3584, NULL, 5, NULL, WIFI_CORE);
 #endif
 }
