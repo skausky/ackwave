@@ -22,6 +22,8 @@
   let m = null, at = 0, busy = false, cv = null, ctx = null, st = {}, wires = [], truth = null, V = null;
   let people = [], peopleAt = 0, buf = null, bufAt = 0, raf = 0, mode = 'live', hot = null, hotAt = 0, hotAsk = 0;
   const trails = new Map(), pics = new Map(), off = document.createElement('canvas'), hotCv = document.createElement('canvas');
+  let U = null;                                       // your own view: k (1 = the automatic frame) and its centre in metres
+  try { const u = JSON.parse(localStorage.getItem('ackwave.view')); if (u && [u.k, u.x, u.y].every(Number.isFinite)) U = u; } catch (e) { /* private mode */ }
   let dim = 0.4;                                      // the photo's brightness, so the heat reads on lawn and roof alike
   try { dim = Math.min(1, Math.max(0.1, +localStorage.getItem('ackwave.dim') || 0.4)); } catch (e) { /* private mode */ }
   try { mode = { today: 'today', 168: '168' }[localStorage.getItem('ackwave.heat')] || 'live'; } catch (e) { /* private mode */ }
@@ -73,11 +75,61 @@
     const pts = [...spots().values()], xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), pad = 2.2;   // (the tracker looks 2 m past the outermost)
     const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
     const s = Math.min(W / (x1 - x0), H / (y1 - y0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    V = { W, H, dpr, s, x0: cx - W / 2 / s, y0: cy - H / 2 / s };
+    // a (auto scale), cx, cy, g0x, g0y: the automatic frame. The heat's grid stays on it, whatever you zoom to
+    V = { W, H, dpr, a: s, cx, cy, g0x: cx - W / 2 / s, g0y: cy - H / 2 / s };
     cv.width = W * dpr; cv.height = H * dpr;
     V.cell = Math.max(CELL, Math.sqrt((W / s) * (H / s) / 20000));       // a big property: coarser heat, the same work
     V.gw = Math.ceil(W / s / V.cell); V.gh = Math.ceil(H / s / V.cell); buf = new Float32Array(V.gw * V.gh);
+    look();
     return true;
+  }
+  // ---------- zoom and pan ----------
+  const OUT = 0.1, IN = 15;
+  function look() {                                   // the view you chose, or the automatic frame
+    if (U) {
+      U.k = Math.min(IN, Math.max(OUT, U.k));         // never so far off that the house can't be found again
+      const rx = V.W / 2 / V.a * Math.max(1, 1 / U.k), ry = V.H / 2 / V.a * Math.max(1, 1 / U.k);
+      U.x = Math.min(V.cx + rx, Math.max(V.cx - rx, U.x)); U.y = Math.min(V.cy + ry, Math.max(V.cy - ry, U.y));
+    }
+    const u = U || { k: 1, x: V.cx, y: V.cy };
+    V.s = V.a * u.k; V.x0 = u.x - V.W / 2 / V.s; V.y0 = u.y - V.H / 2 / V.s;
+    const b = document.querySelector('#map-fit'); if (b) b.disabled = !U;
+    for (const [id, end] of [['#map-in', IN], ['#map-out', OUT]]) { const z = document.querySelector(id); if (z) z.disabled = u.k === end; }
+  }
+  let keepAt = 0;
+  function setView(u) {
+    U = u; look(); kick();
+    clearTimeout(keepAt);
+    keepAt = setTimeout(() => { try { if (U) localStorage.setItem('ackwave.view', JSON.stringify(U)); else localStorage.removeItem('ackwave.view'); } catch (e) { /* private mode */ } }, 300);
+  }
+  function zoom(f, px, py, dx = 0, dy = 0) {          // the spot under px,py stays there; dx,dy: moved as well
+    if (!cv || !m || !fit()) return;
+    if (px === undefined) { px = V.W / 2; py = V.H / 2; }
+    const mx = V.x0 + (px - dx) / V.s, my = V.y0 + (py - dy) / V.s, k = Math.min(IN, Math.max(OUT, V.s / V.a * f)), s = V.a * k;
+    setView({ k, x: mx + (V.W / 2 - px) / s, y: my + (V.H / 2 - py) / s });
+  }
+  function hands(c) {                                 // two fingers or the wheel zoom; a mouse drags. One finger scrolls the page, and drags when expanded
+    const on = new Map(), big = () => !!c.closest('.big');
+    const where = () => { const p = [...on.values()], r = c.getBoundingClientRect(); return { x: p.reduce((s, q) => s + q.x, 0) / p.length - r.left, y: p.reduce((s, q) => s + q.y, 0) / p.length - r.top, d: p.length > 1 ? Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) : 0 }; };
+    c.addEventListener('pointerdown', (e) => { if (on.size > 1 || e.button > 0) return; on.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (e.pointerType === 'mouse' || big() || on.size > 1) { try { c.setPointerCapture(e.pointerId); } catch (x) { /* already gone */ } } });
+    c.addEventListener('pointermove', (e) => {
+      if (!on.has(e.pointerId)) return;
+      const a = where(); on.set(e.pointerId, { x: e.clientX, y: e.clientY }); const b = where();
+      if (on.size > 1 || e.pointerType === 'mouse' || big()) zoom(a.d > 10 && b.d > 10 ? b.d / a.d : 1, b.x, b.y, b.x - a.x, b.y - a.y);
+    });
+    for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) c.addEventListener(t, (e) => on.delete(e.pointerId));
+    window.addEventListener('pointerup', (e) => on.delete(e.pointerId));
+    c.addEventListener('touchmove', (e) => { if (e.touches.length > 1 && e.cancelable) e.preventDefault(); }, { passive: false });
+    let scrolled = -1e9;                              // scrolling past with the wheel isn't zooming
+    window.addEventListener('scroll', () => { scrolled = performance.now(); }, { passive: true });
+    c.addEventListener('wheel', (e) => {
+      if (!big() && !e.ctrlKey && performance.now() - scrolled < 400) { scrolled = performance.now(); return; }
+      e.preventDefault();
+      const r = c.getBoundingClientRect(), d = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+      zoom(Math.exp(-Math.max(-200, Math.min(200, d)) * (e.ctrlKey ? 0.01 : 0.002)), e.clientX - r.left, e.clientY - r.top);
+    }, { passive: false });
+    const b = (id, f) => { const z = document.querySelector(id); if (z) z.onclick = f; };
+    b('#map-in', () => zoom(1.5)); b('#map-out', () => zoom(1 / 1.5)); b('#map-fit', () => { if (cv && m && fit()) setView(null); });
   }
   const X = (x) => (x - V.x0) * V.s, Y = (y) => (y - V.y0) * V.s;
 
@@ -90,13 +142,13 @@
     return top;
   }
   function heat(x, y, cs, w, h, val) {                // a grid of 0..1 into the afterglow, smoothly
-    const i0 = Math.max(0, Math.floor((x - V.x0) / V.cell)), i1 = Math.min(V.gw, Math.ceil((x + w * cs - V.x0) / V.cell));
-    const j0 = Math.max(0, Math.floor((y - V.y0) / V.cell)), j1 = Math.min(V.gh, Math.ceil((y + h * cs - V.y0) / V.cell));
+    const i0 = Math.max(0, Math.floor((x - V.g0x) / V.cell)), i1 = Math.min(V.gw, Math.ceil((x + w * cs - V.g0x) / V.cell));
+    const j0 = Math.max(0, Math.floor((y - V.g0y) / V.cell)), j1 = Math.min(V.gh, Math.ceil((y + h * cs - V.g0y) / V.cell));
     const g = (a, b) => (a < 0 || b < 0 || a >= w || b >= h ? 0 : val(a, b));
     for (let j = j0; j < j1; j++) {
-      const fy = (V.y0 + (j + 0.5) * V.cell - y) / cs - 0.5, b = Math.floor(fy), q = fy - b;
+      const fy = (V.g0y + (j + 0.5) * V.cell - y) / cs - 0.5, b = Math.floor(fy), q = fy - b;
       for (let i = i0; i < i1; i++) {
-        const fx = (V.x0 + (i + 0.5) * V.cell - x) / cs - 0.5, a = Math.floor(fx), p = fx - a;
+        const fx = (V.g0x + (i + 0.5) * V.cell - x) / cs - 0.5, a = Math.floor(fx), p = fx - a;
         const v = (g(a, b) * (1 - p) + g(a + 1, b) * p) * (1 - q) + (g(a, b + 1) * (1 - p) + g(a + 1, b + 1) * p) * q;
         const k = j * V.gw + i;
         if (v > buf[k]) buf[k] = v;
@@ -146,7 +198,7 @@
       ctx.save(); ctx.globalAlpha = dim * (p.opacity === undefined ? 1 : p.opacity); ctx.translate(X(p.x), Y(p.y)); ctx.rotate(p.rot || 0);
       ctx.drawImage(b, 0, 0, p.w * V.s, p.w * V.s * b.height / b.width); ctx.restore();
     }
-    const step = ringStep(), far = Math.hypot(V.W, V.H) / V.s;
+    const step = ringStep(), far = Math.hypot(Math.max(Math.abs(X(0)), Math.abs(V.W - X(0))), Math.max(Math.abs(Y(0)), Math.abs(V.H - Y(0)))) / V.s;
     ctx.strokeStyle = 'rgba(120,170,200,.17)'; ctx.lineWidth = 1;
     for (let k = 1; k * step * unit() < far; k++) { ctx.beginPath(); ctx.arc(X(0), Y(0), k * step * unit() * V.s, 0, 2 * Math.PI); ctx.stroke(); }
     ctx.beginPath(); ctx.moveTo(X(0), 0); ctx.lineTo(X(0), V.H); ctx.moveTo(0, Y(0)); ctx.lineTo(V.W, Y(0)); ctx.stroke();
@@ -159,7 +211,7 @@
     let top = 0;
     if (live) {
       top = cool(now);
-      if (top > 0.03) { paint(off, V.gw, V.gh, buf, 1); ctx.drawImage(off, 0, 0, V.gw * V.cell * V.s, V.gh * V.cell * V.s); }
+      if (top > 0.03) { paint(off, V.gw, V.gh, buf, 1); ctx.drawImage(off, X(V.g0x), Y(V.g0y), V.gw * V.cell * V.s, V.gh * V.cell * V.s); }
       for (const w of wires) {                        // each line's own level: the raw return
         const a = at_.get(w.a), b = at_.get(w.b);
         if (!a || !b || w.state === 'off') continue;
@@ -268,7 +320,7 @@
 
   // called with each slow message; false when there is no map to show (no second board placed)
   function render(canvas, slow) {
-    if (!cv) words(); cv = canvas; ctx = ctx || cv.getContext('2d');
+    if (!cv) { words(); hands(canvas); } cv = canvas; ctx = ctx || cv.getContext('2d');
     load(); loadHot();
     st = Object.fromEntries(((slow.sensors && slow.sensors.now) || []).map((s) => [s.key, s]));
     wires = (slow.wires && slow.wires.wires) || []; truth = slow.demo_people;

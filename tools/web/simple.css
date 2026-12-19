@@ -66,13 +66,14 @@ details.card summary { cursor: pointer; font-weight: 600; }
 .facts dd { font-size: 17px; font-weight: 600; white-space: nowrap; }
 /* the radar stays dark in both themes: a screen its heat is drawn for */
 .map-box { margin-top: 12px; border-radius: var(--r); border: 1px solid #253040; background: #0a0e13; color: #e9eef4; overflow: hidden; display: flex; flex-direction: column; }
-.map-box canvas { display: block; width: 100%; height: 340px; }
+.map-in { position: relative; } .map-box canvas { display: block; width: 100%; height: 340px; touch-action: pan-y; cursor: grab; } .map-box canvas:active { cursor: grabbing; }
+.map-zoom { position: absolute; right: 8px; bottom: 28px; display: grid; gap: 6px; } .map-zoom button { width: 44px; height: 44px; border: 1px solid #34404d; border-radius: 8px; background: rgba(10,14,19,.85); color: #e9eef4; font-family: inherit; font-size: 20px; font-weight: 600; line-height: 1; cursor: pointer; } .map-zoom #map-fit { font-size: 14px; } .map-zoom button:disabled { color: #5d6977; cursor: default; }
 .map-top { display: flex; justify-content: space-between; gap: 8px; padding: 8px; } .map-top .chip { min-height: 36px; padding: 4px 12px; border-color: #34404d; } .map-top .chip:hover { background: #1a222d; }
 .map-top .chip[aria-pressed=true] { background: #4fd6cf; border-color: #4fd6cf; color: #061113; }
 .heat-key { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 12px; color: #94a1b2; } .heat-key i { width: 90px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, #160f28, #50238f 15%, #be326e 45%, #fa8228 72%, #fff0a5); } .heat-key { flex-wrap: wrap; } .heat-key .btn { margin-left: auto; } .heat-key a, .heat-key .btn { color: #4fd6cf; font-size: 13px; font-weight: 400; text-decoration: underline; }
 .photo-cv { display: block; width: 100%; height: min(52dvh, 460px); margin-top: 12px; border-radius: 8px; background: #070a0f; touch-action: none; cursor: crosshair; }
 .radar-list { list-style: none; margin: 0; padding: 0 12px 10px; } .radar-list li { display: flex; flex-wrap: wrap; gap: 2px 12px; justify-content: space-between; padding: 7px 0; border-top: 1px solid #253040; font-size: 14px; } .radar-list b { font-weight: 600; } .radar-list span { color: #94a1b2; font-variant-numeric: tabular-nums; }
-.map-box.big { position: fixed; inset: 0; z-index: 8; margin: 0; border: 0; border-radius: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); } .map-box.big canvas { flex: 1; height: auto; min-height: 0; }
+.map-box.big { position: fixed; inset: 0; z-index: 8; margin: 0; border: 0; border-radius: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); } .map-box.big .map-in { flex: 1; min-height: 0; } .map-box.big canvas { height: 100%; touch-action: none; }
 .rooms { display: grid; gap: 8px; }
 .room { width: 100%; display: grid; grid-template-columns: 10px 1fr auto; gap: 2px 12px; align-items: center; text-align: left; padding: 12px 14px;
   border-radius: var(--r); background: var(--card); border: 1px solid var(--line); cursor: pointer; --c: var(--off); }
