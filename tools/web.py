@@ -69,7 +69,8 @@ _CTYPES = {'.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=u
 # The page and every script and stylesheet next to it: listed from the folder, so a new page
 # script can't be left out (home.js once was, and Home stayed empty; night.js and
 # stats-live.js were on 2026-12-09, and History's activity log and Stats' live card never loaded).
-STATIC = {'/': ('index.html', 'text/html; charset=utf-8'),
+STATIC = {'/': ('simple.html', 'text/html; charset=utf-8'),   # the simple app opens first
+          '/index.html': ('index.html', 'text/html; charset=utf-8'),   # the full dashboard, one link away
           **{'/' + f: (f, _CTYPES[os.path.splitext(f)[1]]) for f in sorted(os.listdir(os.path.join(HERE, 'web')))
              if os.path.splitext(f)[1] in _CTYPES and re.fullmatch(r'[\w.-]+', f)}}
 MAP_MAX = 256 * 1024                        # the Map page's saved layout (no pictures): bytes
