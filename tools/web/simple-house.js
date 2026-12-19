@@ -73,10 +73,10 @@
   function open() {
     const net = st().net;
     if (!R.layout) { toast('The map is still loading', true); return; }
-    const z = mine(), name = el('input', { type: 'text', maxLength: 32, value: z ? z.name : '', placeholder: 'For example Guest house' });
+    const z = mine(), name = el('input', { type: 'text', maxLength: 32, value: z ? z.name : '', placeholder: 'Watched house' });
     const c = canvas(z, (b) => { save.disabled = !b; });
     const save = btn('Save', async () => {
-      const b = c.box, r = (n) => Math.round(n * 100) / 100, at = { x: r(b.x), y: r(b.y), w: r(b.w), h: r(b.h), name: name.value.trim() || 'House', watch: true, ...(net ? { net } : {}) };
+      const b = c.box, r = (n) => Math.round(n * 100) / 100, at = { x: r(b.x), y: r(b.y), w: r(b.w), h: r(b.h), name: name.value.trim() || 'Watched house', watch: true, ...(net ? { net } : {}) };
       let id = 1; while (areas().some((q) => q.id === `h${id}`)) id += 1;
       const rest = ((R.layout.zones) || []).map((q) => { const { watch, ...o } = q; return net && o.net === net ? (({ net: n, ...p }) => p)(o) : o; });   // one house is watched at a time
       save.disabled = true;

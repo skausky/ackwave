@@ -2579,7 +2579,7 @@ window.AckMap = (() => {
     det.append(el('summary', { textContent: `Zones${M.zones.length ? ` (${M.zones.length})` : ''}` }));
     for (const z of M.zones) {
       const name = el('button', { type: 'button', className: 'ghost small', textContent: z.name });
-      name.onclick = () => { const v = prompt('Name this zone (e.g. Front door, Stairs, Kitchen)', z.name); if (v) { live(z).name = v.slice(0, 32); dirty = true; zonesEl = null; renderList(); scheduleSave(); } };
+      name.onclick = () => { const v = prompt('Name this zone (e.g. Front door, Kitchen)', z.name); if (v) { live(z).name = v.slice(0, 32); dirty = true; zonesEl = null; renderList(); scheduleSave(); } };
       const del = el('button', { type: 'button', className: 'ghost small', textContent: 'Remove' });
       del.onclick = () => {
         if (z.watch && !confirm(`Remove ${z.name}? Your router and devices are kept inside it.`)) return;

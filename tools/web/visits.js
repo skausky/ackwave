@@ -233,7 +233,7 @@
   // a text box with your names to pick from, and Save; extra goes along with the command
   function nameBox(m, extra, done) {
     const dl = el('datalist', { id: `mo-dl-${Math.round(m.t0 * 10)}` }, ...routes.map((r) => el('option', { value: r.name })));
-    const inp = el('input', { type: 'text', maxLength: 40, placeholder: 'Name, e.g. Stairs to bed', 'aria-label': 'Name of this walk', autocomplete: 'off' });
+    const inp = el('input', { type: 'text', maxLength: 40, placeholder: 'Name, e.g. Kitchen to door', 'aria-label': 'Name of this walk', autocomplete: 'off' });
     inp.setAttribute('list', dl.id);
     const go = () => { const n = inp.value.trim(); if (n) send(Object.assign({ cmd: 'route_add', name: n, path: m.path }, extra)); else inp.focus(); };
     inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };

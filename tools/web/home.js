@@ -450,7 +450,7 @@
     box.replaceChildren(
       el('h3', { textContent: r.id ? 'Edit alert' : 'New alert' }), modeSw,
       el('label', { className: 'field' }, el('span', { textContent: 'Name' }),
-        el('input', { type: 'text', value: r.name, maxLength: 40, placeholder: 'e.g. Guest house', oninput: (e) => { r.name = e.target.value; } })),
+        el('input', { type: 'text', value: r.name, maxLength: 40, placeholder: 'e.g. Upstairs movement', oninput: (e) => { r.name = e.target.value; } })),
       el('div', { className: 'field' }, el('span', { textContent: 'Boards (none ticked = any board)' }), boardsBox),
       el('label', { className: 'field' }, el('span', { textContent: 'How many must see it' }), sel(needOpts, r.need, (v) => { r.need = /^\d+$/.test(v) ? Number(v) : v; })),
       el('label', { className: 'field' }, el('span', { textContent: 'Where' }), sel(Object.entries(whereText), r.where, (v) => { r.where = v; })),
