@@ -2690,7 +2690,7 @@ window.AckMap = (() => {
     zones: (M.zones || []).map((z) => Object.assign({ id: z.id, name: String(z.name).slice(0, 32),
       notify: !!z.notify, night: !!z.night, light: !!z.light, watch: !!z.watch && !z.near }, z.near ? { near: z.near } : { x: z.x, y: z.y, w: z.w, h: z.h })),
     track_off: [...M.trackOff].sort(),
-    plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden })),
+    plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.credit ? { credit: p.credit } : {}) })),
     unit: M.unit, env: M.env, hub: [M.hubFloor, M.floorH, typeof M.hubFacing === 'number' ? M.hubFacing : null],
     view: M.view && viewByUser ? { x: M.view.x, y: M.view.y, s: M.view.s, w: Math.round(W), h: Math.round(H) } : null,
   });
@@ -2704,7 +2704,7 @@ window.AckMap = (() => {
       zones: JSON.stringify((m.zones || []).map((z) => Object.assign({ id: z.id, name: String(z.name).slice(0, 32),
         notify: !!z.notify, night: !!z.night, light: !!z.light, watch: !!z.watch && !z.near }, z.near ? { near: z.near } : { x: z.x, y: z.y, w: z.w, h: z.h }))),
       track_off: JSON.stringify([...(m.track_off || [])].sort()),
-      plans: JSON.stringify((m.plans || []).map((p) => ({ id: p.id, name: String(p.name || p.id).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot || 0, opacity: p.opacity === undefined ? 1 : p.opacity, hidden: !!p.hidden }))),
+      plans: JSON.stringify((m.plans || []).map((p) => ({ id: p.id, name: String(p.name || p.id).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot || 0, opacity: p.opacity === undefined ? 1 : p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.credit ? { credit: p.credit } : {}) }))),
       unit: JSON.stringify(m.unit || M.unit), env: JSON.stringify(m.env || M.env),
       hub: JSON.stringify([m.hub_floor || 1, m.floor_h || 3.0, typeof m.hub_facing === 'number' ? m.hub_facing : null]),
       view: JSON.stringify(m.view || null),
@@ -3190,7 +3190,7 @@ window.AckMap = (() => {
     const blob = await new Promise((ok) => cv2.toBlob(ok, 'image/jpeg', 0.85));
     blob.name = 'Satellite.jpg';
     const w = S * mpp;
-    await addPicture(blob, { x: -w / 2, y: -w / 2, w, bottom: true });
+    await addPicture(blob, { x: -w / 2, y: -w / 2, w, bottom: true, north: true, credit: 'Imagery © Esri, Maxar, Earthstar Geographics' });
   }
   async function addPicture(file, place) {
     const id = PLAN_IDS.find((i) => !plan(i));
@@ -3205,7 +3205,7 @@ window.AckMap = (() => {
     // first placed to fill most of the current view, centred
     const w = place ? place.w : Math.max(1, 0.8 * W / M.view.s);
     const p = { id, name: (file.name || id).replace(/\.[^.]+$/, '').slice(0, 64) || id, x: 0, y: 0, w, rot: 0,
-      opacity: M.plans.length && !place ? 0.8 : 1, hidden: false };
+      opacity: M.plans.length && !place ? 0.8 : 1, hidden: false, ...(place && place.north ? { north: true, credit: place.credit } : {}) };
     if (place && place.bottom) M.plans.unshift(p); else M.plans.push(p);
     await loadPicture(p);
     if (place) { p.x = place.x; p.y = place.y; }

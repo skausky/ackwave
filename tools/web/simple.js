@@ -1,437 +1,383 @@
-// ackwave, the simple app: is anyone moving, in which room, and roughly where in it.
-// Reads the same live stream as the full dashboard (index.html) and changes nothing
-// there. "Where" is only what the wires can back up (wires.py): right by the board,
-// near the router, or between two rooms. No dot on a map: signal strength can't
-// place one reliably, so it isn't shown.
+// ackwave, the simple app: is anyone moving, in which room, roughly where, and the settings
+// people change. Reads the same live stream as the console (index.html). Text from the
+// network or the boards only ever goes in as text. No browser pop-ups: Home Assistant's phone
+// app may swallow them, so questions are asked in the page (ask).
 (() => {
   'use strict';
   const $ = (s) => document.querySelector(s);
   const el = (tag, props = {}, ...kids) => {
-    const e = Object.assign(document.createElement(tag), props);
-    for (const k of kids) if (k !== null && k !== undefined) e.append(k);
+    const { dataset, aria, ...rest } = props;
+    const e = Object.assign(document.createElement(tag), rest);
+    if (dataset) Object.assign(e.dataset, dataset);
+    for (const [k, v] of Object.entries(aria || {})) e.setAttribute(k === 'role' ? k : `aria-${k}`, v);
+    for (const k of kids) if (k !== null && k !== undefined && k !== false) e.append(k);
     return e;
   };
-  let slow = null, history = [], historyAt = 0, scanAsked = false;
-  // fast: the picked board's live activity (Teach); abo: that board ('hub' or a MAC)
-  let fast = null, es = null, health = null, abo = null;
-  try { abo = localStorage.getItem('ackwave-simple-abo') || null; } catch (e) { /* private mode */ }
+  const HDR = { 'X-Ackwave': '1' };
+  let slow = null, header = null, fast = null, es = null, seenAt = 0, health = null;
 
-  // ---------- talking to the server ----------
-  async function cmd(body, quiet = false) {
-    try {
-      const r = await fetch('cmd', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ackwave': '1' }, body: JSON.stringify(body) });
-      const j = await r.json().catch(() => ({ ok: false }));
-      if (!quiet || j.ok) toast(j.msg || (j.ok ? 'Done' : 'That didn\'t work'), !j.ok);
-      return j.ok;
-    } catch (e) { if (!quiet) toast('Can\'t reach ackwave on this computer', true); return false; }
-  }
-  async function loadHistory() {
-    try {
-      const r = await fetch('api/sensors?hours=24', { headers: { 'X-Ackwave': '1' } });
-      if (r.ok) { history = (await r.json()).log || []; historyAt = Date.now(); render(); }
-    } catch (e) { /* the live stream still works */ }
-  }
+  // ---------- talking to the Pi ----------
   let toastT = 0;
   function toast(text, bad) {
     const t = $('#toast');
     t.textContent = text; t.classList.toggle('bad', !!bad); t.classList.add('show');
-    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3200);
+    clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), bad ? 6000 : 3200);
+  }
+  async function cmd(body, quiet) {
+    try {
+      const r = await fetch('cmd', { method: 'POST', headers: { 'Content-Type': 'application/json', ...HDR }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({ ok: false }));
+      if (quiet !== 'silent' && (!quiet || !j.ok)) toast(j.msg || (j.ok ? 'Saved' : 'That did not work. Try again.'), !j.ok);
+      return j.ok;
+    } catch (e) { toast('Can\'t reach ackwave. Is the add-on running?', true); return false; }
+  }
+  async function get(url) {
+    try { const r = await fetch(url, { headers: HDR }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }
+  function ask(title, text, ok, danger) {
+    const d = $('#ask');
+    $('#ask-title').textContent = title; $('#ask-text').textContent = text || '';
+    const b = $('#ask-ok'); b.textContent = ok; b.className = `btn${danger ? ' danger' : ''}`;
+    d.returnValue = 'no'; d.showModal();
+    return new Promise((res) => { d.onclose = () => res(d.returnValue === 'yes'); });
   }
   function connect() {
     if (es) es.close();
-    es = new EventSource('events' + (abo ? `?abo=${encodeURIComponent(abo)}` : ''));
-    es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); $('#conn').classList.add('ok'); render(); });
-    es.addEventListener('fast', (e) => {
-      if (curView() !== 'teach') return;            // 4 a second: only the Teach screen needs it
-      fast = JSON.parse(e.data).activity || null; renderTeachLive();
+    es = new EventSource('events');
+    es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); seenAt = Date.now(); conn(); render(); });
+    es.addEventListener('fast', (e) => {                // several a second: only some screens need it, and once a second will do
+      const v = curView();
+      if (v === 'now' && window.SimpleMap && !document.hidden) window.SimpleMap.feed(JSON.parse(e.data).people);
+      if (fast && !(v === 'alerts' || v === 'teach')) return;
+      if (fast && Date.now() - fast.at < 900) return;
+      const f = JSON.parse(e.data); fast = { at: Date.now(), activity: f.activity }; header = f.header || header;
     });
-    es.onerror = () => { $('#conn').classList.remove('ok'); };
+    es.onerror = conn;
   }
-  // Board links (web.py _place_health via api/visits): with none, the map places nobody
-  async function loadHealth() {
-    try {
-      const r = await fetch('api/visits?hours=1', { headers: { 'X-Ackwave': '1' } });
-      if (r.ok) { health = (await r.json()).health || null; if (curView() === 'now') renderNow(); }
-    } catch (e) { /* keep the last one */ }
+  function conn() {
+    const ok = Date.now() - seenAt < 6000, c = $('#conn');
+    c.classList.toggle('ok', ok);
+    const t = ok ? 'Live' : seenAt ? `No data since ${clock(seenAt / 1000)}` : 'Connecting';
+    if (c.lastElementChild.textContent !== t) c.lastElementChild.textContent = t;
   }
 
   // ---------- words ----------
-  const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  function ago(t) {
-    const s = Date.now() / 1000 - t;
-    if (s < 60) return 'just now';
-    if (s < 3600) return `${Math.round(s / 60)} min ago`;
-    return clock(t);
+  const zone = () => (slow && slow.tz) || undefined;
+  const fmt = (t, o) => { try { return new Date(t * 1000).toLocaleString('en-US', { timeZone: zone(), ...o }); } catch (e) { return new Date(t * 1000).toLocaleString('en-US', o); } };
+  const clock = (t) => fmt(t, { hour: 'numeric', minute: '2-digit', hour12: !slow || slow.clock12 !== false });
+  function dayStart(back) {                          // midnight in the house's time zone, `back` days ago
+    const p = (t) => fmt(t, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).split(':').map(Number);
+    const down = (t) => { const [h, m, s] = p(t); return Math.floor(t) - (h % 24) * 3600 - m * 60 - s; };
+    let t = down(Date.now() / 1000);
+    for (let i = 0; i < back; i++) t = down(t - 6 * 3600);   // (a day is 23 or 25 h when the clocks change)
+    return t;
   }
-  function dur(s) {
-    if (s < 60) return `${Math.max(1, Math.round(s))} s`;
-    if (s < 3600) return `${Math.round(s / 60)} min`;
-    return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
-  }
+  const dur = (s) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3570 ? `${Math.round(s / 60)} min` : `${Math.floor(Math.round(s / 60) / 60)} h ${Math.round(s / 60) % 60} min`);
+  const ago = (t) => { const s = Date.now() / 1000 - t; return s < 60 ? 'just now' : s < 12 * 3600 ? `${dur(s)} ago` : `at ${clock(t)}`; };
   const list = (a) => (a.length <= 1 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
-  function endName(k) {
-    const e = ((slow && slow.wires && slow.wires.ends) || {})[k] || {};
-    if (e.kind === 'router') return 'the router';
-    if (!e.name || e.name === 'unknown') return e.kind === 'board' ? 'another board' : 'a device';
-    return e.name;
-  }
-  const kindOf = (k) => ((((slow && slow.wires && slow.wires.ends) || {})[k]) || {}).kind;
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
+  const now = () => (slow && slow.sensors && slow.sensors.now) || [];
+  const nameOf = (k) => (now().find((s) => s.key === k) || {}).name || (k === 'hub' ? 'Hub' : k);
+  const ends = () => (slow && slow.wires && slow.wires.ends) || {};
+  const endName = (k) => { const e = ends()[k] || {}; return e.kind === 'router' ? 'the router' : e.name && e.name !== 'unknown' ? e.name : e.kind === 'board' ? 'another board' : 'a device'; };
 
-  // Where in a room, from the wires (wires.py words): only what they can back up.
-  function whereNow(key, room = 'here') {
-    const words = (slow && slow.wires && slow.wires.words) || [];
-    for (const w of words) if (w.kind === 'near' && w.end === key) return 'right by the board';
-    const wires = (slow && slow.wires && slow.wires.wires) || [];
-    const linked = (e) => wires.some((w) => (w.a === key && w.b === e) || (w.b === key && w.a === e));
-    for (const w of words) {
-      if (w.kind === 'near' && w.end && linked(w.end)) return kindOf(w.end) === 'router' ? 'near the router' : `toward ${endName(w.end)}`;
-    }
-    for (const w of words) {
-      if (w.kind !== 'between' || (w.a !== key && w.b !== key)) continue;
-      const other = w.a === key ? w.b : w.a;
-      return kindOf(other) === 'router' ? 'between the board and the router' : `between ${room} and ${endName(other)}`;
-    }
+  // Where in a room, from the lines between boards, routers and devices: only what they back up.
+  function whereNow(key, room) {
+    const w = (slow && slow.wires) || {}, words = w.words || [], wires = w.wires || [];
+    if (words.some((x) => x.kind === 'near' && x.end === key)) return 'right by the board';
+    const linked = (e) => wires.some((x) => (x.a === key && x.b === e) || (x.b === key && x.a === e));
+    const near = words.find((x) => x.kind === 'near' && x.end && linked(x.end));
+    if (near) return `near ${endName(near.end)}`;
+    const btw = words.find((x) => x.kind === 'between' && (x.a === key || x.b === key));
+    if (btw) return `between ${room} and ${endName(btw.a === key ? btw.b : btw.a)}`;
     return null;
   }
-  // The same for a finished movement (sensors.py's tally): near the board, or toward an end.
   function whereThen(e) {
-    const w = e.where;
+    const w = e.where, top = w && (w.ends || [])[0];
     if (!w) return null;
     if (w.near >= 0.5) return 'right by the board';
-    const top = (w.ends || [])[0];
-    if (top && top[1] >= 0.5) return /router/i.test(top[0]) || isRouterName(top[0]) ? 'near the router' : `toward ${top[0] === 'unknown' ? 'a device' : top[0]}`;
-    return null;
+    if (!top || top[1] < 0.5) return null;
+    return `near ${top[0] === 'unknown' ? 'a device' : /router/i.test(top[0]) ? 'the router' : top[0]}`;
   }
-  function isRouterName(name) {
-    const ends = (slow && slow.wires && slow.wires.ends) || {};
-    return Object.values(ends).some((e) => e.kind === 'router' && e.name === name);
+  const STATES = { moving: ['Movement', 'move'], still: ['Someone, still', 'here'], empty: ['Quiet', 'quiet'], quiet: ['Quiet', 'quiet'],
+    calibrating: ['Getting ready', 'off'], weak: ['Weak signal', 'warn'], gone: ['Not heard', 'off'] };
+  const stateWord = (s) => (STATES[s.state] || [s.word || s.state])[0];
+  function actOf(key) {                                 // a taught activity ("In bed"), only when it says more than the state
+    const n = ((slow && slow.acts_now) || {})[key === 'hub' ? 'hub' : key.replace(/^sat:/, '')];
+    return n && !['empty', 'still', 'moving'].includes(n.state) ? n.name : null;
   }
+  const roomNow = () => { const r = slow && slow.teach && slow.teach.room && slow.teach.room.now; return r && r.label && r.label !== 'empty' ? r.name : null; };
 
-  const STATES = {
-    moving: ['Movement now', 'move'],
-    still: ['Someone here, still', 'here'],
-    empty: ['Quiet', 'quiet'],
-    quiet: ['Quiet', 'quiet'],
-    calibrating: ['Getting ready', 'off'],
-    weak: ['Weak signal', 'warn'],
-    gone: ['Not connected', 'warn'],
-  };
-  function lastMove(key) {
-    let t = 0;
-    for (const e of history) if (e.key === key && e.state === 'moving') t = Math.max(t, e.t1);
-    for (const e of (slow && slow.sensors && slow.sensors.log) || []) if (e.key === key && e.state === 'moving') t = Math.max(t, e.t1);
-    return t || null;
+  // ---------- what moved, by day ----------
+  const days = new Map();                               // days back -> { at, t0, log }
+  let back = 0, only = null, shown = 40;
+  async function loadDay(b) {
+    const t0 = dayStart(b), d = days.get(b);
+    if (d && d.t0 === t0 && (d.busy || Date.now() - d.at < (b ? 3600e3 : 120e3))) return;
+    days.set(b, { at: Date.now(), t0, log: d && d.t0 === t0 ? d.log : null, busy: true });
+    const got = await get(`api/sensors?hours=${((Date.now() / 1000 - t0) / 3600 + 0.05).toFixed(2)}`);
+    const t1 = b ? dayStart(b - 1) : Infinity;
+    days.set(b, { at: Date.now() - (got ? 0 : 100e3), t0, log: got ? got.log.filter((e) => e.state === 'moving' && e.t1 > t0 && e.t0 < t1) : [] });
+    render();
   }
+  function moves(b) {                                   // newest first; today's include what is still going on
+    const d = days.get(b), t0 = d ? d.t0 : dayStart(b), seen = new Set(), out = [];
+    for (const e of [...(b ? [] : (slow && slow.sensors && slow.sensors.log) || []), ...((d && d.log) || [])]) {
+      const id = `${e.key}|${e.t0}`;
+      if (e.state !== 'moving' || e.t1 <= t0 || seen.has(id)) continue;
+      seen.add(id); out.push(e);
+    }
+    if (!b) for (const s of now()) if (s.state === 'moving') out.push({ key: s.key, name: s.name, t0: s.since, t1: Date.now() / 1000, live: true, where: s.where });
+    return out.sort((x, y) => y.t0 - x.t0);
+  }
+  function evRow(e) {
+    const w = e.live ? whereNow(e.key, nameOf(e.key)) : whereThen(e);
+    return el('li', {}, el('time', { textContent: clock(e.t0) }), el('b', { textContent: nameOf(e.key) === e.key ? e.name : nameOf(e.key) }),
+      el('span', { className: 'd', textContent: e.live ? 'now' : dur(e.t1 - e.t0) }), w ? el('div', { className: 'w', textContent: cap(w) }) : null);
+  }
+  const sigs = {};
+  const changed = (k, v) => { const s = JSON.stringify(v); if (sigs[k] === s) return false; sigs[k] = s; return true; };
 
   // ---------- Now ----------
   function renderNow() {
-    const now = (slow && slow.sensors && slow.sensors.now) || [];
-    const rooms = $('#rooms');
-    $('#now-empty').hidden = !slow || now.length > 0;
-    const moving = now.filter((s) => s.state === 'moving'), here = now.filter((s) => s.state === 'still');
-    const hero = $('#hero');
-    hero.className = 'hero ' + (moving.length ? 'move' : here.length ? 'here' : now.length ? 'quiet' : '');
-    if (!slow) { $('#hero-word').textContent = 'Connecting…'; $('#hero-sub').textContent = ''; }
-    else if (moving.length) {
-      $('#hero-word').textContent = `Movement in ${list(moving.map((s) => s.name))}`;
-      const w = moving.length === 1 ? whereNow(moving[0].key, moving[0].name) : null;
-      $('#hero-sub').textContent = w ? w[0].toUpperCase() + w.slice(1) : '';
-    } else if (now.every((s) => s.state === 'calibrating')) {
-      $('#hero-word').textContent = 'Getting ready'; $('#hero-sub').textContent = 'Keep still for a few seconds';
-    } else {
-      $('#hero-word').textContent = here.length ? 'Someone home, still' : 'All quiet';
-      let last = null;
-      for (const s of now) { const t = lastMove(s.key); if (t && (!last || t > last.t)) last = { t, name: s.name }; }
-      $('#hero-sub').textContent = last ? `Last movement ${ago(last.t)} in ${last.name}` : '';
-    }
-    rooms.replaceChildren(...now.map((s) => {
-      const [word, cls] = STATES[s.state] || [s.word || s.state, 'off'];
-      let sub = '';
-      if (s.state === 'moving') sub = whereNow(s.key, s.name) || `since ${clock(s.since)}`;
-      else if (s.state === 'weak') sub = 'Move it closer to the router';
-      else if (s.state === 'gone') sub = 'Check that it has power';
-      else if (s.state === 'calibrating') sub = 'Leave the room for 10 seconds';
-      else { const t = lastMove(s.key); sub = t ? `Last movement ${ago(t)}` : ''; }
-      const act = actNow(s.key);
-      return el('div', { className: 'room ' + cls },
-        el('span', { className: 'dot' }),
-        el('div', { className: 'txt' },
-          el('div', { className: 'name', textContent: s.name }),
-          el('div', { className: 'state', textContent: act && s.state !== 'gone' ? `${word} · ${act}` : word }),
-          sub ? el('div', { className: 'sub', textContent: sub }) : null),
-        s.state === 'gone' ? null : el('button', { type: 'button', className: 'mini', textContent: 'Recalibrate',
-          title: 'Measure its quiet level again: step away for 5 s', dataset: { cal: s.key, nm: s.name } }));
-    }));
-    // a warning only when it matters: two or more boards that stopped linking up (the map can't place anyone)
-    const h = health, warn = $('#now-warn');
-    const bad = h && h.boards >= 2 && h.board_links === 0 && h.peer_on !== false && (h.up_s || 0) >= 300;
-    warn.hidden = !bad;
-    if (bad) warn.textContent = 'Your boards aren\'t linked to each other right now, so the room positions are rough. They retry by themselves; a board that stays unlinked may need a restart.';
-  }
-  // what a board's trained model sees now ('In bed'...), only if it's something specific
-  function actNow(key) {
-    const a = (slow && slow.acts_now) || {};
-    const n = a[key === 'hub' ? 'hub' : key.replace(/^sat:/, '')];
-    return n && !['empty', 'still', 'moving'].includes(n.state) ? n.name : null;
-  }
-  // recalibrate: on pointerdown, as the cards are drawn again every second (a click could miss)
-  $('#rooms').addEventListener('pointerdown', (e) => {
-    const b = e.target.closest('[data-cal]');
-    if (!b) return;
-    e.preventDefault();
-    const key = b.dataset.cal, nm = b.dataset.nm;
-    setTimeout(() => {
-      if (!confirm(`Recalibrate ${nm}?\n\nStep away from it for 5 seconds while it measures the quiet level again.`)) return;
-      cmd(key === 'hub' ? { cmd: 'cal' } : { cmd: 'cal', board: key.replace(/^sat:/, '') });
-    }, 0);
-  });
-
-  // ---------- Alerts ----------
-  let alertsSig = '';
-  const boardName = (k) => {
-    for (const s of (slow && slow.sensors && slow.sensors.now) || []) if (s.key === k) return s.name;
-    return k === 'hub' ? 'Hub' : k;
-  };
-  const isAway = (r) => /away/i.test(r.name || '');
-  function ruleWhat(r) {
-    const does = [];
-    if (r.notify) does.push('phone');
-    if (r.sound) does.push(`beep${(r.sound_on || []).length ? ` on ${list(r.sound_on.map(boardName))}` : ''}`);
-    if (r.light) does.push((slow.rules && slow.rules.light_name) || 'light');
-    if (r.buzz) does.push('buzzer');
-    const who = r.lines ? 'a line between boards' : (r.boards || []).length ? list(r.boards.map(boardName)) : 'any board';
-    return `${who} → ${does.length ? list(does) : 'log only'}`;
-  }
-  function saveRules(listOut) {
-    alertsSig = '';                                   // a refused change is drawn back from the Pi's list
-    return cmd({ cmd: 'rules', rules: listOut });
-  }
-  function renderAlerts() {
-    if (!slow || !slow.rules) return;
-    const R = slow.rules, rules = R.list || [], st = R.state || {}, set = slow.settings || {};
-    const nowS = Date.now() / 1000, muted = (set.mute_until || 0) > nowS;
-    const sig = JSON.stringify([rules, Object.entries(st).map(([k, v]) => [k, v.on, v.n_today, v.last_start]),
-      set.mute_until, set.quiet, R.notify_ready, Math.floor(nowS / 30)]);
-    const typing = document.activeElement && document.activeElement.closest('#v-alerts input[type=time]');
-    if (sig === alertsSig || typing) return;
-    alertsSig = sig;
-    // away: every rule with "away" in its name, switched together
-    const away = rules.filter(isAway), awayOn = away.length && away.every((r) => r.on);
-    $('#away-card').hidden = !away.length;
-    if (away.length) {
-      $('#away-title').textContent = awayOn ? 'Away mode is on' : 'Away mode is off';
-      $('#away-sub').textContent = `${list(away.map((r) => `"${r.name}"`))}. Alerts with "away" in their name switch together.`;
-      $('#away-btn').textContent = awayOn ? 'I\'m home' : 'I\'m leaving';
-      $('#away-btn').onclick = () => saveRules(rules.map((r) => (isAway(r) ? { ...r, on: !awayOn } : r)));
-    }
-    $('#mute-now').textContent = muted ? `Muted until ${clock(set.mute_until)}` : 'Not muted.';
-    $('#unmute').hidden = !muted;
-    $('#rules-empty').hidden = rules.length > 0;
-    $('#rule-list').replaceChildren(...rules.map((r) => {
-      const s = st[r.id] || {};
-      const sw = el('input', { type: 'checkbox', checked: !!r.on, title: r.on ? 'On' : 'Off' });
-      sw.onchange = () => saveRules(rules.map((x) => (x.id === r.id ? { ...x, on: sw.checked } : x)));
-      const today = s.n_today ? `${s.n_today}× today, last ${ago(s.last_start)}` : 'not today';
-      return el('li', { className: `rule${r.on ? '' : ' off'}${s.on ? ' firing' : ''}` },
-        el('div', { className: 'grow' },
-          el('div', { className: 'name', textContent: r.name || 'Alert' }),
-          el('div', { className: 'note small', textContent: ruleWhat(r) }),
-          el('div', { className: 'note small', textContent: s.on ? 'Going off now' : r.on ? today : 'Off' })),
-        el('label', { className: 'sw' }, sw, el('span', {})));
-    }));
-    const q = set.quiet || {};
-    $('#q-on').checked = !!q.on; $('#q-start').value = q.start || '22:00'; $('#q-end').value = q.end || '07:00'; $('#q-alerts').checked = !!q.alerts;
-    $('#phone-now').textContent = R.notify_ready ? 'Alerts with "phone" send a notification.' : 'Phone notifications aren\'t set up. Set them up in the full dashboard (Settings → Where alerts go).';
-    $('#phone-test').hidden = !R.notify_ready;
-  }
-  for (const b of document.querySelectorAll('[data-mute]')) {
-    b.onclick = () => { alertsSig = ''; cmd({ cmd: 'mute', minutes: b.dataset.mute === 'morning' ? 'morning' : Number(b.dataset.mute) }); };
-  }
-  $('#q-save').onclick = () => {
-    const q = (slow && slow.settings && slow.settings.quiet) || {};
-    alertsSig = '';
-    cmd({ cmd: 'quiet', quiet: { ...q, on: $('#q-on').checked, start: $('#q-start').value || '22:00', end: $('#q-end').value || '07:00', alerts: $('#q-alerts').checked } });
-  };
-  $('#phone-test').onclick = () => cmd({ cmd: 'notify_test' });
-
-  // ---------- Teach ----------
-  let teachSig = '';
-  const pct = (p) => `${Math.round((p <= 1 ? p * 100 : p))}%`;
-  function renderTeach() {
-    const A = slow && slow.act;
-    if (!A) return;
-    if (!abo && A.board) abo = A.board;
-    const boards = A.boards || [];
-    const labels = (A.labels || []).filter((l) => l.kind !== 'event' || A.mode === 'csi');
-    const sig = JSON.stringify([A.board, boards.map((b) => [b.key, b.name, b.clips]), labels.map((l) => [l.key, l.clips]),
-      slow.teach && slow.teach.job]);
-    renderTeachLive();
-    if (sig === teachSig || (document.activeElement && document.activeElement.id === 't-fix')) return;
-    teachSig = sig;
-    $('#t-boards').replaceChildren(...boards.map((b) => {
-      const btn = el('button', { type: 'button', className: b.key === A.board ? 'on' : '', textContent: b.name });
-      btn.onclick = () => {
-        abo = b.key; try { localStorage.setItem('ackwave-simple-abo', abo); } catch (e) { /* fine */ }
-        teachSig = ''; fast = null; connect();
-      };
-      return btn;
-    }));
-    $('#t-labels').replaceChildren(...labels.map((l) => {
-      const n = typeof l.clips === 'number' ? l.clips : 0;
-      const b = el('button', { type: 'button', className: 'lbl-btn' },
-        el('span', { className: 'nm', textContent: l.name }),
-        el('span', { className: 'note small', textContent: n ? `${n} recording${n === 1 ? '' : 's'}` : (l.starter ? 'starter set' : 'not yet') }));
-      b.onclick = () => {
-        const wait = l.delay == null ? 3 : l.delay, secs = l.secs == null ? 10 : l.secs;
-        if (!confirm(`${l.name} on ${A.name}\n\n${l.hint || 'Do it where you usually do.'}\n\nStarts in ${wait} s, records ${secs} s.`)) return;
-        cmd({ cmd: 'train', label: l.key, abo: A.board });
-      };
-      return b;
-    }));
-    const states = labels.filter((l) => l.kind !== 'event');
-    $('#t-fix').replaceChildren(...states.map((l) => el('option', { value: l.key, textContent: l.name })));
-    const job = slow.teach && slow.teach.job;
-    $('#t-job').textContent = job ? (job.busy ? 'Training…' : job.msg || '') : '';
-    $('#t-train').disabled = !!(job && job.busy);
-  }
-  function renderTeachLive() {
-    const n = fast && fast.now, rec = fast && fast.recording;
-    const word = !n ? 'Waiting for the board…' : n.state === 'uncalibrated' ? 'Nothing taught yet'
-      : n.state === 'no-data' ? 'No data from this board yet' : n.name || n.state;
-    $('#t-now').textContent = word + (n && n.next && n.next !== n.state ? ' (changing…)' : '');
-    const ch = ((n && n.chances) || []).slice(0, 3);
-    const sig = ch.map((c) => c.key + pct(c.p)).join();
-    const box = $('#t-chances');
-    if (box.dataset.sig !== sig) {
-      box.dataset.sig = sig;
-      box.replaceChildren(...ch.map((c) => el('div', { className: 'chance' },
-        el('span', { textContent: c.name }), el('i', { style: `width:${Math.min(100, (c.p <= 1 ? c.p * 100 : c.p)).toFixed(0)}%` }),
-        el('b', { textContent: pct(c.p) }))));
-    }
-    $('#t-rec').hidden = !rec;
-    if (rec) {
-      const nm = ((slow && slow.act && slow.act.labels) || []).find((l) => l.key === rec.label);
-      $('#t-rec-word').textContent = rec.phase === 'countdown' ? `Get ready: ${Math.ceil(rec.left)} s` : `Recording: ${Math.ceil(rec.left)} s left`;
-      $('#t-rec-sub').textContent = `${nm ? nm.name : rec.label}${rec.phase === 'countdown' ? ' starts soon' : ''}`;
-    }
-  }
-  $('#t-cancel').onclick = () => cmd({ cmd: 'act_cancel', abo: slow && slow.act ? slow.act.board : abo });
-  $('#t-fix-btn').onclick = () => { const v = $('#t-fix').value; if (v) cmd({ cmd: 'act_fix', label: v, abo: slow && slow.act ? slow.act.board : abo }); };
-  $('#t-train').onclick = () => { teachSig = ''; cmd({ cmd: 'teach_train' }); };
-
-  // ---------- Today ----------
-  function renderToday() {
-    const day0 = new Date(); day0.setHours(0, 0, 0, 0);
-    const t0 = day0.getTime() / 1000, nowS = Date.now() / 1000, span = 86400;
-    const seen = new Set(), all = [];
-    for (const e of [...((slow && slow.sensors && slow.sensors.log) || []), ...history]) {
-      const id = `${e.key}|${e.t0}`;
-      if (e.state !== 'moving' || e.t1 < t0 || seen.has(id)) continue;
-      seen.add(id); all.push(e);
-    }
-    for (const s of (slow && slow.sensors && slow.sensors.now) || []) {   // a movement still going on
-      if (s.state === 'moving') all.push({ key: s.key, name: s.name, state: 'moving', t0: s.since, t1: nowS, live: true, where: s.where });
-    }
-    all.sort((a, b) => b.t0 - a.t0);
-    const names = new Map();
-    for (const s of (slow && slow.sensors && slow.sensors.now) || []) names.set(s.key, s.name);
-    for (const e of all) if (!names.has(e.key)) names.set(e.key, e.name);
-    const strips = [...names].map(([key, name]) => {
-      const mine = all.filter((e) => e.key === key);
-      const total = mine.reduce((a, e) => a + (e.t1 - Math.max(e.t0, t0)), 0);
-      const bar = el('div', { className: 'bar' });
-      for (const e of mine) {
-        const a = (Math.max(e.t0, t0) - t0) / span, b = (e.t1 - t0) / span;
-        bar.append(el('i', { style: `left:${(100 * a).toFixed(2)}%;width:${(100 * (b - a)).toFixed(2)}%` }));
+    const ss = now(), mv = ss.filter((s) => s.state === 'moving'), here = ss.filter((s) => s.state === 'still');
+    const all = moves(0), last = all.find((e) => !e.live);
+    let word = 'Connecting…', sub = '', cls = '';
+    if (slow) {
+      if (!ss.length) { word = 'No boards heard'; sub = 'Check that the hub is plugged in'; } else if (mv.length) {
+        word = `Movement in ${list(mv.map((s) => s.name))}`; cls = 'move';
+        sub = [mv.length === 1 && whereNow(mv[0].key, mv[0].name), roomNow()].filter(Boolean).map(cap).join(' · ') || `Since ${clock(Math.min(...mv.map((s) => s.since)))}`;
+      } else if (ss.every((s) => s.state === 'gone')) { word = 'No boards heard'; sub = 'Check their power and the hub\'s USB cable'; } else if (ss.every((s) => ['calibrating', 'gone'].includes(s.state))) { word = 'Getting ready'; sub = 'Keep still for a few seconds'; } else {
+        word = here.length ? 'Someone home, still' : 'All quiet'; cls = here.length ? 'here' : 'quiet';
+        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, roomNow(), last ? `Last movement ${ago(last.t1)} in ${last.name}` : null].filter(Boolean).join(' · ');
       }
-      bar.append(el('b', { style: `left:${(100 * (nowS - t0) / span).toFixed(2)}%`, title: 'now' }));
-      return el('div', { className: 'strip' },
-        el('div', { className: 'lbl' }, el('span', { textContent: name }), el('span', { textContent: mine.length ? `${mine.length}× · ${dur(total)}` : 'no movement' })),
-        bar);
+    }
+    if (changed('hero', [word, sub, cls])) { $('#hero').className = `hero ${cls}`; $('#hero-word').textContent = word; $('#hero-sub').textContent = sub; }
+    if (!slow) return;
+    const heard = ss.filter((s) => s.state !== 'gone').length, rules = ((slow.rules && slow.rules.list) || []).filter((r) => r.on).length, muted = ((slow.settings || {}).mute_until || 0) > Date.now() / 1000;
+    const spans = all.map((e) => [Math.max(e.t0, dayStart(0)), e.t1]).sort((a, b) => a[0] - b[0]);   // the house's: boards at the same time count once
+    let tot = 0, end = 0;
+    for (const [a, b] of spans) { tot += Math.max(0, b - Math.max(a, end)); end = Math.max(end, b); }
+    const facts = [['Sensors', `${heard} of ${ss.length}`], ['Moving today', tot ? dur(tot) : 'none'], ['Alerts on', `${rules}${muted ? ', muted' : ''}`]];
+    if (changed('facts', facts)) $('#facts').replaceChildren(...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
+    const rows = ss.map((s) => {
+      const st = STATES[s.state] || [s.word, 'off'], act = s.state === 'gone' ? null : actOf(s.key), prev = all.find((e) => e.key === s.key && !e.live);
+      const note = s.state === 'moving' ? cap(whereNow(s.key, s.name)) || `Since ${clock(s.since)}` : s.state === 'gone' ? 'Check that it has power' : s.state === 'weak' ? 'Move it closer to the router'
+        : s.state === 'calibrating' ? 'Leave the room for 10 seconds' : prev ? `Last movement ${ago(prev.t1)}` : 'No movement today';
+      return [s.key, s.name, st[0], st[1], [act, note].filter(Boolean).join(' · ')];
     });
-    if (strips.length) strips.push(el('div', { className: 'axis' }, ...['12 AM', '6 AM', '12 PM', '6 PM', '12 AM'].map((t) => el('span', { textContent: t }))));
-    $('#strips').replaceChildren(...strips);
-    $('#today-empty').hidden = all.length > 0;
-    $('#events').replaceChildren(...all.slice(0, 60).map((e) => {
-      const w = e.live ? whereNow(e.key, e.name) : whereThen(e);
-      return el('li', {},
-        el('span', { className: 't', textContent: clock(e.t0) }),
-        el('div', {},
-          el('div', { textContent: `${e.name}${e.live ? ' · now' : ` · ${dur(e.t1 - e.t0)}`}` }),
-          w ? el('div', { className: 'w', textContent: w[0].toUpperCase() + w.slice(1) }) : null));
-    }));
+    $('#now-empty').hidden = ss.length > 0;
+    if (changed('rooms', rows)) {
+      const box = $('#rooms');
+      for (const b of [...box.children]) if (!rows.some((r) => r[0] === b.dataset.k)) b.remove();
+      rows.forEach(([k, nm, w, c, note], i) => {        // updated in place: a tap on a row being redrawn would be lost
+        let b = [...box.children].find((x) => x.dataset.k === k);
+        if (!b) { b = el('button', { type: 'button', dataset: { k }, onclick: () => boardSheet(k) }, el('i'), el('b'), el('span', { className: 'st' }), el('span', { className: 'sub' })); box.append(b); }
+        if (box.children[i] !== b) box.insertBefore(b, box.children[i]);
+        b.className = `room ${c}`; b.children[1].textContent = nm; b.children[2].textContent = w; b.children[3].textContent = note;
+      });
+    }
+    const hp = health, warn = $('#now-warn');
+    const bad = hp && hp.boards >= 2 && hp.board_links === 0 && hp.peer_on !== false && (hp.up_s || 0) >= 300;
+    warn.hidden = !bad;
+    if (bad) warn.textContent = 'The boards aren\'t linked to each other right now, so nobody can be placed on the map. They retry by themselves. If it stays this way, restart them from each sensor\'s page.';
+    if (window.SimpleMap) $('#map-box').hidden = !window.SimpleMap.render($('#map'), slow);
+    const top = all.slice(0, 5);
+    if (changed('latest', [top.map((e) => [e.key, e.t0, e.live || Math.round(e.t1), e.live && whereNow(e.key, e.name)]), slow.clock12])) {
+      $('#latest').replaceChildren(...(top.length ? top.map(evRow) : [el('p', { className: 'empty', textContent: 'No movement yet today.' })]));
+    }
   }
+
+  $('#map-big').onclick = (e) => {                      // (not the browser's own full screen: Home Assistant's frame may refuse it)
+    const on = $('#map-box').classList.toggle('big');
+    e.target.textContent = on ? 'Close' : 'Expand'; e.target.setAttribute('aria-pressed', String(on)); document.body.style.overflow = on ? 'hidden' : '';
+    window.SimpleMap.redraw();
+  };
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#map-box').classList.contains('big')) $('#map-big').click(); });
+
+  // ---------- one sensor ----------
+  let sheetLive = null;
+  function sheet(title, kids, live) {
+    $('#sheet-body').replaceChildren(el('div', { className: 'sheet-top' }, el('h2', { textContent: title }),
+      el('button', { type: 'button', className: 'btn ghost', textContent: 'Close', onclick: closeSheet })), ...kids);
+    sheetLive = live || null;
+    if (live) live();
+    if (!$('#sheet').open) $('#sheet').showModal();
+    $('#sheet').scrollTop = 0;
+  }
+  function closeSheet() { $('#sheet').close(); }
+  $('#sheet').addEventListener('close', () => { sheetLive = null; });
+  $('#sheet').addEventListener('click', (e) => { if (e.target === $('#sheet')) closeSheet(); });   // a tap beside it
+
+  function chips(opts, cur, pick, label) {              // one of several
+    const box = el('div', { className: 'seg', aria: { role: 'group', label } });
+    const draw = (v) => { for (const b of box.children) b.setAttribute('aria-pressed', String(b.dataset.v === String(v))); };
+    for (const [v, t] of opts) box.append(el('button', { type: 'button', className: 'chip', textContent: t, dataset: { v: String(v) }, onclick: async () => { const was = cur; cur = v; draw(v); if ((await pick(v)) === false) { cur = was; draw(was); } } }));
+    draw(cur);
+    return box;
+  }
+  function many(opts, picked, pick, label) {            // any of several (picked: an array, changed here)
+    return el('div', { className: 'seg', aria: { role: 'group', label } }, ...opts.map(([v, t]) => el('button', { type: 'button', className: 'chip', textContent: t, aria: { pressed: String(picked.includes(v)) }, onclick: (e) => {
+      const i = picked.indexOf(v);
+      if (i < 0) picked.push(v); else picked.splice(i, 1);
+      e.currentTarget.setAttribute('aria-pressed', String(i < 0));
+      if (pick) pick(picked);
+    } })));
+  }
+  function toggle(text, on, pick, note) {
+    const i = el('input', { type: 'checkbox', checked: !!on, aria: { role: 'switch' } });
+    i.onchange = async () => { if ((await pick(i.checked)) === false) i.checked = !i.checked; };
+    return el('label', { className: 'sw' }, el('span', { textContent: text }, note ? el('div', { className: 'note', textContent: note }) : null), i);
+  }
+  const field = (label, ...kids) => el('div', { className: 'field' }, el('span', { textContent: label }), ...kids);
+
+  function boardCfg(key) {                              // what the Pi knows of a board's own settings
+    if (key === 'hub') {
+      const se = (slow.settings || {}).sens;
+      return { sound: slow.sound, led: slow.led, buzzer: slow.sound ? slow.sound.buzzer !== false : null, sens: se || 'default' };
+    }
+    const c = ((slow.sat_settings || {})[key.slice(4)]) || {};
+    const ln = (k) => ((c[k] && (c[k].have || c[k].line)) || '').split(',');
+    const so = ln('SOUND'), le = ln('LEDSET'), se = ln('SENS');
+    return { sound: so.length === 4 ? { mode: so[1], vol: +so[2], hz: +so[3] } : null, led: le.length === 5 ? { mode: le[1], bright: +le[2], pattern: le[3], color: `#${le[4]}` } : null,
+      buzzer: c.HW ? c.HW.buzzer : null, sens: se.length === 2 && se[1] !== 'default' ? +se[1] : 'default' };
+  }
+  function boardSheet(key) {
+    const s = now().find((x) => x.key === key), to = key === 'hub' ? {} : { board: key.slice(4) };
+    if (!s) return;
+    const mac = key === 'hub' ? slow.hub_board && slow.hub_board.mac : key.slice(4), c = boardCfg(key);
+    const kv = el('dl', { className: 'kv' });
+    const live = () => {
+      const b = (slow.bstates || []).find((x) => x.key === key) || {}, n = now().find((x) => x.key === key) || s;
+      const rows = [['State', [stateWord(n), actOf(key)].filter(Boolean).join(' · ')], ['Movement level', b.level === undefined ? '–' : `${Number(b.level).toFixed(2)} of 1.00 needed`],
+        ['Router signal', b.router_rssi ? `${b.router_rssi} dBm` : '–'], ['Answers', b.acks === undefined ? '–' : `${Math.round(b.acks)} a second`], ['Connection', b.via === 'usb' ? 'USB' : 'Over the air']];
+      kv.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
+    };
+    const nm = el('input', { type: 'text', value: s.name, maxLength: 24, aria: { label: 'Name' } });
+    const saveName = async () => { if (mac && await cmd({ cmd: 'board_name', mac, name: nm.value.trim() })) $('#sheet-body h2').textContent = nm.value.trim() || s.name; };
+    nm.onkeydown = (e) => { if (e.key === 'Enter') saveName(); };
+    const so = c.sound || { mode: 'off', vol: 10, hz: 2700 }, le = c.led || { mode: 'status', bright: 40, pattern: 'strength', color: '#ff0000' };
+    const sound = (x) => cmd({ cmd: 'sound', ...to, mode: so.mode, vol: so.vol, hz: so.hz, ...x }).then((ok) => { if (ok) Object.assign(so, x); return ok; });
+    const led = (x) => cmd({ cmd: 'led', ...to, mode: le.mode, bright: le.bright, pattern: le.pattern, color: le.color, ...x }).then((ok) => { if (ok) Object.assign(le, x); return ok; });
+    const vol = el('input', { type: 'range', min: 1, max: 50, value: so.vol, aria: { label: 'Volume' }, onchange: (e) => sound({ vol: +e.target.value }) });
+    const br = el('input', { type: 'range', min: 1, max: 255, value: le.bright, aria: { label: 'Brightness' }, onchange: (e) => led({ bright: +e.target.value }) });
+    sheet(s.name, [kv,
+      field('Name', el('div', { className: 'row' }, nm, el('button', { type: 'button', className: 'btn ghost', textContent: 'Save', onclick: saveName }))),
+      field('Sensitivity', chips([['default', 'Recommended'], [140, 'High'], [160, 'Medium'], [180, 'Low']], c.sens, (v) => cmd({ cmd: 'sens', ...to, x100: v }), 'Sensitivity')),
+      ...(c.buzzer === false ? [el('p', { className: 'note', style: 'margin-top:14px', textContent: 'This board has no buzzer wired.' })] : [
+        field('Its own sound on movement', chips([['off', 'Off'], ['beep', 'Beeps'], ['alarm', 'Alarm']], c.sound ? so.mode : null, (v) => sound({ mode: v }), 'Sound')),
+        field('Volume', el('div', { className: 'row' }, vol, el('button', { type: 'button', className: 'btn ghost', textContent: 'Try', onclick: () => cmd({ cmd: 'sound', ...to, test: true }) })))]),
+      field('Light', chips([['status', 'Status'], ['motion', 'Movement only'], ['off', 'Off']], c.led ? le.mode : null, (v) => led({ mode: v }), 'Light')),
+      field('Brightness', br),
+      el('div', { className: 'btns', style: 'margin-top:20px' },
+        el('button', { type: 'button', className: 'btn ghost', textContent: 'Recalibrate', onclick: async () => { if (await ask(`Recalibrate ${s.name}?`, 'Step away from it for 5 seconds while it measures the quiet level again.', 'Recalibrate')) cmd({ cmd: 'cal', ...to }); } }),
+        el('button', { type: 'button', className: 'btn ghost', textContent: 'Restart', onclick: async () => { if (await ask(`Restart ${s.name}?`, 'It stops sensing for about 15 seconds. Its settings stay.', 'Restart')) cmd({ cmd: 'restart', ...to }); } }))], live);
+  }
+
+  // ---------- History ----------
+  let brief = null, briefAt = 0;
+  async function loadBrief() { if (Date.now() - briefAt < 60000) return; briefAt = Date.now(); const b = await get('api/insights'); if (b && !b.error) { brief = b; render(); } }
+  function renderBrief() {
+    const box = $('#brief'), b = brief;
+    box.hidden = back !== 0 || !b || !b.night || !b.today;
+    if (box.hidden || !changed('brief', [b.night, b.today, b.deviations, slow && slow.clock12])) return;
+    const n = b.night, t = b.today, dd = (k, v, more) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }, more ? el('small', { textContent: more }) : null));
+    const night = n.state === 'nodata' ? dd('Last night', 'No data') : n.state === 'unsettled' ? dd('Last night', 'Never settled') : dd('Quiet last night', n.start ? `${clock(n.quiet)} – ${clock(n.start)}` : `From ${clock(n.quiet)}`, n.start ? dur(n.start - n.quiet) : '');
+    box.replaceChildren(el('dl', {}, night, n.ups ? dd('Up or moving', n.ups.length ? `${n.ups.length} time${n.ups.length > 1 ? 's' : ''}` : 'Not once', n.ups.slice(0, 3).map((u) => clock(u.t0)).join(', ')) : null,
+      dd('Movement today', dur(t.secs || 0).replace(/^1 s$/, t.secs ? '1 s' : 'none'), t.usual ? `usually ${dur(t.usual.med)} by now` : ''), t.place ? dd('Most of it', t.place.name, dur(t.place.secs)) : null),
+    ...(b.deviations || []).slice(0, 2).map((x) => el('p', { textContent: x })));
+  }
+  function renderHistory() {
+    loadDay(back);
+    if (!back) loadBrief();
+    const t0 = dayStart(back), t1 = back ? dayStart(back - 1) : t0 + 86400, all = moves(back), d = days.get(back), nowS = Date.now() / 1000;
+    $('#day-name').textContent = back === 0 ? 'Today' : back === 1 ? 'Yesterday' : fmt(t0 + 43200, { weekday: 'long', month: 'short', day: 'numeric' });
+    $('#day-next').disabled = back === 0; $('#day-prev').disabled = back >= 13;
+    renderBrief();
+    const names = new Map(now().map((s) => [s.key, s.name]));
+    for (const e of all) if (!names.has(e.key)) names.set(e.key, e.name);
+    if (changed('strips', [back, only, [...names], all.map((e) => [e.key, e.t0, Math.round(e.t1 / 20)]), Math.floor(nowS / 60)])) {
+      $('#strips').replaceChildren(...[...names].map(([k, nm]) => {
+        const mine = all.filter((e) => e.key === k), tot = mine.reduce((a, e) => a + Math.min(e.t1, t1) - Math.max(e.t0, t0), 0), x = (t) => (100 * (Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0)).toFixed(2);
+        return el('button', { type: 'button', className: `strip${only === k ? ' on' : ''}`, aria: { pressed: String(only === k) }, onclick: () => { only = only === k ? null : k; shown = 40; render(); } },
+          el('span', { className: 'lbl' }, el('span', { textContent: nm }), el('span', { textContent: mine.length ? `${mine.length} × · ${dur(tot)}` : 'none' })),
+          el('span', { className: 'bar' }, ...mine.map((e) => el('i', { style: `left:${x(e.t0)}%;width:${(x(e.t1) - x(e.t0)).toFixed(2)}%` })), back ? null : el('b', { style: `left:${x(nowS)}%` })));
+      }), el('div', { className: 'axis' }, ...[0, 6, 12, 18, 24].map((h) => el('span', { textContent: slow && slow.clock12 === false ? `${String(h).padStart(2, '0')}:00` : ['12 AM', '6 AM', '12 PM', '6 PM', '12 AM'][h / 6] }))));
+    }
+    const got = all.filter((e) => !only || e.key === only);
+    $('#ev-title').textContent = only ? `Movement: ${names.get(only) || ''}` : 'Movement'; $('#ev-all').hidden = !only;
+    $('#day-empty').hidden = got.length > 0; $('#day-empty').textContent = d && d.log ? 'No movement recorded.' : 'Loading…';
+    $('#ev-more').hidden = got.length <= shown;
+    if (changed('events', [back, only, shown, got.length, got[0] && [got[0].t0, got[0].live, whereNow(got[0].key, '')], slow && slow.clock12])) $('#events').replaceChildren(...got.slice(0, shown).map(evRow));
+  }
+  $('#day-prev').onclick = () => { back = Math.min(13, back + 1); shown = 40; render(); };
+  $('#day-next').onclick = () => { back = Math.max(0, back - 1); shown = 40; render(); };
+  $('#ev-all').onclick = () => { only = null; render(); };
+  $('#ev-more').onclick = () => { shown += 60; render(); };
 
   // ---------- Setup ----------
-  const bars = (rssi) => (rssi >= -55 ? '▂▄▆█' : rssi >= -67 ? '▂▄▆' : rssi >= -78 ? '▂▄' : '▂');
-  let boardsSig = '';
+  let scanned = false;
   function renderSetup() {
-    const net = (slow && slow.network) || {};
-    $('#wifi-now').textContent = net.name ? `Listening to: ${net.name}` : 'No network chosen yet.';
-    const nets = (net.nets || []).filter((n) => n.name);
-    const btn = $('#wifi-scan');
-    btn.disabled = net.state === 'scanning';
-    btn.textContent = net.state === 'scanning' ? 'Looking…' : nets.length ? 'Look again' : 'Find networks';
-    $('#wifi-list').replaceChildren(...nets.sort((a, b) => b.rssi - a.rssi).map((n) => {
-      const use = el('button', { type: 'button', className: n.name === net.name ? 'btn ghost' : 'btn', textContent: n.name === net.name ? 'In use' : 'Use' });
-      use.disabled = n.name === net.name;
-      use.onclick = () => {
-        if (confirm(`Use "${n.name}"?\n\nOnly choose your own Wi-Fi. The boards restart and take about 15 seconds to get ready.`)) cmd({ cmd: 'use', name: n.name });
-      };
-      return el('li', {}, el('span', { className: 'bars', textContent: bars(n.rssi) }), el('span', { className: 'nm', textContent: n.name }), use);
-    }));
-    // rooms: rebuilt only when the boards change (an input being typed in stays put)
+    if (!slow) return;
     const boards = [];
-    if (slow && slow.hub_board && slow.hub_board.mac) boards.push({ mac: slow.hub_board.mac, name: slow.hub_board.nick || '', hub: true });
-    for (const b of (slow && slow.boards) || []) boards.push({ mac: b.mac, name: b.nick || '', hub: false });
-    const sig = JSON.stringify(boards);
-    if (sig === boardsSig || document.activeElement && document.activeElement.closest('#board-list')) return;
-    boardsSig = sig;
-    $('#board-list').replaceChildren(...boards.map((b) => {
-      const inp = el('input', { type: 'text', value: b.name, maxLength: 24, placeholder: b.hub ? 'e.g. Living room' : 'e.g. Bedroom' });
-      const save = el('button', { type: 'button', className: 'btn ghost', textContent: 'Save' });
-      save.onclick = async () => { if (await cmd({ cmd: 'board_name', mac: b.mac, name: inp.value.trim() })) boardsSig = ''; };
-      inp.onkeydown = (e) => { if (e.key === 'Enter') save.click(); };
-      return el('li', {}, inp, save);
-    }));
-    if (!boards.length) $('#board-list').append(el('li', { className: 'note', textContent: 'No boards found yet. Plug one into this computer.' }));
+    if (slow.hub_board && slow.hub_board.mac) boards.push(['hub', slow.hub_board.nick || slow.hub_board.name || 'Hub', true]);
+    for (const b of slow.boards || []) boards.push([`sat:${b.mac}`, b.nick || b.name, false]);
+    const rows = boards.map(([k, nm, hub]) => { const s = now().find((x) => x.key === k); return [k, nm, `${hub ? 'Hub, on USB' : 'Over the air'} · ${s ? stateWord(s) : 'Not heard yet'}`, !!s]; });
+    if (changed('boards', rows)) {
+      $('#board-list').replaceChildren(...(rows.length ? rows.map(([k, nm, note, ok]) => el('li', { className: 'item' }, el('button', { type: 'button', className: 'open', disabled: !ok, onclick: () => boardSheet(k) }, el('b', { textContent: nm }), el('span', { textContent: note })),
+        ok ? el('button', { type: 'button', className: 'btn ghost', textContent: 'Change', onclick: () => boardSheet(k) }) : null)) : [el('li', { className: 'empty', textContent: 'No boards found. Plug the hub into this machine\'s USB.' })]));
+    }
+    const net = slow.network || {}, best = new Map();
+    for (const n of net.nets || []) if (n.name && (!best.has(n.name) || best.get(n.name) < n.rssi)) best.set(n.name, n.rssi);
+    const nets = [...best].sort((a, b) => b[1] - a[1]), busy = net.state === 'scanning';
+    if (changed('net', [net.name, nets, busy])) {
+      $('#wifi-now').textContent = net.name ? `Listening to ${net.name}` : 'No network chosen';
+      $('#wifi-scan').disabled = busy; $('#wifi-scan').textContent = busy ? 'Looking…' : nets.length ? 'Look again' : 'Find networks';
+      $('#wifi-list').replaceChildren(...nets.map(([n, rssi]) => el('li', { className: 'item' }, el('div', { className: 'grow' }, el('b', { textContent: n }), el('div', { className: 'note', textContent: `${rssi >= -60 ? 'Strong' : rssi >= -75 ? 'Good' : 'Weak'}, ${rssi} dBm` })),
+        n === net.name ? el('span', { className: 'note', textContent: 'In use' }) : el('button', { type: 'button', className: 'btn ghost', textContent: 'Use', onclick: async () => {
+          if (await ask(`Listen to ${n}?`, 'Only choose your own Wi-Fi. The boards restart and need about 15 seconds.', 'Use it')) cmd({ cmd: 'use', name: n });
+        } }))));
+    }
+    const T = window.AckTheme;
+    if (T && changed('display', [slow.clock, T.pick, T.first(), window.SimpleMap.unit])) {
+      $('#display-box').replaceChildren(
+        el('div', { className: 'field', style: 'margin-top:0' }, el('span', { textContent: 'Theme' }), chips([['auto', T.inHA ? 'Same as Home Assistant' : 'Same as this device'], ['light', 'Light'], ['dark', 'Dark']], T.pick, (v) => T.set(v), 'Theme')),
+        field('Distances', chips([['ft', 'Feet'], ['m', 'Metres']], window.SimpleMap.unit, (v) => window.SimpleMap.save({ unit: v }, ['unit']), 'Distances')),
+        field('Clock', chips([['auto', 'Automatic'], ['12', '12-hour'], ['24', '24-hour']], slow.clock || 'auto', (v) => cmd({ cmd: 'clock', mode: v }), 'Clock')),
+        field('Opens first on this device', chips([['simple', 'This app'], ['full', 'The console']], T.first(), (v) => { T.setFirst(v); toast(v === 'full' ? 'The console opens first on this device' : 'This app opens first on this device'); }, 'Opens first')));
+    }
   }
+  $('#map-photo').onclick = () => window.SimplePhoto.open();
+  $('#wifi-scan').onclick = () => cmd({ cmd: 'scan' });
 
   // ---------- screens ----------
-  const VIEWS = ['now', 'today', 'alerts', 'teach', 'setup'];
-  function curView() {
-    const v = (location.hash || '#now').slice(1);
-    return VIEWS.includes(v) ? v : 'now';
-  }
+  const VIEWS = ['now', 'history', 'alerts', 'teach', 'setup'];
+  function curView() { const v = (location.hash || '#now').slice(1); return v === 'today' ? 'history' : VIEWS.includes(v) ? v : 'now'; }
   function view() {
-    const name = curView();
-    for (const s of VIEWS) $('#v-' + s).hidden = s !== name;
-    if (name === 'alerts') alertsSig = '';
-    if (name === 'teach') teachSig = '';
-    for (const a of document.querySelectorAll('.tabs a')) a.classList.toggle('on', a.dataset.v === name);
-    if (name === 'today' && Date.now() - historyAt > 60000) loadHistory();
-    if (name === 'setup' && !scanAsked && slow && slow.network && !(slow.network.nets || []).length && slow.network.state === 'idle') {
-      scanAsked = true; cmd({ cmd: 'scan' }, true);   // quietly: no board plugged in yet is normal here
-    }
+    const v = curView();
+    for (const s of VIEWS) $(`#v-${s}`).hidden = s !== v;
+    for (const a of document.querySelectorAll('.tabs a')) if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    window.scrollTo(0, 0);
+    if (v === 'setup' && !scanned && slow && slow.network && !(slow.network.nets || []).length && slow.network.state === 'idle') { scanned = true; cmd({ cmd: 'scan' }, 'silent'); }
     render();
-    return name;
   }
   function render() {
     const v = curView();
-    if (v === 'today') renderToday();
-    else if (v === 'alerts') renderAlerts();
-    else if (v === 'teach') renderTeach();
-    else if (v === 'setup') renderSetup();
-    else renderNow();
+    if (v === 'now') renderNow();
+    else if (v === 'history') renderHistory();
+    else if (v === 'alerts') { if (window.SimpleAlerts) window.SimpleAlerts.render(); } else if (v === 'teach') { if (window.SimpleTeach) window.SimpleTeach.render(); } else renderSetup();
+    if (sheetLive && $('#sheet').open) sheetLive();
   }
-  $('#wifi-scan').onclick = () => { scanAsked = true; cmd({ cmd: 'scan' }); };
+  window.Ack = { $, el, cmd, ask, toast, get, sheet, closeSheet, chips, many, toggle, field, changed, clock, dur, ago, list, cap, now, nameOf, ends, endName, render,
+    get slow() { return slow; }, get header() { return header; }, get at() { return seenAt; } };
+  window.AckSimple = { whereNow, whereThen };           // for tests
   window.addEventListener('hashchange', view);
-  setInterval(render, 30000);                       // "5 min ago" keeps counting with nothing new
-  setInterval(() => { if (Date.now() - historyAt > 300000) loadHistory(); }, 60000);
-  window.AckSimple = { whereNow, whereThen };       // for tests
-  setInterval(loadHealth, 60000);
-  connect();
-  loadHistory();
-  loadHealth();
-  view();
+  window.addEventListener('DOMContentLoaded', () => {
+    $('#heat-mode').append(chips([['live', 'Live'], ['today', 'Today'], ['168', '7 days']], window.SimpleMap.mode, (v) => window.SimpleMap.setMode(v), 'Heat map'));
+    connect(); loadDay(0); view();
+    const h = async () => { const g = await get('api/visits?hours=1'); if (g) health = g.health || null; };
+    h(); setInterval(h, 60000);
+    setInterval(() => { conn(); loadDay(0); }, 3000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - seenAt > 5000) connect(); });   // a phone waking up: at once, not at the browser's next try
+  });
 })();

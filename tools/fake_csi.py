@@ -342,7 +342,7 @@ def house_layout():
     nodes += [dict(key='sat:' + m, x=p[0], y=p[1], placed=True, name=n) for m, n, p, _l, _j in HOUSE_SATS]
     nodes += [dict(key=m, x=p[0], y=p[1], placed=True, name=m) for m, p in HOUSE_DEVS.values()]
     nodes.append(dict(key='light', x=HOUSE_LIGHT[0], y=HOUSE_LIGHT[1], placed=True, name='Light'))
-    return dict(unit='m', env='home', nodes=nodes)
+    return dict(unit='ft', env='home', nodes=nodes)
 
 
 def house_person(t, route=None):

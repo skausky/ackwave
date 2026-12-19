@@ -10,7 +10,8 @@ Three outputs (empty / still / moving) when there are enough of each, else
 two (moving or not). Softmax / logistic regression, small L2: a model the
 size ESPectre's runs, with weights sent to the boards over the air (MLW).
 Its score is measured honestly: whole recordings held out, never single
-seconds of a recording that also trained it.
+seconds of a recording that also trained it. A model that doesn't pass that
+test (verdict) is never sent to the boards.
 """
 import json
 import sys
@@ -109,78 +110,158 @@ def base_rows(base):
     return out
 
 
-def train(rows, base=None):
-    """dict(params, nh, no, labels, score, n) or dict(error=...). base: the
-    ESPectre starter set's rows (base_rows input): always learned from, never
-    scored on, weighted to BASE_SHARE of each label you recorded, so a model
-    trained on a minute of your own house still knows what moving looks like."""
-    user = [r for r in rows if not r.get('base')]
-    yours = {r['label'] for r in user}
-    brows = [r for r in base_rows(base) if not (r['label'] in BASE_UNTIL_YOURS and r['label'] in yours)]
-    rows = user + brows
-    if not rows:
-        return dict(error='nothing recorded yet')
-    n = {k: sum(r['label'] == k for r in rows) for k in LABELS}
-    if all(n[k] >= MIN_ROWS for k in LABELS):
-        labels = LABELS
-    elif n['moving'] >= MIN_ROWS and n['empty'] + n['still'] >= MIN_ROWS:
-        labels = ('not moving', 'moving')
-    else:
-        return dict(error=f"need at least {MIN_ROWS} s of 'moving' and {MIN_ROWS} s of 'empty' or 'still' "
-                          f"(have: {n['empty']} empty, {n['still']} still, {n['moving']} moving)")
-    X = np.array([r['f'] for r in rows], float)
+AUTO_SHARE = 0.25                   # the house's own examples (selflearn.py): this share of a label you recorded
+AUTO_GAIN = 0.02                    # they are used only when they lift the held-out score by this much
+CV_IT = 1000                        # fitting steps while scoring (the model that is sent gets all of them)
+FOLDS = 5
+# Good enough to send to the boards: (every label at least, their mean at least), on recordings held out
+PASS3, PASS2 = (0.5, 0.65), (0.65, 0.75)
+
+
+def _group(rows):
+    """Each row's recording, as you made it (sessions): never split between learning and scoring.
+    (Until 2026-12-18 it was the clock minute, so a recording that ran over a minute mark had
+    one half scored by a model that had learned the other half.)"""
+    out = [''] * len(rows)
+    prev, g = None, 0
+    for i in sorted(range(len(rows)), key=lambda i: (rows[i]['board'], rows[i]['label'], rows[i]['t'])):
+        r = rows[i]
+        if not prev or prev['board'] != r['board'] or prev['label'] != r['label'] or r['t'] - prev['t'] > 20.0:
+            g += 1
+        out[i], prev = f"{r['board']}|{r['label']}|{g}", r
+    return np.array(out)
+
+
+def _fit_rows(rows, labels, final=True):
+    """One candidate: its held-out score, and (final) its weights."""
     lab = [r['label'] for r in rows]
-    y = np.array([labels.index(l) if l in labels else 0 for l in lab]) if len(labels) == 3 else \
-        np.array([1 if l == 'moving' else 0 for l in lab])
+    X = np.array([r['f'] for r in rows], float)
+    k = len(labels)
+    y = np.array([labels.index(l) for l in lab]) if k == 3 else np.array([1 if l == 'moving' else 0 for l in lab])
     # each board's quiet onto a common one (the median of the boards')
-    boards = sorted({r['board'] for r in rows})
+    bnames = np.array([r['board'] for r in rows])
+    boards = sorted(set(bnames))
+    nm = np.array([l != 'moving' for l in lab])
     qs = {}
     for b in boards:
-        m = np.array([r['board'] == b and r['label'] != 'moving' for r in rows])
-        qs[b] = _quiet(X[m]) if m.sum() >= 5 else _quiet(X[np.array([r['board'] == b for r in rows])])
+        m = (bnames == b) & nm
+        qs[b] = _quiet(X[m]) if m.sum() >= 5 else _quiet(X[bnames == b])
     ref = np.median(np.array(list(qs.values())), axis=0)
     Xs = X.copy()
-    for i, r in enumerate(rows):
-        Xs[i, :2] += ref - qs[r['board']]
+    for b in boards:
+        Xs[bnames == b, :2] += ref - qs[b]
     mu, sd = Xs.mean(0), Xs.std(0) + 1e-6
     Z = (Xs - mu) / sd
-    k = len(labels) if len(labels) == 3 else 2
     isb = np.array([bool(r.get('base')) for r in rows])
+    isa = np.array([bool(r.get('auto')) for r in rows])
+    yours = ~isb & ~isa
     w = np.ones(len(rows))
-    for c in range(k):                                   # the base: BASE_SHARE of each label you recorded
-        u, bb = ((y == c) & ~isb).sum(), ((y == c) & isb).sum()
-        if u and bb:
-            w[(y == c) & isb] = BASE_SHARE / (1 - BASE_SHARE) * u / bb
-    # honest score: your recordings (a board, a label, within a minute) held out in turn,
-    # the base always learned from; with nothing of yours, the base's recordings in turn
-    scored = ~isb if (~isb).any() else isb
-    groups = np.array([f"{r['board']}|{r['label']}|{int(r['t'] // 60)}" for r in rows])
-    ug = np.unique(groups[scored])
-    rng = np.random.default_rng(0)
-    rng.shuffle(ug)
+    for c in range(k):                                   # the others: their share of each label you recorded
+        u = ((y == c) & yours).sum()
+        for src, share in ((isb, BASE_SHARE), (isa, AUTO_SHARE)):
+            m = (y == c) & src
+            if u and m.any():
+                w[m] = share / (1 - share) * u / m.sum()
+    # honest score: your recordings held out in turn, whole (with nothing of yours, the starter's),
+    # each label's dealt over the folds so one is always left to learn from
+    scored = yours if yours.any() else isb if isb.any() else isa
+    groups = _group(rows)
+    fold = np.full(len(rows), -1)
+    for c in range(k):
+        for i, g in enumerate(sorted(set(groups[scored & (y == c)]))):
+            fold[groups == g] = (i + c) % FOLDS
     pred = np.full(len(y), -1)
-    for fold in np.array_split(ug, min(5, len(ug))):
-        te = np.isin(groups, fold)
-        if te.all() or not te.any():
+    for f in range(FOLDS):
+        te = fold == f
+        if not te.any():
             continue
-        W, b = _fit(Z[~te], y[~te], k, w[~te])
-        pred[te] = np.argmax(Z[te] @ W + b, 1)
+        tr = ~te
+        W, b = _fit(Z[tr], y[tr], k, w[tr], it=CV_IT)
+        got = np.argmax(Z[te] @ W + b, 1)
+        known = np.isin(y[te], np.unique(y[tr]))         # a label's only recording: nothing left to learn it from
+        pred[te] = np.where(known, got, -1)
     sc = scored & (pred >= 0)
-    score = {labels[c]: round(float((pred[sc & (y == c)] == c).mean()), 2) for c in range(k) if (sc & (y == c)).any()}
-    bnames = np.array([r['board'] for r in rows])
-    by_board = {b: {labels[c]: round(float((pred[sc & (bnames == b) & (y == c)] == c).mean()), 2)
-                    for c in range(k) if (sc & (bnames == b) & (y == c)).any()} for b in boards if not b.startswith('espectre:')}
-    W, b = _fit(Z, y, k, w)
-    if k == 2:                          # one output: moving's log-odds
-        w1, b1 = W[:, 1] - W[:, 0], b[1] - b[0]
-        params = list(mu) + list(sd) + list(ref) + list(w1) + [b1]
-        nh, no = 0, 1
-    else:
-        params = list(mu) + list(sd) + list(ref) + list(W.ravel()) + list(b)
-        nh, no = 0, 3
-    return dict(params=[float(v) for v in params], nh=nh, no=no, labels=list(labels), score=score,
-                n=len(user), n_base=len(brows), boards=[b for b in boards if not b.startswith('espectre:')],
-                by_board=by_board, at=time.time(), base_only=not user)
+    names = LABELS if k == 3 else ('not moving', 'moving')
+    score = {names[c]: round(float((pred[sc & (y == c)] == c).mean()), 2) for c in range(k) if (sc & (y == c)).any()}
+    by_board = {b: {names[c]: round(float((pred[sc & (bnames == b) & (y == c)] == c).mean()), 2)
+                    for c in range(k) if (sc & (bnames == b) & (y == c)).any()}
+                for b in boards if not b.startswith('espectre:') and (bnames[yours] == b).any()}
+    out = dict(score=score, by_board=by_board, balanced=round(float(np.mean(list(score.values()))), 3) if score else 0.0,
+               recordings={names[c]: len(set(groups[yours & (y == c)])) for c in range(k)}, labels=list(names),
+               nh=0, no=3 if k == 3 else 1)
+    if final:
+        W, b = _fit(Z, y, k, w)
+        if k == 2:                          # one output: moving's log-odds
+            p = list(mu) + list(sd) + list(ref) + list(W[:, 1] - W[:, 0]) + [b[1] - b[0]]
+        else:
+            p = list(mu) + list(sd) + list(ref) + list(W.ravel()) + list(b)
+        out['params'] = [float(v) for v in p]
+    return out
+
+
+def verdict(m):
+    """(passed, why not) for a candidate: may the boards have it?"""
+    names = m['labels']
+    few = [k for k in names if m['recordings'].get(k, 0) == 0]
+    if few:
+        return False, f"record {' and '.join(few)} in your own rooms first"
+    few = [k for k in names if k not in m['score']]
+    if few:
+        return False, f"one recording of {' and '.join(few)} can't be checked against another: make a second one"
+    lo, mean = PASS3 if m['no'] == 3 else PASS2
+    bad = [f"{k} {round(100 * v)} %" for k, v in m['score'].items() if v < lo]
+    if bad or m['balanced'] < mean:
+        return False, f"it isn't right often enough on recordings it hadn't seen ({', '.join(bad) or f'{round(100 * m["balanced"])} % on average'})"
+    return True, ''
+
+
+def train(rows, base=None, auto=None):
+    """dict(params, nh, no, labels, score, passed, why, n, ...) or dict(error=...).
+    base: the ESPectre starter set's rows (base_rows input); auto: what the house labelled
+    by itself (selflearn.py). Both are learned from, never scored on, and auto only when it
+    helps. Empty / still / moving when that passes; else movement or not, if that does."""
+    user = [r for r in rows if not r.get('base') and not r.get('auto')]
+    yours = {r['label'] for r in user}
+    brows = [r for r in base_rows(base) if not (r['label'] in BASE_UNTIL_YOURS and r['label'] in yours)]
+    arows = [dict(r, auto=True) for r in auto or [] if r.get('label') in LABELS and len(r.get('f') or []) == F]
+    plain = user + brows or arows
+    if not plain:
+        return dict(error='nothing recorded yet')
+
+    def labels_of(rs):
+        n = {k: sum(r['label'] == k for r in rs) for k in LABELS}
+        if all(n[k] >= MIN_ROWS for k in LABELS):
+            return LABELS
+        return ('not moving', 'moving') if n['moving'] >= MIN_ROWS and n['empty'] + n['still'] >= MIN_ROWS else None
+
+    labels = labels_of(plain)
+    if not labels and arows:
+        plain, arows = plain + arows, []
+        labels = labels_of(plain)
+    if not labels:
+        n = {k: sum(r['label'] == k for r in plain) for k in LABELS}
+        return dict(error=f"need at least {MIN_ROWS} s of 'moving' and {MIN_ROWS} s of 'empty' or 'still' "
+                          f"(have: {n['empty']} empty, {n['still']} still, {n['moving']} moving)")
+
+    def best(labs):
+        rs, m = plain, _fit_rows(plain, labs, final=False)
+        if arows and user:
+            more = _fit_rows(plain + arows, labs, final=False)
+            if set(more['score']) >= set(m['score']) and more['balanced'] >= m['balanced'] + AUTO_GAIN:
+                rs, m = plain + arows, more
+        return rs, m
+
+    rs, m = best(labels)
+    ok, why = verdict(m)
+    if not ok and len(labels) == 3 and user:             # three is too much to ask here: movement or not?
+        rs2, m2 = best(('not moving', 'moving'))
+        if verdict(m2)[0]:
+            rs, m, ok, why, labels = rs2, m2, True, '', ('not moving', 'moving')
+    out = _fit_rows(rs, labels)
+    used = sum(bool(r.get('auto')) for r in rs)
+    return dict(out, passed=ok, why=why, n=len(user), n_base=len(brows), n_auto=used,
+                boards=sorted({r['board'] for r in rs if not r['board'].startswith('espectre:')}),
+                at=time.time(), base_only=not user and not used)
 
 
 def mlw_param_count(model):
@@ -201,4 +282,4 @@ def mlw_commands(model, per_line=8):
 if __name__ == '__main__':                    # web.py trains in a process of its own: {rows, base} in, the model out
     if sys.argv[1:] == ['--fit']:
         _in = json.load(sys.stdin)
-        json.dump(train(_in['rows'], base=_in.get('base')), sys.stdout)
+        json.dump(train(_in['rows'], base=_in.get('base'), auto=_in.get('auto')), sys.stdout)

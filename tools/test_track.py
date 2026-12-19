@@ -7,7 +7,8 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from track import End, Tracker, in_zone, sensitivity  # noqa: E402
+import track as T0  # noqa: E402
+from track import End, Tracker, cloud, in_zone, sensitivity  # noqa: E402
 
 
 def main():
@@ -38,6 +39,16 @@ def main():
     assert len(tr.people) >= 1 and errs, "found someone"
     assert np.median(errs) < 2.0, f"median error {np.median(errs):.2f} m"
     assert tr.people[0].speed > 0.3, "walking: a speed"
+    c = cloud(tr.people[0], tr.grid, tr.model_err)         # the radar's heat: on the person, never surer than the circle
+    v = np.array([[int(ch) for ch in row] for row in c['rows']], float)
+    gx, gy = c['x'] + (np.arange(v.shape[1]) + 0.5) * c['cs'], c['y'] + (np.arange(v.shape[0]) + 0.5) * c['cs']
+    j, i = np.unravel_index(int(v.argmax()), v.shape)
+    e = tr.people[0].est
+    assert v.max() == 9 and math.hypot(gx[i] - e['x'], gy[j] - e['y']) < 1.5, (gx[i], gy[j], e)
+    GX, GY = np.meshgrid(gx, gy)
+    d = np.hypot(GX - e['x'], GY - e['y'])
+    assert v[d <= tr.model_err].sum() < 0.75 * v.sum(), "as wide as the model's error"
+    assert cloud(T0.Person(9, 0), tr.grid, 1.2) is None
     for _ in range(10):                           # quiet again: the person goes
         tr.step([dict(l, level=0.05) for l in links(3, 3)], t)
         t += 0.5

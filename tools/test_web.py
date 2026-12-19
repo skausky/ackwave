@@ -40,7 +40,7 @@ def main():
     assert len(blob) < 400_000, len(blob)
     assert f['header']['badge']['word'] in ('STILL', 'MOTION', 'CALIBRATING')
     assert f['score']['series'] and f['window'][1] > f['window'][0]
-    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'act_log_off': {}, 'checkins': [], 'checkin_sent': {}, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'quiet': {'on': False, 'start': '22:00', 'end': '07:00', 'boards': [], 'alerts': False}, 'mute_until': 0.0, 'muted': [], 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20}
+    assert 'links' not in sl and dict(sl['settings'], hub=None, rules=None) == {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'act_log_off': {}, 'checkins': [], 'checkin_sent': {}, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'quiet': {'on': False, 'start': '22:00', 'end': '07:00', 'boards': [], 'alerts': False}, 'mute_until': 0.0, 'muted': [], 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20, 'self_learn': True}
     r0 = sl['settings']['rules'][0]                 # the old settings became the first alert rule
     assert r0['boards'] == [] and r0['need'] == 'any' and r0['where'] == 'any' and r0['buzz'], r0
     assert sent[:2] == ['SOUND', 'SENS'], "asks the board for its buzzer and threshold settings"
@@ -159,7 +159,7 @@ def main():
     saved = json.load(open(os.path.join(tmp, 'dashboard.json')))
     assert len(saved.pop('board_secret') or '0' * 64) == 64, "the boards' secret, if a board was seen"
     assert dict(saved, hub=None, rules=None) == {
-        'per_link': True, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'act_log_off': {}, 'checkins': [], 'checkin_sent': {}, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'quiet': {'on': False, 'start': '22:00', 'end': '07:00', 'boards': [], 'alerts': False}, 'mute_until': 0.0, 'muted': [], 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20,
+        'per_link': True, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'sound': None, 'sens': None, 'alerts': [], 'router_names': {}, 'board_names': {}, 'act_place': 0, 'act_log_off': {}, 'checkins': [], 'checkin_sent': {}, 'hub': None, 'paired': [], 'house_rule': 'confirm', 'house_off': [], 'rules': None, 'quiet': {'on': False, 'start': '22:00', 'end': '07:00', 'boards': [], 'alerts': False}, 'mute_until': 0.0, 'muted': [], 'board_cfg': {}, 'tz': '', 'clock': 'auto', 'peer_hz': 20, 'self_learn': True,
         'light': {'enabled': False, 'on_url': '', 'off_url': '', 'off_after': 120, 'name': 'Smart plug'},
         'notify': {'enabled': False, 'token': '', 'user': '', 'quiet_min': 10, 'max_day': 50, 'hours': None,
                    'urgent': False, 'offline': True, 'zones_only': False}}
@@ -358,7 +358,7 @@ def main():
     try:
         st, body = request(port, 'GET', '/')
         assert st == 200 and b'ackwave' in body and b'simple.js' in body, "the simple app opens first"
-        for page in ('/simple.js', '/simple.css', '/index.html'):   # and the full dashboard stays one link away
+        for page in ('/simple.html', '/simple.js', '/simple.css', '/simple-map.js', '/simple-photo.js', '/simple-alerts.js', '/simple-teach.js', '/theme.js', '/index.html'):   # and the full dashboard stays one link away
             st, body = request(port, 'GET', page)
             assert st == 200 and body, f'{page} not served'
         st, body = request(port, 'GET', '/snapshot?win=120')
@@ -448,7 +448,7 @@ def main():
         assert st == 403, "picture without the dashboard header refused"
         ok, msg = dash.plan_save('p3', b'\xff\xd8\xff' + b'\0' * (12 * 1024 * 1024))
         assert not ok and 'too big' in msg
-        layer = {'id': 'p1', 'name': 'satellite', 'x': -20, 'y': -15.5, 'w': 60, 'rot': 0.1, 'opacity': 0.8}
+        layer = {'id': 'p1', 'name': 'satellite', 'x': -20, 'y': -15.5, 'w': 60, 'rot': 0.1, 'opacity': 0.8, 'north': True, 'credit': 'Imagery by someone'}
         st, body = request(port, 'POST', '/api/map', json.dumps(dict(got, plans=[layer], edits=['plans'])), hdr)
         assert st == 200, body
         st, body = request(port, 'GET', '/api/map', headers={'X-Ackwave': '1'})

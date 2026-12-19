@@ -55,7 +55,15 @@ Sessions from both `gui` and `record` are saved to `sessions/` in the project fo
 
 ### Web dashboard
 
-**The simple app opens first:** `./csi web` (or ackwave in Home Assistant's sidebar) shows three screens. **Now** says whether anyone is moving and in which room, and roughly where in it, only when the lines between boards can back it up: right by the board, near the router, or between two rooms. **Today** shows when and where movement happened. **Setup** picks your Wi-Fi from a list and names each board's room. Everything below, the full dashboard, is one link away: *Advanced settings and graphs* at the bottom of Setup (`index.html`), and *Simple view* in its menu leads back.
+**The simple app opens first:** `./csi web` (or ackwave in Home Assistant's sidebar) shows five screens, made for a phone.
+
+- **Now:** who is moving and where, as a heat map over your layout at true scale. The heat is the tracker's own likelihood for every half metre, widened by its measured error: a small bright spot means it knows, a wide glow means it can't tell more exactly. *Today* and *7 days* show where time was spent. **House photo** puts an aerial photo or floor plan under it in three steps (pick, scale, line up two boards); it is stored on the Pi, dimmed so the heat stays readable.
+- **History:** each day's movement per sensor, and last night in a few lines.
+- **Alerts:** make and change alerts, away, mute and quiet hours, phone messages and a smart plug.
+- **Teach:** one guided run teaches every board at once, without a camera. It is scored on a round it hasn't seen, and a model that fails its test is not used.
+- **Setup:** each board's name, sensitivity, sound and light, the Wi-Fi to listen to, feet or metres, theme, and which view opens first on this device.
+
+The full dashboard is one tap away (*Console*, `index.html`), and *Simple view* in its menu leads back.
 
 
 `./csi web` opens the live view in your browser at `http://localhost:8765`. It has one page per job, all sharing one live connection (a sidebar on a computer, tabs along the bottom on a phone):

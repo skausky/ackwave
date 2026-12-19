@@ -48,7 +48,20 @@ def main():
     few = [x for x in rows if x['board'] == 'hub' and x['label'] != 'moving'][:50]     # yours: no moving at all
     assert 'error' in mltrain.train(few), "alone, no moving: nothing to learn"
     m2 = mltrain.train(few, base=base)
-    assert m2['no'] == 3 and set(m2['score']) == {'empty', 'still'}, m2['score']        # scored on yours only
+    # scored on yours only; a single recording of 'empty' (the base's isn't used beside yours) can't be
+    # checked against another, so it gets no score and the model is not for the boards
+    assert m2['no'] == 3 and set(m2['score']) == {'still'}, m2['score']
+    assert not m2['passed'] and 'moving' in m2['why'], m2['why']
+    assert m['passed'] and not only['passed'], "nothing of your own rooms: never sent"
+    # one recording across a clock minute is one recording: no half of it scores the other
+    one = [dict(x, t=1000.0 + i) for i, x in enumerate([x for x in rows if x['board'] == 'hub' and x['label'] == 'still'])]
+    assert len(set(mltrain._group(one))) == 1
+    # labels that say nothing about the signal: not passed, whatever the fit says
+    noise = [dict(x, label=mltrain.LABELS[(i // 12) % 3], t=1000.0 + 40 * (i // 12) + i % 12) for i, x in enumerate(rows)]
+    assert not mltrain.train(noise)['passed'], "a model no better than guessing is never sent"
+    # the house's own examples: used when they help, left out when they are wrong
+    wrong = [dict(x, label={'empty': 'moving', 'still': 'empty', 'moving': 'still'}[x['label']]) for x in rows]
+    assert mltrain.train(rows, auto=wrong)['n_auto'] == 0
     assert set(m2['by_board']) == {'hub'} and m2['boards'] == ['hub'], m2['by_board']
     mv = Model(m2['params'], 0, 3).forward(feat('moving', r, 0.0), quiet=np.array([-3.0, -3.0]))
     assert int(np.argmax(mv)) == 2, ("the base taught it moving", mv)
@@ -139,6 +152,11 @@ def main():
     assert ok and sent[0] == 'MLW,begin,0,3' and 'sat:' + SAT in d.mlw_q, (msg, sent)
     assert d._teach_view()['sent']['done'] is False
     assert not d.command(dict(cmd='teach', which='sat:nope', label='moving'))[0]
+    # a model that doesn't pass stays here: the boards keep theirs, and so does the saved file
+    d._teach_fit([dict(x, board='hub') for x in noise], None)
+    assert d._train_job['ok'] is False and 'Not sent' in d._train_job['msg'], d._train_job
+    sent.clear()
+    assert d.command(dict(cmd='teach_send'))[0] and d.teach_model['passed'], "the saved one is still the good one"
     print('MLTRAIN TESTS PASSED')
 
 

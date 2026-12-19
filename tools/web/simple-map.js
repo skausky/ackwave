@@ -1,0 +1,278 @@
+// The radar: a heat map of where people are, over the layout made on the console's Map page
+// (boards, routers, areas, floor plan). Look only, nothing can be moved here.
+//   Live   the Pi's own likelihood for every half metre (track.py cloud: widened by its measured
+//          error), with an afterglow of some seconds. Wide heat = it can't tell more exactly.
+//   Today / 7 days   where people were placed, by time spent (tools/hotspots.py)
+// Nothing is drawn that wasn't measured: no sweep, and a movement with no known spot is a
+// dashed ring around the board that saw it, not heat.
+(() => {
+  'use strict';
+  const FT = 0.3048, GLOW_S = 7, TRAIL_S = 45, JUMP_M = 3, VAGUE_M = 3, CELL = 0.25;
+  // unlikely -> likeliest: transparent, violet, orange, pale yellow (reads in order without its colour too)
+  const STOPS = [[0, 60, 30, 120, 0], [0.12, 80, 35, 150, 0.25], [0.4, 190, 50, 110, 0.6], [0.7, 250, 130, 40, 0.8], [1, 255, 240, 165, 0.95]];
+  const LUT = new Uint8ClampedArray(256 * 4);
+  for (let i = 0; i < 256; i++) {
+    const v = i / 255, k = Math.max(1, STOPS.findIndex((s) => s[0] >= v)), a = STOPS[k - 1], b = STOPS[k], f = (v - a[0]) / (b[0] - a[0]);
+    for (let c = 0; c < 4; c++) LUT[4 * i + c] = (a[c + 1] + (b[c + 1] - a[c + 1]) * f) * (c === 3 ? 255 : 1);
+  }
+  const COL = { moving: '#ff5d55', still: '#b18cff', quiet: '#3ecf8e', empty: '#3ecf8e', weak: '#ffb547' };
+  let m = null, at = 0, busy = false, cv = null, ctx = null, st = {}, wires = [], truth = null, V = null;
+  let people = [], peopleAt = 0, buf = null, bufAt = 0, raf = 0, mode = 'live', hot = null, hotAt = 0, hotAsk = 0;
+  const trails = new Map(), pics = new Map(), off = document.createElement('canvas'), hotCv = document.createElement('canvas');
+  let dim = 0.4;                                      // the photo's brightness, so the heat reads on lawn and roof alike
+  try { dim = Math.min(1, Math.max(0.1, +localStorage.getItem('ackwave.dim') || 0.4)); } catch (e) { /* private mode */ }
+  try { mode = { today: 'today', 168: '168' }[localStorage.getItem('ackwave.heat')] || 'live'; } catch (e) { /* private mode */ }
+
+  const ask = async (url) => { const r = await fetch(url, { headers: { 'X-Ackwave': '1' } }); if (!r.ok) throw new Error(url); return r; };
+  async function load() {
+    if (busy || Date.now() - at < 60000) return;
+    busy = true; at = Date.now();
+    try {
+      m = await (await ask('api/map')).json(); V = null; kick();
+      for (const p of m.plans || []) {
+        if (p.hidden || pics.has(p.id)) continue;
+        pics.set(p.id, await createImageBitmap(await (await ask(`api/plan?id=${encodeURIComponent(p.id)}`)).blob())); kick();
+      }
+    } catch (e) { /* asked again in a minute */ }
+    busy = false;
+  }
+  async function loadHot() {
+    if (mode === 'live' || Date.now() - hotAt < 60000) return;
+    hotAt = Date.now();
+    const mine = ++hotAsk;
+    let d = null;
+    try { d = await (await ask(`api/hotspots?hours=${mode}`)).json(); } catch (e) { /* asked again in a minute */ }
+    if (mine !== hotAsk) return;
+    hot = d || { failed: true };
+    if (d && d.grid) paint(hotCv, d.grid.w, d.grid.h, d.grid.v, 99);
+    kick(); list();
+  }
+  function paint(c, w, h, v, top) {
+    c.width = w; c.height = h;
+    const x = c.getContext('2d'), im = x.createImageData(w, h);
+    for (let i = 0; i < w * h; i++) { const k = 4 * Math.min(255, Math.round(255 * v[i] / top)); im.data.set(LUT.subarray(k, k + 4), 4 * i); }
+    x.putImageData(im, 0, 0);
+  }
+
+  // ---------- where things are ----------
+  const isBoard = (k) => k === 'hub' || k.startsWith('sat:');
+  function spots() {                                  // what you placed: the hub is always at 0,0
+    const out = new Map([['hub', { x: 0, y: 0 }]]);
+    for (const n of (m && m.nodes) || []) if (Number.isFinite(n.x) && Number.isFinite(n.y) && (n.placed || n.key.startsWith('sat:'))) out.set(n.key, n);
+    return out;
+  }
+  const unit = () => (m && m.unit === 'm' ? 1 : FT);
+  const len = (v) => (unit() === 1 ? `${v < 10 ? v.toFixed(1) : Math.round(v)} m` : `${Math.round(v / FT)} ft`);
+  function fit() {
+    const W = cv.clientWidth, H = cv.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (!W || !H) return false;
+    if (V && V.W === W && V.H === H && V.dpr === dpr) return true;
+    const pts = [...spots().values()], xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), pad = 2.2;   // (the tracker looks 2 m past the outermost)
+    const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
+    const s = Math.min(W / (x1 - x0), H / (y1 - y0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    V = { W, H, dpr, s, x0: cx - W / 2 / s, y0: cy - H / 2 / s };
+    cv.width = W * dpr; cv.height = H * dpr;
+    V.cell = Math.max(CELL, Math.sqrt((W / s) * (H / s) / 20000));       // a big property: coarser heat, the same work
+    V.gw = Math.ceil(W / s / V.cell); V.gh = Math.ceil(H / s / V.cell); buf = new Float32Array(V.gw * V.gh);
+    return true;
+  }
+  const X = (x) => (x - V.x0) * V.s, Y = (y) => (y - V.y0) * V.s;
+
+  // ---------- live ----------
+  function cool(now) {                                // the afterglow: everything fades, about GLOW_S to a third
+    const f = Math.exp(-Math.max(0, now - bufAt) / 1000 / GLOW_S);
+    let top = 0;
+    if (buf) for (let i = 0; i < buf.length; i++) { buf[i] *= f; if (buf[i] > top) top = buf[i]; }
+    bufAt = now;
+    return top;
+  }
+  function heat(x, y, cs, w, h, val) {                // a grid of 0..1 into the afterglow, smoothly
+    const i0 = Math.max(0, Math.floor((x - V.x0) / V.cell)), i1 = Math.min(V.gw, Math.ceil((x + w * cs - V.x0) / V.cell));
+    const j0 = Math.max(0, Math.floor((y - V.y0) / V.cell)), j1 = Math.min(V.gh, Math.ceil((y + h * cs - V.y0) / V.cell));
+    const g = (a, b) => (a < 0 || b < 0 || a >= w || b >= h ? 0 : val(a, b));
+    for (let j = j0; j < j1; j++) {
+      const fy = (V.y0 + (j + 0.5) * V.cell - y) / cs - 0.5, b = Math.floor(fy), q = fy - b;
+      for (let i = i0; i < i1; i++) {
+        const fx = (V.x0 + (i + 0.5) * V.cell - x) / cs - 0.5, a = Math.floor(fx), p = fx - a;
+        const v = (g(a, b) * (1 - p) + g(a + 1, b) * p) * (1 - q) + (g(a, b + 1) * (1 - p) + g(a + 1, b + 1) * p) * q;
+        const k = j * V.gw + i;
+        if (v > buf[k]) buf[k] = v;
+      }
+    }
+  }
+  function feed(got) {                                // several a second, from the stream
+    const now = Date.now();
+    people = got || []; peopleAt = now;
+    for (const p of people) {
+      const tr = trails.get(p.id) || [];
+      const q = tr[tr.length - 1];
+      if (!q || q.x !== p.x || q.y !== p.y) tr.push({ x: p.x, y: p.y, t: now });
+      trails.set(p.id, tr);
+    }
+    for (const [id, tr] of trails) { while (tr.length && now - tr[0].t > TRAIL_S * 1000) tr.shift(); if (!tr.length) trails.delete(id); }
+    if (!cv || !m || cv.closest('[hidden]') || !fit()) return;
+    cool(now);
+    for (const p of people) {
+      if (p.age > 1.5) continue;                      // only kept on a little longer: it fades
+      const c = p.cloud;
+      if (c) heat(c.x, c.y, c.cs, c.rows[0].length, c.rows.length, (a, b) => (c.rows[b].charCodeAt(a) - 48) / 9);
+      else { const n = 2 * Math.ceil(p.r * 2 / 0.5) + 1, s = p.r / 1.515, o = n * 0.25; heat(p.x - o, p.y - o, 0.5, n, n, (a, b) => Math.exp(-(((a + 0.5) * 0.5 - o) ** 2 + ((b + 0.5) * 0.5 - o) ** 2) / (2 * s * s))); }
+    }
+    kick();
+  }
+
+  // ---------- drawing ----------
+  function kick() { if (!raf && cv && m) raf = requestAnimationFrame(draw); }
+  function ringStep() {                               // 3 to 5 rings on the shorter side
+    const want = Math.max(V.W, V.H) / V.s / unit() / 7;
+    return [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].find((s) => s >= want) || 1000;
+  }
+  function label(t, x, y, o = {}) {
+    ctx.font = `${o.w || 600} ${o.size || 12}px ui-sans-serif, system-ui, sans-serif`; ctx.textAlign = o.align || 'left'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3.5; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(7,10,15,.85)'; ctx.strokeText(t, x, y); ctx.fillStyle = o.color || '#e9eef4'; ctx.fillText(t, x, y);
+  }
+  function draw() {
+    raf = 0;
+    if (cv.closest('[hidden]') || !fit()) return;
+    const now = Date.now(), at_ = spots(), live = mode === 'live';
+    ctx.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
+    ctx.fillStyle = '#070a0f'; ctx.fillRect(0, 0, V.W, V.H);
+    for (const p of m.plans || []) {
+      const b = pics.get(p.id);
+      if (!b || p.hidden) continue;
+      ctx.save(); ctx.globalAlpha = dim * (p.opacity === undefined ? 1 : p.opacity); ctx.translate(X(p.x), Y(p.y)); ctx.rotate(p.rot || 0);
+      ctx.drawImage(b, 0, 0, p.w * V.s, p.w * V.s * b.height / b.width); ctx.restore();
+    }
+    const step = ringStep(), far = Math.hypot(V.W, V.H) / V.s;
+    ctx.strokeStyle = 'rgba(120,170,200,.17)'; ctx.lineWidth = 1;
+    for (let k = 1; k * step * unit() < far; k++) { ctx.beginPath(); ctx.arc(X(0), Y(0), k * step * unit() * V.s, 0, 2 * Math.PI); ctx.stroke(); }
+    ctx.beginPath(); ctx.moveTo(X(0), 0); ctx.lineTo(X(0), V.H); ctx.moveTo(0, Y(0)); ctx.lineTo(V.W, Y(0)); ctx.stroke();
+    for (const z of m.zones || []) {
+      if (z.watch || !Number.isFinite(z.w)) continue;
+      ctx.strokeStyle = 'rgba(160,180,200,.4)'; ctx.strokeRect(X(z.x), Y(z.y), z.w * V.s, z.h * V.s);
+      label(z.name || '', X(z.x) + 6, Y(z.y) + 11, { size: 11, color: '#94a1b2' });
+    }
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    let top = 0;
+    if (live) {
+      top = cool(now);
+      if (top > 0.03) { paint(off, V.gw, V.gh, buf, 1); ctx.drawImage(off, 0, 0, V.gw * V.cell * V.s, V.gh * V.cell * V.s); }
+      for (const w of wires) {                        // each line's own level: the raw return
+        const a = at_.get(w.a), b = at_.get(w.b);
+        if (!a || !b || w.state === 'off') continue;
+        const mv = w.state === 'moving';
+        ctx.strokeStyle = mv ? `rgba(255,120,105,${Math.min(0.9, 0.35 + 0.2 * w.level)})` : 'rgba(130,170,200,.22)'; ctx.lineWidth = mv ? 2 : 1;
+        ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
+      }
+    } else if (hot && hot.grid) ctx.drawImage(hotCv, X(hot.grid.x0), Y(hot.grid.y0), hot.grid.w * hot.grid.cs * V.s, hot.grid.h * hot.grid.cs * V.s);
+    const [dx, dy, room] = [[0, -1, Y(0)], [0, 1, V.H - Y(0)], [1, 0, V.W - X(0)], [-1, 0, X(0)]].sort((a, b) => b[2] - a[2])[0];   // ring distances, where there's most room
+    for (let k = 1; k * step * unit() * V.s < room - 16; k++) { const d = k * step * unit() * V.s; label(len(k * step * unit()), X(0) + dx * d + (dx ? 0 : 5), Y(0) + dy * d + (dx ? 9 : 0), { size: 11, w: 500, color: '#94a1b2', align: dx ? 'center' : 'left' }); }
+    for (const [k, p] of at_) if (!isBoard(k)) { ctx.save(); ctx.translate(X(p.x), Y(p.y)); ctx.rotate(Math.PI / 4); ctx.fillStyle = '#94a1b2'; ctx.fillRect(-4, -4, 8, 8); ctx.restore(); }
+    const placed = live && now - peopleAt < 5000 ? people : [];
+    for (const [k, p] of at_) {
+      if (!isBoard(k)) continue;
+      const s = st[k], c = COL[s && s.state] || '#7d8794', x = X(p.x), y = Y(p.y), left = x > V.W / 2;
+      if (live && s && s.state === 'moving' && !placed.length) {          // seen, but where exactly isn't known
+        ctx.strokeStyle = c; ctx.lineWidth = 1.5; ctx.setLineDash([5, 5]); ctx.beginPath(); ctx.arc(x, y, Math.max(26, 2.5 * V.s), 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.fillStyle = '#070a0f'; ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, 3, 0, 2 * Math.PI); ctx.fill();
+      label((s && s.name) || (k === 'hub' ? 'Hub' : p.name || ''), x + (left ? -13 : 13), y, { align: left ? 'right' : 'left' });
+    }
+    if (live) {
+      for (const [id, tr] of trails) {
+        if (!placed.some((p) => p.id === id)) continue;
+        for (let i = 1; i < tr.length; i++) {
+          const a = tr[i - 1], b = tr[i];
+          if (Math.hypot(a.x - b.x, a.y - b.y) > JUMP_M) continue;        // a jump isn't a path walked
+          ctx.strokeStyle = `rgba(255,255,255,${0.6 * (1 - (now - b.t) / 1000 / TRAIL_S)})`; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke();
+        }
+      }
+      for (const p of placed) {
+        const x = X(p.x), y = Y(p.y), r = Math.max(14, p.r * V.s);
+        ctx.globalAlpha = p.age > 1.5 ? 0.5 : 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(x - 7, y); ctx.lineTo(x + 7, y); ctx.moveTo(x, y - 7); ctx.lineTo(x, y + 7); ctx.stroke();
+        if (p.heading !== null && p.speed > 0.25 && p.r <= VAGUE_M) { ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(x + 10 * Math.cos(p.heading), y + 10 * Math.sin(p.heading)); ctx.lineTo(x + 24 * Math.cos(p.heading), y + 24 * Math.sin(p.heading)); ctx.stroke(); }
+        label(`Person ${placed.indexOf(p) + 1}`, x, y - r - 9 > 8 ? y - r - 9 : Math.min(V.H - 34, y + r + 9), { align: 'center' });
+        ctx.globalAlpha = 1;
+      }
+      for (const p of truth || []) { ctx.strokeStyle = '#4fd6cf'; ctx.lineWidth = 2; ctx.strokeRect(X(p.x) - 5, Y(p.y) - 5, 10, 10); label('real (simulated)', X(p.x) + 10, Y(p.y) + 12, { size: 11, color: '#4fd6cf' }); }
+      if (top > 0.03) setTimeout(kick, 80);           // only while something glows
+    } else for (const [i, s] of ((hot && hot.spots) || []).entries()) label(String(i + 1), X(s.x), Y(s.y), { align: 'center', size: 15, w: 700 });
+    legend();
+  }
+  function legend() {                                 // the scale bar, north and whose photo it is
+    const n = [1, 2, 5, 10, 20, 25, 50, 100, 200, 500].filter((s) => s * unit() * V.s <= V.W * 0.3).pop();
+    if (n) {
+      const w = n * unit() * V.s, y = V.H - 12;
+      for (const [c, lw] of [['rgba(7,10,15,.85)', 5], ['#e9eef4', 2]]) { ctx.strokeStyle = c; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(12, y - 5); ctx.lineTo(12, y); ctx.lineTo(12 + w, y); ctx.lineTo(12 + w, y - 5); ctx.stroke(); }
+      label(`${n} ${unit() === 1 ? 'm' : 'ft'}`, 12 + w / 2, y - 12, { size: 11, align: 'center' });
+    }
+    const seen = (m.plans || []).filter((p) => !p.hidden && pics.has(p.id)), up = seen.find((p) => p.north);
+    if (up) {
+      ctx.save(); ctx.translate(V.W - 24, 28); ctx.rotate(up.rot || 0); ctx.fillStyle = '#e9eef4'; ctx.strokeStyle = 'rgba(7,10,15,.85)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(0, -16); ctx.lineTo(7, 6); ctx.lineTo(0, 1); ctx.lineTo(-7, 6); ctx.closePath(); ctx.stroke(); ctx.fill(); ctx.restore();
+      const a = up.rot || 0; label('N', V.W - 24 - 17 * Math.sin(a), 28 + 17 * Math.cos(a), { size: 11, align: 'center' });
+    }
+    const cr = [...new Set(seen.map((p) => p.credit).filter(Boolean))].join(' · ');
+    if (cr) label(cr, V.W - 8, V.H - 10, { size: 10, w: 400, align: 'right', color: '#c3ccd6' });
+  }
+
+  // ---------- in words ----------
+  const $ = (s) => document.querySelector(s);
+  function rows() {
+    if (mode !== 'live') {
+      if (!hot) return [['Loading…', '']];
+      if (hot.failed) return [['Could not load the heat map', 'It tries again in a minute.']];
+      if (!hot.spots.length) return [['No one spot stands out yet', 'It builds up as people move around.']];
+      return hot.spots.map((s, i) => [`${i + 1}. ${s.name}`, `${window.Ack.dur(s.secs)}, ${Math.round(100 * s.share)} % of the time, give or take ${len(s.pm)}`]);
+    }
+    const at_ = [...spots()].filter(([k]) => isBoard(k));
+    if (people.length && Date.now() - peopleAt < 5000) {
+      return people.map((p, i) => {
+        const [k, d] = at_.map(([kk, b]) => [kk, Math.hypot(b.x - p.x, b.y - p.y)]).sort((a, b) => a[1] - b[1])[0];
+        if (p.r > VAGUE_M) return [`Person ${i + 1}: somewhere around ${(st[k] && st[k].name) || 'the hub'}`, `within ${len(p.r)}${p.age > 1.5 ? ', just lost' : ''}`];
+        return [`Person ${i + 1}: ${len(d)} from ${(st[k] && st[k].name) || 'the hub'}`, [`within ${len(p.r)}`, p.age > 1.5 ? 'just lost' : p.speed > 0.25 ? `${unit() === 1 ? p.speed.toFixed(1) : (p.speed / FT).toFixed(1)} ${unit() === 1 ? 'm' : 'ft'}/s` : 'staying put'].join(', ')];
+      });
+    }
+    const mv = Object.values(st).filter((s) => s.state === 'moving');
+    return mv.length ? [[`Movement by ${window.Ack.list(mv.map((s) => s.name))}`, 'Too few lines see it to say where exactly.']] : [['Nobody moving', 'Heat appears where someone moves.']];
+  }
+  function list() {
+    const r = rows(), box = $('#radar-list');
+    if (!box || !window.Ack.changed('radar', r)) return;
+    box.replaceChildren(...r.map(([a, b]) => window.Ack.el('li', {}, window.Ack.el('b', { textContent: a }), window.Ack.el('span', { textContent: b }))));
+    cv.setAttribute('aria-label', `Radar. ${r.map((x) => x.join(', ')).join('. ')}`);
+  }
+  async function save(change, edits) {                // part of the layout, merged on the Pi with what other pages changed
+    try {
+      const r = await fetch('api/map', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ackwave': '1' }, body: JSON.stringify({ ...m, ...change, edits }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.msg);
+      m = j.map; V = null; at = 0; load(); kick(); window.Ack.toast('Saved'); window.Ack.render();
+      return true;
+    } catch (e) { window.Ack.toast(`Not saved. ${e.message || 'Can\'t reach ackwave.'}`, true); return false; }
+  }
+  function setMode(v) {
+    mode = v; hot = null; hotAt = 0;
+    try { localStorage.setItem('ackwave.heat', v); } catch (e) { /* private mode */ }
+    words(); loadHot(); kick(); list();
+  }
+  function words() { $('#key-lo').textContent = mode === 'live' ? 'Unlikely' : 'Least time'; $('#key-hi').textContent = mode === 'live' ? 'Likely' : 'Most time'; }
+
+  // called with each slow message; false when there is no map to show (no second board placed)
+  function render(canvas, slow) {
+    if (!cv) words(); cv = canvas; ctx = ctx || cv.getContext('2d');
+    load(); loadHot();
+    st = Object.fromEntries(((slow.sensors && slow.sensors.now) || []).map((s) => [s.key, s]));
+    wires = (slow.wires && slow.wires.wires) || []; truth = slow.demo_people;
+    if (!m || [...spots().keys()].filter(isBoard).length < 2) return false;
+    kick(); list();
+    return true;
+  }
+  window.addEventListener('resize', () => { V = null; kick(); });
+  window.SimpleMap = { render, feed, setMode, get mode() { return mode; }, save, spots, pics, isBoard, len,
+    get layout() { return m; }, get unit() { return m && m.unit === 'm' ? 'm' : 'ft'; },
+    get dim() { return dim; }, set dim(v) { dim = v; try { localStorage.setItem('ackwave.dim', v); } catch (e) { /* private mode */ } kick(); }, redraw() { V = null; kick(); } };
+})();

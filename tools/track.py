@@ -96,6 +96,36 @@ class Person:
                     speed=round(self.speed, 2), heading=None if self.heading is None else round(self.heading, 2))
 
 
+CLOUD_CS = 0.5                    # the likelihood as the page gets it: half-metre squares
+
+
+def cloud(p, grid, model_err):
+    """Where this person may be, for the radar: the posterior widened by the model's own
+    measured error (so it never looks surer than the circle), as rows of digits
+    0-9 (9 = the likeliest square) over the box that holds it. None without one, or
+    when the dot was put on a line instead (web.py _line_fix)."""
+    if p.post is None or grid is None or not p.est or p.est.get('by') == 'line':
+        return None
+    x0, y0, gw, gh, cs = grid
+    if p.post.shape != (gh, gw):
+        return None
+    k = max(1, round(CLOUD_CS / cs))
+    q = np.pad(p.post, ((0, -gh % k), (0, -gw % k)))
+    q = q.reshape(q.shape[0] // k, k, q.shape[1] // k, k).sum((1, 3))
+    c = k * cs
+    pad = math.ceil(2 * model_err / c)
+    q = np.pad(q, pad)
+    ax = np.arange(-pad, pad + 1) * c
+    g = np.exp(-(ax / max(0.3, model_err / 1.5)) ** 2 / 2)   # (68 % of a round blob lies within 1.5 sigma)
+    q = np.apply_along_axis(np.convolve, 0, q, g, 'same')
+    q = np.apply_along_axis(np.convolve, 1, q, g, 'same')
+    d = np.rint(9 * q / q.max()).astype(int)
+    ys, xs = np.nonzero(d)
+    a, b, l, r = ys.min(), ys.max(), xs.min(), xs.max()
+    return dict(x=round(x0 + (l - pad) * c, 2), y=round(y0 + (a - pad) * c, 2), cs=round(c, 3),
+                rows=[''.join(map(str, row)) for row in d[a:b + 1, l:r + 1]])
+
+
 class Tracker:
     """step(links, t) twice a second; links: [dict(key, ends=[(End, End), ...], level)]
     where level is the link's strength (0 quiet, 1 = its threshold) or None (no verdict)."""

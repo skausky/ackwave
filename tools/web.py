@@ -50,12 +50,14 @@ from stats import Sessions, summarize
 from doppler import FREQS, LOW_HZ, Doppler
 from light import Light, http_call
 from notify import Notify, pushover_call
-from track import End, Tracker, in_zone
+from track import End, Tracker, cloud, in_zone
 import visits as visits_mod
 import insights
 import sounds
 from mlfeat import Shadow
 import mltrain
+import guided
+from selflearn import SelfLearn
 import autofit
 import localize
 import linkpick
@@ -74,6 +76,7 @@ _CTYPES = {'.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=u
 # script can't be left out (home.js once was, and Home stayed empty; night.js and
 # stats-live.js were on 2026-12-09, and History's activity log and Stats' live card never loaded).
 STATIC = {'/': ('simple.html', 'text/html; charset=utf-8'),   # the simple app opens first
+          '/simple.html': ('simple.html', 'text/html; charset=utf-8'),
           '/index.html': ('index.html', 'text/html; charset=utf-8'),   # the full dashboard, one link away
           **{'/' + f: (f, _CTYPES[os.path.splitext(f)[1]]) for f in sorted(os.listdir(os.path.join(HERE, 'web')))
              if os.path.splitext(f)[1] in _CTYPES and re.fullmatch(r'[\w.-]+', f)}}
@@ -86,7 +89,7 @@ MAP_UNITS, MAP_ENVS = ('ft', 'm'), ('outdoor', 'open', 'home', 'cluttered')
 FAST_S, SLOW_S, DEBUG_S = 0.25, 1.0, 2.0     # update periods of the three event types
 TAIL_N = 250                                # board lines kept for the Debug page (not CSI)
 TODAY_S = 10.0                              # today's totals: recomputed this often
-SETTINGS = {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True}   # dashboard settings (sessions/dashboard.json)
+SETTINGS = {'per_link': False, 'peer_links': True, 'peer_auto': True, 'hub_devices': False, 'act_prior': True, 'self_learn': True}   # dashboard settings (sessions/dashboard.json)
 # hub_devices: the hub pokes devices too. Off (recommended): its 100 pokes/s, shared with its USB
 # stream, go to the routers and boards only; the satellites (200 device pokes/s) poke the devices.
 # Measured 11-26/27: with the hub on devices its own router links read ~50 % busier at night.
@@ -395,6 +398,12 @@ class Dashboard:
         self.hot = hotspots.HotSpots(sessions_dir)   # where people were placed, by the hour (the maps' hot spots)
         self.snaps = deque(maxlen=300)   # moments of movement: every link's level (self-calibration's data)
         self.user_touch = {}             # node key -> when you last moved it (the automatic fit leaves it a day)
+        data = lambda f: os.path.join(sessions_dir, f) if sessions_dir else None
+        self.selflearn = SelfLearn(data('ml_auto.jsonl'))     # examples the house labels by itself
+        self.room = guided.RoomModel(data('room_model.jsonl'))   # your activities from every board at once
+        self.guide = None                        # a guided teaching run (guided.Guide)
+        self._guide_rows, self._room_at, self._room_fit_on = [], 0.0, None
+        self.teach_checks = []                   # recordings set aside: the signal contradicts their label
         self._train_job = {}                     # the boards' small model being trained (its own process)
         self.rule_rang = {}                      # alert rule -> when its sound last played
         self.autofit_state = dict(at=None, note='', moved={})   # the Pi's last automatic router fit
@@ -2318,13 +2327,182 @@ class Dashboard:
                 pass
         return dict(walks=out[-500:])
 
-    def _teach_fit(self, rows, base):
+    # ---------- teaching: recordings checked, guided runs, what the house learns by itself ----------
+    def _away_on(self):
+        """Away: every alert with "away" in its name is on (the same switch as the page's)."""
+        r = [r for r in self.cfg.get('rules') or [] if 'away' in r['name'].lower()]
+        return bool(r) and all(x['on'] for x in r)
+
+    def _room_look(self, now):
+        """Every board's features and every line's level, this second, for the room model."""
+        v = {}
+        for k, q in self.feat.items():
+            if q and now - q[-1][0] <= 3:
+                v.update({f'{k}:{i}': round(x, 4) for i, x in enumerate(q[-1][1])})
+        for w in (self.wv or {}).get('wires', []):
+            if w['state'] != 'off' and isinstance(w.get('level'), (int, float)):
+                v[f"w:{w['a']}|{w['b']}"] = round(math.log1p(max(0.0, w['level'])), 4)
+        return v
+
+    def _learn_step(self, now):
+        """Twice a second, after the boards' states."""
+        heard = {k: b for k, b in self.bstates.items() if b['state'] not in ('gone', 'calibrating')}
+        tc = self.teach
+        if tc and not tc.get('checked'):
+            if tc['start'] + 2 <= now <= tc['until']:
+                ev = tc.setdefault('ev', {})
+                for k in tc.get('boards', (tc['board'],)):
+                    if k in heard:
+                        e = ev.setdefault(k, [0, 0])
+                        e[0] += 1
+                        e[1] += bool(heard[k]['own'])
+            elif now > tc['until'] + 3:                  # (the clip itself is saved a moment after the end)
+                tc['checked'] = True
+                self._teach_check(tc)
+        if self.cfg.get('self_learn', True) and not (tc and now <= tc['until'] + 3) and self.guide is None:
+            self.selflearn.step(now, {k: dict(ok=k in heard, moving=b['own'], f=self.feat[k][-1] if self.feat.get(k) else None)
+                                      for k, b in self.bstates.items()}, self._away_on())
+        if now - self._room_at >= 1.0:
+            self._room_at = now
+            if self._room_fit_on != self.cfg['act_place'] and self.room.rows:   # first use, or a board was moved
+                self._room_fit_on = self.cfg['act_place']
+                self.room.fit(self.cfg['act_place'])
+            look = self._room_look(now)
+            g = self.guide
+            c = g.cur if g else None
+            if c and c['rec'] and c['t0'] + guided.SETTLE_S <= now < c['t1'] and look:
+                self._guide_rows.append(dict(t=round(now, 1), label=c['label'], g=f"{g.id}-{c['round']}", place=self.cfg['act_place'], v=look))
+            self.room.live(look, now)
+        if self.guide:
+            self._guide_step(now, heard)
+
+    def _guide_step(self, now, heard):
+        g = self.guide
+        mine = [heard[k]['own'] for k in g.boards if k in heard]
+        want = guided.expected(g.cur['label']) if g.cur else None
+        # walking: the board that sees it best says whether you did; still: most boards (someone may be about elsewhere)
+        share = None if not mine else float(any(mine)) if want in ('moving', 'empty') else sum(mine) / len(mine)
+        for what, c in g.step(now, share):
+            if what == 'ready':
+                self._guide_rows = []
+                self._train_many(g.boards, c['label'], dict(delay=c['lead'], secs=guided.REC_S))
+            elif what == 'end':
+                if c['ok']:
+                    self.room.add(self._guide_rows)
+                self._guide_rows = []
+            elif what == 'done':
+                self.guide = None
+                self.guide_last = dict(at=now, n=g.n, bad=[dict(r, name=label_info(r['label'])['name']) for r in g.results if not r['ok'] and not r['again']])
+                self.room.fit(self.cfg['act_place'])
+                sc = self.room.score
+                self._event('automation', 'Guided teaching finished' + (f": the room model is right {round(100 * sc['right'])} % of the time on a round it had not seen"
+                                                                       if sc and sc['per'] else ''), 'teach', important=True)
+            if g.beep and what in ('start', 'end', 'done'):
+                self.sound_play({'start': 'rising', 'end': 'falling', 'done': 'whoop'}[what], g.boards, 0, 'guided teaching')
+
+    def _train_many(self, boards, label, c):
+        """The same recording on several boards at once; a board that can't take it is left out."""
+        ok, bad = [], []
+        for b in boards:
+            key = self._act_key(b[4:] if b.startswith('sat:') else b)
+            got, msg = self._train(key, label, dict(c, label=label, abo=key)) if key else (False, 'no activity model for that board yet')
+            (ok if got else bad).append(msg)
+        return ok, bad
+
+    def _labels_cut(self, board, label, t0, t1):
+        """Take one recording's rows out of the boards' training file; returns the lines taken."""
+        path = os.path.join(self.sessions_dir, 'ml_labels.jsonl')
+        try:
+            with open(path) as fh:
+                lines = fh.readlines()
+        except OSError:
+            return []
+        keep, gone = [], []
+        for ln in lines:
+            try:
+                r = json.loads(ln)
+                hit = r.get('board') == board and r.get('label') == label and t0 - 0.01 <= r.get('t', -1) <= t1 + 0.01
+            except (ValueError, AttributeError):
+                hit = False
+            (gone if hit else keep).append(ln)
+        if gone:
+            with open(path + '.bak', 'w') as fh:            # the file before, once per delete (undo by hand)
+                fh.writelines(lines)
+            with open(path + '.tmp', 'w') as fh:
+                fh.writelines(keep)
+            os.replace(path + '.tmp', path)
+        return gone
+
+    def _teach_check(self, tc):
+        """A recording has ended: does each board's own verdict agree with what you said? If not it is
+        set aside (not deleted: 'teach_keep' takes it back), so it can't spoil the models."""
+        label = tc.get('name') or tc['label']
+        for k in tc.get('boards', (tc['board'],)):
+            n, mv = tc.get('ev', {}).get(k, (0, 0))
+            why = guided.contradicts(label, mv / n) if n >= 6 else ''
+            if not why or not self.sessions_dir:
+                continue
+            lines = self._labels_cut(k, tc['label'], tc['start'], tc['until'])
+            clip = None
+            tr = self.acts.get('hub' if k == 'hub' else k[4:])
+            if tr and tc.get('with'):
+                clip = next((c for c in reversed(tr.act.clips) if c['label'] == label and c['t'] >= tc['start']), None)
+                if clip:
+                    tr.act.delete(clip['id'])
+            if lines or clip:
+                self.teach_checks = self.teach_checks[-11:] + [dict(
+                    id=f"{int(tc['start'])}{k}", key=k, board=self._act_board_name('hub') if k == 'hub' else self.board_label(k[4:]),
+                    label=label, name=label_info(label)['name'], why=why, t=tc['start'], lines=lines, clip=clip)]
+
+    def _teach_keep(self, cid):
+        x = next((x for x in self.teach_checks if x['id'] == cid), None)
+        if not x:
+            return False, 'no such recording'
+        if x['lines']:
+            with open(os.path.join(self.sessions_dir, 'ml_labels.jsonl'), 'a') as fh:
+                fh.writelines(x['lines'])
+        tr = self.acts.get('hub' if x['key'] == 'hub' else x['key'][4:])
+        if x['clip'] and tr:
+            tr.act.add_clip(x['clip']['label'], [dict(w, ok=True) for w in x['clip']['wins']], x['clip']['ch'], t=x['clip']['t'])
+        self.teach_checks.remove(x)
+        return True, f"Kept: {x['name']} on {x['board']}"
+
+    def _guide_command(self, what, c):
+        if what == 'guide_stop':
+            if not self.guide:
+                return False, 'no guided run is on'
+            for b in self.guide.boards:
+                tr = self.acts.get('hub' if b == 'hub' else b[4:])
+                if tr:
+                    tr.act.cancel()
+            self.guide = self.teach = None
+            self.room.fit(self.cfg['act_place'])
+            return True, 'Stopped. The steps you finished are kept'
+        if what == 'guide_clear':
+            self.room.clear()
+            return True, 'The room model starts over (its examples are kept as an .old file)'
+        labels, boards, rounds = c.get('labels'), c.get('boards'), c.get('rounds', 2)
+        if not isinstance(labels, list) or not 2 <= len(labels) <= guided.MAX_STEPS or len(set(map(str, labels))) != len(labels) \
+                or not all(isinstance(x, str) and ACT_LABEL_RE.fullmatch(x) and label_info(x)['kind'] == 'state' for x in labels):
+            return False, f'pick 2 to {guided.MAX_STEPS} activities'
+        if isinstance(rounds, bool) or rounds not in range(1, guided.MAX_ROUNDS + 1):
+            return False, f'1 to {guided.MAX_ROUNDS} rounds'
+        live = [k for k, b in self.bstates.items() if b['state'] not in ('gone', 'calibrating')]
+        boards = live if boards is None else boards
+        if not isinstance(boards, list) or not boards or not all(isinstance(b, str) and b in live for b in boards):
+            return False, 'pick boards that are heard and ready'
+        if self.guide or (self.teach and time.time() <= self.teach['until']):
+            return False, 'already recording'
+        self.guide = guided.Guide(labels, boards, rounds, c.get('beep', True), time.time())
+        return True, f"Guided teaching: {self.guide.total} steps, about {max(1, round(self.guide.left(time.time()) / 60))} min"
+
+    def _teach_fit(self, rows, base, auto=None):
         """Train the boards' small model in its own process. It is 25 s of number crunching on the
         Pi: under the lock (until 2026-12-16) the whole hub stood still for it, boards read 'not
         heard' and thousands of lines waited."""
         try:
             r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mltrain.py'), '--fit'],
-                               input=json.dumps(dict(rows=rows, base=base)), capture_output=True, text=True, timeout=600)
+                               input=json.dumps(dict(rows=rows, base=base, auto=auto)), capture_output=True, text=True, timeout=600)
             got = json.loads(r.stdout) if r.returncode == 0 else dict(error='training failed')
         except (OSError, ValueError, subprocess.SubprocessError):
             got = dict(error='training failed')
@@ -2333,15 +2511,20 @@ class Dashboard:
                 self._train_job = dict(busy=False, at=time.time(), ok=False, msg=got['error'])
                 return
             self.teach_model = got
+            sc = ', '.join(f"{k} {int(v * 100)}%" for k, v in got['score'].items())
+            if not got.get('passed'):                # a weak model used to go out all the same (until 2026-12-18)
+                self._train_job = dict(busy=False, at=time.time(), ok=False,
+                                       msg=f"Not sent, the boards keep what they have: {got['why']}" + (f". Now: {sc}" if sc else ''))
+                return
             try:
                 with open(os.path.join(self.sessions_dir, 'ml_house.json'), 'w') as fh:
                     json.dump(got, fh)
             except OSError:
                 pass
             sent = self._send_model(got)
-            sc = ', '.join(f"{k} {int(v * 100)}%" for k, v in got['score'].items())
             msg = (f"Trained on {got['n']} s of yours" + (' + the ESPectre base' if got.get('n_base') else '')
-                   + f" ({sc} right on {'held-out recordings' if got['n'] else 'its own recordings: record yours to make it this house'}); "
+                   + (f" + {got['n_auto']} s the house collected" if got.get('n_auto') else '')
+                   + f" ({sc} right on recordings it had not seen); "
                    + (f"sending to {', '.join(sent)}" if sent else 'no board to send it to right now'))
             self._train_job = dict(busy=False, at=time.time(), ok=True, msg=msg)
             self._event('automation', msg, 'teach', important=True)
@@ -2398,10 +2581,15 @@ class Dashboard:
         return dict(boards=boards, counts=mltrain.counts(rows), rec=rec, sending=sorted(self.mlw_q),
                     sessions=[dict(s, t0=r2(s['t0']), t1=r2(s['t1'])) for s in mltrain.sessions(rows)[:60]],
                     sent=dict(at=ms['at'], to=ms['to'], labels=ms['labels'], done=not self.mlw_q) if ms else None,
-                    model=dict(score=m['score'], labels=m['labels'], n=m['n'], by_board=m.get('by_board') or {},
+                    model=dict(score=m['score'], labels=m['labels'], n=m['n'], by_board=m.get('by_board') or {}, passed=m.get('passed', True),
+                               why=m.get('why', ''), recordings=m.get('recordings') or {}, n_auto=m.get('n_auto', 0),
                                at=m.get('at'), n_base=m.get('n_base', 0)) if m else None,
                     base=self._base_n() if self.cfg.get('act_prior', True) else 0,
-                    goal=TEACH_GOAL_S, job=self._train_job or None)
+                    goal=TEACH_GOAL_S, job=self._train_job or None,
+                    checks=[{k: v for k, v in x.items() if k not in ('lines', 'clip')} for x in self.teach_checks[::-1]],
+                    auto=dict(on=bool(self.cfg.get('self_learn', True)), counts=self.selflearn.counts(), away=self._away_on()),
+                    guide=self.guide.view(now) if self.guide else None, guide_last=getattr(self, 'guide_last', None),
+                    room=self.room.view(now, self.cfg['act_place']))
 
     def _where_words(self):
         """'someone near board 3 (within 6 ft)' for the Pi's best-tracked person, or ''."""
@@ -2517,6 +2705,17 @@ class Dashboard:
         view = self.wires.update(list(pairs.values()), ends, now if tj is None else tj)
         side, text = wires.headline(view)
         return dict(view, side=side, headline=text)
+
+    def _contacts(self):
+        """The radar's contacts: each person as _people() has them, with the cloud of
+        where they may be and how long ago they were last placed. Made once per
+        tracker step, however many pages are open."""
+        tr = self.tracker
+        if getattr(self, '_contacts_at', -1) != tr.at:
+            self._contacts_at = tr.at
+            self._contacts_v = [dict(p.view(), cloud=cloud(p, tr.grid, tr.model_err),
+                                     age=r2(max(0.0, (tr.at or 0) - p.seen))) for p in tr.people if p.est]
+        return self._contacts_v
 
     def _people(self):
         """For the page: the Pi's tracking (works with no page open), the zones, and
@@ -3359,6 +3558,12 @@ class Dashboard:
         self.wv = self._wires_view(now)
         self.bstates = self._board_states(self.wv, time.time())
         try:
+            self._learn_step(time.time())
+        except Exception as e:                           # teaching must never stop the alerts
+            if getattr(self, '_learn_err', None) != repr(e):
+                print(f"teaching: {e!r}", file=sys.stderr)
+            self._learn_err = repr(e)
+        try:
             self._graphs_step(time.time())
         except Exception as e:                           # the charts' history must never stop the alerts
             if not getattr(self, '_graphs_err', None):
@@ -4059,6 +4264,7 @@ class Dashboard:
                          'peer_links': ('Links between boards on', 'Links between boards off: the boards stop poking each other'),
                          'peer_auto': ('Links between boards: automatic (on while the map places people or an alert uses a line between two boards)',
                                        'Links between boards: set by hand'),
+                         'self_learn': ('The house collects examples by itself', 'No examples collected by itself'),
                          'hub_devices': ('The hub pokes devices too', 'The hub pokes only routers and boards (recommended)')}
                 msg = ' · '.join(words[k][0 if v else 1] for k, v in changed.items())
             elif what == 'sound':
@@ -4188,7 +4394,8 @@ class Dashboard:
                 rows = mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl'))
                 base = (self.prior or {}).get('ml') if self.cfg.get('act_prior', True) else None
                 self._train_job = dict(busy=True, at=time.time())
-                threading.Thread(target=self._teach_fit, args=(rows, base), daemon=True).start()
+                auto = self.selflearn.all() if self.cfg.get('self_learn', True) else None
+                threading.Thread(target=self._teach_fit, args=(rows, base, auto), daemon=True).start()
                 msg = 'Training started (about half a minute); the result shows here'
             elif what == 'teach_send':                   # the saved model (sessions/ml_house.json), to every board again
                 try:
@@ -4211,31 +4418,14 @@ class Dashboard:
                     return False, 'bad recording'
                 if not self.sessions_dir or label not in mltrain.LABELS or not isinstance(board, str):
                     return False, 'bad recording'
-                path = os.path.join(self.sessions_dir, 'ml_labels.jsonl')
-                try:
-                    with open(path) as fh:
-                        lines = fh.readlines()
-                except OSError:
-                    return False, 'nothing recorded'
-                keep, gone = [], 0
-                for ln in lines:
-                    try:
-                        r = json.loads(ln)
-                    except ValueError:
-                        keep.append(ln)
-                        continue
-                    if r.get('board') == board and r.get('label') == label and t0 - 0.01 <= r.get('t', -1) <= t1 + 0.01:
-                        gone += 1
-                    else:
-                        keep.append(ln)
+                gone = len(self._labels_cut(board, label, t0, t1))
                 if not gone:
                     return False, 'no such recording'
-                with open(path + '.bak', 'w') as fh:            # the file before, once per delete (undo by hand)
-                    fh.writelines(lines)
-                with open(path + '.tmp', 'w') as fh:
-                    fh.writelines(keep)
-                os.replace(path + '.tmp', path)
                 msg = f"Deleted {gone} s of '{label}' ({'the hub' if board == 'hub' else self.board_label(board[4:])}); train again to use the change"
+            elif what == 'teach_keep':                   # one that was set aside: you know better
+                return self._teach_keep(c.get('id'))
+            elif what in ('guide_start', 'guide_stop', 'guide_clear'):
+                return self._guide_command(what, c)
             elif what == 'teach_clear':
                 if self.sessions_dir:
                     try:
@@ -4332,7 +4522,7 @@ class Dashboard:
                        'Starter set off: only your own clips are used')
             elif what.startswith('act_') or what == 'train':
                 abo = c.get('abo')
-                if what in ('act_record', 'act_cancel') and isinstance(abo, list):   # several boards at once
+                if what in ('act_record', 'act_cancel', 'train') and isinstance(abo, list):   # several boards at once
                     if not 1 <= len(abo) <= 9 or len(set(map(str, abo))) != len(abo):
                         return False, 'pick 1 to 9 boards'
                     got = [self._act_command(what, dict(c, abo=b)) for b in abo]
@@ -4426,7 +4616,7 @@ class Dashboard:
                           'still clip of each posture here (sitting, lying, standing) to see postures again')
         if what == 'act_cancel':
             a.cancel()
-            if self.teach and self.teach.get('with') == key:
+            if self.teach and key in (self.teach.get('with') or ()):
                 self.teach = None
             return True, 'recording cancelled'
         if what == 'act_delete':
@@ -4457,9 +4647,15 @@ class Dashboard:
             return ok, msg
         board = 'hub' if key == 'hub' else 'sat:' + key
         tl = 'moving' if label == 'walking' else label
-        if board in self.feat and tl in mltrain.LABELS and not (self.teach and time.time() <= self.teach['until']):
-            start, secs = time.time() + float(c['delay']), int(float(c['secs']))
-            self.teach = {'board': board, 'label': tl, 'start': start, 'until': start + secs, 'secs': secs, 'n': 0, 'with': key}
+        if board in self.feat and tl in mltrain.LABELS:
+            start, secs, tc = time.time() + float(c['delay']), int(float(c['secs'])), self.teach
+            if tc and time.time() <= tc['until']:
+                if tc.get('name') == label and abs(tc['start'] - start) < 2:   # the same one, on several boards at once
+                    tc['boards'].append(board)
+                    tc['with'].append(key)
+            else:
+                self.teach = dict(board=board, boards=[board], label=tl, name=label, start=start, until=start + secs,
+                                  secs=secs, n=0, nb={}, **{'with': [key]})
         return ok, msg
 
     def _act_board_name(self, key):
@@ -4602,7 +4798,8 @@ class Dashboard:
             s = self.s
             br, hist, dop = self._pick(link)
             out = dict(header=self._header(br, dop), have_time=s.wall_off is not None,
-                       settings=self.cfg, activity=self._activity_fast(abo))
+                       settings=self.cfg, activity=self._activity_fast(abo),
+                       people=self._contacts())
             if s.wall_off is None:
                 return out
             t1 = max(s.now, win)
@@ -5478,6 +5675,10 @@ def clean_map(m):
                      opacity=_num(p.get('opacity', 1), 0, 1), hidden=bool(p.get('hidden', False)))
             if 'name' in p:
                 c['name'] = _text(p['name'])
+            if p.get('north') is True:            # its top edge looks north: the radar's north arrow
+                c['north'] = True
+            if p.get('credit'):                   # whose picture it is: always shown with it
+                c['credit'] = _text(p['credit'], 120)
             out['plans'].append(c)
     return out
 

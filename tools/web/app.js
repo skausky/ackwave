@@ -10,16 +10,9 @@
 const $ = (s) => document.querySelector(s);
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 // Light, dark or the system's (Settings > Display): a choice of this browser only
-let themePick = 'auto';
-try { themePick = localStorage.getItem('ackwave.theme') || 'auto'; } catch (e) { /* private mode */ }
-function applyTheme(t) {
-  themePick = ['light', 'dark'].includes(t) ? t : 'auto';
-  if (themePick === 'auto') delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = themePick;
-  try { localStorage.setItem('ackwave.theme', themePick); } catch (e) { /* private mode */ }
-  if (typeof C === 'object') readColors();
-}
-if (themePick !== 'auto') document.documentElement.dataset.theme = themePick;
+const applyTheme = (t) => { if (window.AckTheme) window.AckTheme.set(t); themePick = window.AckTheme ? window.AckTheme.pick : 'auto'; };   // theme.js: shared with the simple app
+let themePick = window.AckTheme ? window.AckTheme.pick : 'auto';
+if (window.AckTheme) window.AckTheme.onchange = () => { if (typeof C === 'object') readColors(); };
 const C = {};
 function readColors() {                            // the charts' colours, from the theme in use
   Object.assign(C, {

@@ -5,6 +5,11 @@ one the other boards report to) into this machine's USB; other boards can be
 anywhere on any power. The page is only reachable through Home Assistant
 (its login), never directly on your network.
 
+It opens on the simple app: **Now** (a heat map of where people are, at true scale, over
+your own house photo if you add one), History, Alerts, Teach and Setup. *Console* at the top
+opens the full dashboard; Setup > Display picks which one opens first on this device. The
+theme follows Home Assistant's.
+
 Activity recognition starts with a starter set built once from the public
 ESPectre dataset (about 45 MB, downloaded to `/share/ackwave` the first time
 the add-on starts with internet access). Switch it off on the Activity page.

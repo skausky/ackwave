@@ -6,158 +6,127 @@
 <meta name="color-scheme" content="dark light">
 <title>ackwave</title>
 <link rel="icon" href="data:,">
+<script src="theme.js"></script>
 <link rel="stylesheet" href="simple.css">
 </head>
 <body>
 <header class="top">
   <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 20c4 0 4-8 8-8s4 8 8 8 4-8 8-8"/></svg>ackwave</div>
-  <span id="conn" class="conn" title="Connection to your boards"></span>
+  <span id="conn" class="conn" role="status"><i></i><span>Connecting</span></span>
+  <a class="console" href="index.html#/home">Console</a>
 </header>
 
+<nav class="tabs" aria-label="Screens">
+  <a href="#now" data-v="now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Now</a>
+  <a href="#history" data-v="history"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>History</a>
+  <a href="#alerts" data-v="alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>Alerts</a>
+  <a href="#teach" data-v="teach"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 5-10 5L2 8z"/><path d="M6 10.5V16c3 2.5 9 2.5 12 0v-5.5"/></svg>Teach</a>
+  <a href="#setup" data-v="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Setup</a>
+</nav>
+
 <main>
-  <!-- Now: is anyone moving, and where -->
   <section id="v-now" class="view">
-    <div id="hero" class="hero">
-      <div id="hero-word" class="hero-word">Connecting…</div>
-      <div id="hero-sub" class="hero-sub"></div>
+    <div id="hero" class="hero" aria-live="polite">
+      <div class="grow"><h1 id="hero-word">Connecting…</h1><p id="hero-sub"></p></div>
+      <dl id="facts" class="facts"></dl>
     </div>
     <p id="now-warn" class="warn-box" hidden></p>
-    <div id="rooms" class="rooms"></div>
-    <p id="now-empty" class="empty" hidden>No boards yet. Go to <a href="#setup">Setup</a> to add one.</p>
+    <div class="cols">
+      <figure class="map-box" id="map-box" hidden>
+        <div class="map-top"><div id="heat-mode"></div><button type="button" class="chip" id="map-big" aria-pressed="false">Expand</button></div>
+        <canvas id="map" role="img" aria-label="Radar"></canvas>
+        <div class="heat-key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></div>
+        <ul id="radar-list" class="radar-list"></ul>
+      </figure>
+      <div>
+        <h2 class="sec">Sensors</h2>
+        <div id="rooms" class="rooms"></div>
+        <p id="now-empty" class="empty" hidden>No boards yet. <a href="#setup">Add one in Setup</a></p>
+      </div>
+    </div>
+    <div class="sec-row"><h2 class="sec">Latest</h2><a href="#history">All of today</a></div>
+    <ol id="latest" class="events"></ol>
   </section>
 
-  <!-- Alerts: switch rules on and off, away, mute, quiet hours, phone -->
+  <section id="v-history" class="view" hidden>
+    <div class="sec-row"><h1 id="day-name">Today</h1>
+      <div class="btns"><button type="button" class="btn ghost" id="day-prev" aria-label="The day before">‹</button><button type="button" class="btn ghost" id="day-next" aria-label="The day after">›</button></div></div>
+    <div id="brief" class="card brief" hidden></div>
+    <div id="strips" class="strips"></div>
+    <div class="sec-row"><h2 class="sec" id="ev-title">Movement</h2><button type="button" class="btn text" id="ev-all" hidden>Show every sensor</button></div>
+    <ol id="events" class="events"></ol>
+    <p id="day-empty" class="empty" hidden>No movement recorded this day.</p>
+    <button type="button" class="btn ghost" id="ev-more" hidden>Show more</button>
+    <p class="foot-links"><a href="index.html#/log">Walks, routes and activities in the console</a></p>
+  </section>
+
   <section id="v-alerts" class="view" hidden>
     <h1>Alerts</h1>
-    <div id="away-card" class="card" hidden>
-      <div class="row">
-        <div class="grow"><h2 id="away-title">Away</h2><div id="away-sub" class="note"></div></div>
-        <button type="button" id="away-btn" class="btn"></button>
-      </div>
+    <div id="away-card" class="card row" hidden>
+      <div class="grow"><h2 id="away-title">Away</h2><p id="away-sub" class="note"></p></div>
+      <button type="button" id="away-btn" class="btn"></button>
     </div>
+    <ul id="rule-list" class="list"></ul>
+    <p id="rules-empty" class="empty" hidden>No alerts yet.</p>
+    <button type="button" id="rule-new" class="btn">New alert</button>
+    <h2 class="sec">Sound</h2>
     <div class="card">
-      <h2>Beeps</h2>
-      <div id="mute-now" class="note"></div>
-      <div class="btns">
-        <button type="button" class="btn ghost" data-mute="60">Mute 1 hour</button>
-        <button type="button" class="btn ghost" data-mute="morning">Mute until morning</button>
-        <button type="button" class="btn ghost" data-mute="0" id="unmute">Unmute</button>
-      </div>
-      <p class="note small">Muting stops every beep, alert sounds included. Phone notifications still come.</p>
+      <div class="row wrap"><p id="mute-now" class="grow"></p>
+        <div class="btns"><button type="button" class="btn ghost" data-mute="60">Mute 1 hour</button><button type="button" class="btn ghost" data-mute="morning">Until morning</button><button type="button" class="btn" data-mute="0" id="unmute">Unmute</button></div></div>
+      <hr>
+      <div id="quiet-box"></div>
     </div>
-    <h2 class="sec">Your alerts</h2>
-    <ul id="rule-list" class="rule-list"></ul>
-    <p id="rules-empty" class="empty" hidden>No alerts yet. Make one in the full dashboard.</p>
-    <div class="card">
-      <h2>Quiet hours</h2>
-      <p class="note">The boards' own motion beeps stop during these hours. Alert sounds stop too only if you tick "Alert sounds too".</p>
-      <div class="row wrap">
-        <label class="sw"><input type="checkbox" id="q-on"><span>On</span></label>
-        <label>From <input type="time" id="q-start"></label>
-        <label>to <input type="time" id="q-end"></label>
-        <label class="sw"><input type="checkbox" id="q-alerts"><span>Alert sounds too</span></label>
-        <button type="button" id="q-save" class="btn ghost">Save</button>
-      </div>
-    </div>
-    <div class="card">
-      <h2>Phone</h2>
-      <div id="phone-now" class="note"></div>
-      <button type="button" id="phone-test" class="btn ghost">Send a test notification</button>
-    </div>
-    <a class="advanced" href="index.html">Make or change an alert in the full dashboard →</a>
+    <h2 class="sec">Delivery</h2>
+    <div class="card" id="phone-box"></div>
+    <div class="card" id="plug-box"></div>
+    <p class="foot-links"><a href="index.html#/settings">Check-ins and board lights in the console</a></p>
   </section>
 
-  <!-- Teach: record what each board sees, so it can name it -->
   <section id="v-teach" class="view" hidden>
     <h1>Teach</h1>
-    <p class="note">Pick a board, then show it what you're doing. Each recording takes 10–30 seconds.</p>
-    <div id="t-boards" class="seg"></div>
-    <div class="card">
-      <h2>It sees now</h2>
-      <div id="t-now" class="t-now"></div>
-      <div id="t-chances" class="chances"></div>
-    </div>
-    <div id="t-rec" class="card rec" hidden>
-      <div class="row">
-        <div class="grow"><div id="t-rec-word" class="rec-word"></div><div id="t-rec-sub" class="note"></div></div>
-        <button type="button" id="t-cancel" class="btn ghost">Cancel</button>
-      </div>
-    </div>
-    <h2 class="sec">Record</h2>
-    <div id="t-labels" class="labels"></div>
-    <div class="card">
-      <h2>Wrong right now?</h2>
-      <p class="note">If it shows the wrong thing, pick what you're actually doing. It learns from the last few seconds.</p>
-      <div class="row wrap"><select id="t-fix"></select><button type="button" id="t-fix-btn" class="btn ghost">That's it</button></div>
-    </div>
-    <div class="card">
-      <h2>The boards' own model</h2>
-      <p class="note">After recording Empty, Still and Moving, update it. The boards then decide these themselves.</p>
-      <div id="t-job" class="note"></div>
-      <button type="button" id="t-train" class="btn ghost">Update the boards</button>
-    </div>
-    <a class="advanced" href="index.html">Clips and more in the full dashboard →</a>
+    <div id="t-main"></div>
   </section>
 
-  <!-- Today: when and where -->
-  <section id="v-today" class="view" hidden>
-    <h1>Today</h1>
-    <div id="strips" class="strips"></div>
-    <h2>Movement</h2>
-    <ol id="events" class="events"></ol>
-    <p id="today-empty" class="empty" hidden>No movement yet today.</p>
-  </section>
-
-  <!-- Setup: Wi-Fi, rooms, where to put the boards -->
   <section id="v-setup" class="view" hidden>
     <h1>Setup</h1>
-
-    <div class="step">
-      <div class="step-n">1</div>
-      <div class="step-body">
-        <h2>Your Wi-Fi</h2>
-        <p class="note">The boards never join your Wi-Fi or need its password. They only listen to it.</p>
-        <div id="wifi-now" class="wifi-now"></div>
-        <button type="button" id="wifi-scan" class="btn">Find networks</button>
-        <ul id="wifi-list" class="wifi-list"></ul>
-      </div>
+    <h2 class="sec">Sensors</h2>
+    <ul id="board-list" class="list"></ul>
+    <h2 class="sec">Wi-Fi</h2>
+    <div class="card">
+      <div class="row wrap"><div class="grow"><h3 id="wifi-now"></h3><p class="note">The boards only listen. They never join it or need its password.</p></div>
+        <button type="button" id="wifi-scan" class="btn ghost">Find networks</button></div>
+      <ul id="wifi-list" class="list plain"></ul>
     </div>
-
-    <div class="step">
-      <div class="step-n">2</div>
-      <div class="step-body">
-        <h2>Name each room</h2>
-        <p class="note">To add a board, plug it into this computer once. Then give it the name of its room.</p>
-        <ul id="board-list" class="board-list"></ul>
-      </div>
-    </div>
-
-    <div class="step">
-      <div class="step-n">3</div>
-      <div class="step-body">
-        <h2>Where to put them</h2>
-        <ul class="tips">
-          <li>One board per room, about chest height, on a shelf or the wall.</li>
-          <li>Across the room from your router, or from another board, works best: people walk between them.</li>
-          <li>Keep it off the floor and away from metal and fish tanks.</li>
-          <li>After moving one, leave the room for 10 seconds while it gets ready.</li>
-        </ul>
-      </div>
-    </div>
-
-    <p class="fine">Only use this in your own home, and tell the people who live there. Wi-Fi sensing works through walls.</p>
-    <a class="advanced" href="index.html">Advanced settings and graphs →</a>
+    <details class="card"><summary>Where to put a board</summary>
+      <ul class="tips">
+        <li>One per room, about chest height, on a shelf or the wall.</li>
+        <li>Across the room from the router or another board: people are seen best between the two.</li>
+        <li>Off the floor, away from metal and fish tanks.</li>
+        <li>After moving one, leave the room for 10 seconds while it measures the quiet level. Then move it on the <a href="index.html#/map">map</a> too.</li>
+        <li>A new board is flashed and paired from a computer first. The README has the steps.</li>
+      </ul></details>
+    <h2 class="sec">Display</h2>
+    <div class="card" id="display-box"></div>
+    <h2 class="sec">Console</h2>
+    <nav class="links" aria-label="Console pages">
+      <a href="index.html#/map"><b>Map</b><span>Place boards, floor plan, areas</span></a>
+      <a href="index.html#/log"><b>Walks</b><span>Routes, stories, export</span></a>
+      <a href="index.html#/activity"><b>Activities</b><span>Every clip, per board</span></a>
+      <a href="index.html#/graphs"><b>Live charts</b><span>Signal, breathing, scores</span></a>
+      <a href="index.html#/links"><b>Links</b><span>Routers, devices, rates</span></a>
+      <a href="index.html#/settings"><b>All settings</b><span>Network, LED, wiring</span></a>
+    </nav>
+    <p class="note">Sense only your own home, and tell the people who live there. It works through walls.</p>
   </section>
 </main>
 
-<nav class="tabs">
-  <a href="#now" data-v="now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Now</a>
-  <a href="#today" data-v="today"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Today</a>
-  <a href="#alerts" data-v="alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>Alerts</a>
-  <a href="#teach" data-v="teach"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l10 5-10 5L2 8z"/><path d="M6 10.5V16c3 2.5 9 2.5 12 0v-5.5"/></svg>Teach</a>
-  <a href="#setup" data-v="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>Setup</a>
-</nav>
+<dialog id="sheet" class="sheet"><div id="sheet-body"></div></dialog>
+<dialog id="ask" class="sheet ask"><form method="dialog"><h2 id="ask-title"></h2><p id="ask-text"></p><div class="btns end"><button value="no" class="btn ghost">Cancel</button><button value="yes" class="btn" id="ask-ok"></button></div></form></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="simple.js"></script>
+<script src="simple-map.js"></script>
+<script src="simple-photo.js"></script>
+<script src="simple-alerts.js"></script>
+<script src="simple-teach.js"></script>
 </body>
 </html>
