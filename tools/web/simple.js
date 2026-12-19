@@ -12,6 +12,9 @@
     return e;
   };
   let slow = null, history = [], historyAt = 0, scanAsked = false;
+  // fast: the picked board's live activity (Teach); abo: that board ('hub' or a MAC)
+  let fast = null, es = null, health = null, abo = null;
+  try { abo = localStorage.getItem('ackwave-simple-abo') || null; } catch (e) { /* private mode */ }
 
   // ---------- talking to the server ----------
   async function cmd(body, quiet = false) {
@@ -35,9 +38,21 @@
     clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 3200);
   }
   function connect() {
-    const es = new EventSource('events');
+    if (es) es.close();
+    es = new EventSource('events' + (abo ? `?abo=${encodeURIComponent(abo)}` : ''));
     es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); $('#conn').classList.add('ok'); render(); });
+    es.addEventListener('fast', (e) => {
+      if (curView() !== 'teach') return;            // 4 a second: only the Teach screen needs it
+      fast = JSON.parse(e.data).activity || null; renderTeachLive();
+    });
     es.onerror = () => { $('#conn').classList.remove('ok'); };
+  }
+  // Board links (web.py _place_health via api/visits): with none, the map places nobody
+  async function loadHealth() {
+    try {
+      const r = await fetch('api/visits?hours=1', { headers: { 'X-Ackwave': '1' } });
+      if (r.ok) { health = (await r.json()).health || null; if (curView() === 'now') renderNow(); }
+    } catch (e) { /* keep the last one */ }
   }
 
   // ---------- words ----------
@@ -137,14 +152,172 @@
       else if (s.state === 'gone') sub = 'Check that it has power';
       else if (s.state === 'calibrating') sub = 'Leave the room for 10 seconds';
       else { const t = lastMove(s.key); sub = t ? `Last movement ${ago(t)}` : ''; }
+      const act = actNow(s.key);
       return el('div', { className: 'room ' + cls },
         el('span', { className: 'dot' }),
         el('div', { className: 'txt' },
           el('div', { className: 'name', textContent: s.name }),
-          el('div', { className: 'state', textContent: word }),
-          sub ? el('div', { className: 'sub', textContent: sub }) : null));
+          el('div', { className: 'state', textContent: act && s.state !== 'gone' ? `${word} · ${act}` : word }),
+          sub ? el('div', { className: 'sub', textContent: sub }) : null),
+        s.state === 'gone' ? null : el('button', { type: 'button', className: 'mini', textContent: 'Recalibrate',
+          title: 'Measure its quiet level again: step away for 5 s', dataset: { cal: s.key, nm: s.name } }));
     }));
+    // a warning only when it matters: two or more boards that stopped linking up (the map can't place anyone)
+    const h = health, warn = $('#now-warn');
+    const bad = h && h.boards >= 2 && h.board_links === 0 && h.peer_on !== false && (h.up_s || 0) >= 300;
+    warn.hidden = !bad;
+    if (bad) warn.textContent = 'Your boards aren\'t linked to each other right now, so the room positions are rough. They retry by themselves; a board that stays unlinked may need a restart.';
   }
+  // what a board's trained model sees now ('In bed'...), only if it's something specific
+  function actNow(key) {
+    const a = (slow && slow.acts_now) || {};
+    const n = a[key === 'hub' ? 'hub' : key.replace(/^sat:/, '')];
+    return n && !['empty', 'still', 'moving'].includes(n.state) ? n.name : null;
+  }
+  // recalibrate: on pointerdown, as the cards are drawn again every second (a click could miss)
+  $('#rooms').addEventListener('pointerdown', (e) => {
+    const b = e.target.closest('[data-cal]');
+    if (!b) return;
+    e.preventDefault();
+    const key = b.dataset.cal, nm = b.dataset.nm;
+    setTimeout(() => {
+      if (!confirm(`Recalibrate ${nm}?\n\nStep away from it for 5 seconds while it measures the quiet level again.`)) return;
+      cmd(key === 'hub' ? { cmd: 'cal' } : { cmd: 'cal', board: key.replace(/^sat:/, '') });
+    }, 0);
+  });
+
+  // ---------- Alerts ----------
+  let alertsSig = '';
+  const boardName = (k) => {
+    for (const s of (slow && slow.sensors && slow.sensors.now) || []) if (s.key === k) return s.name;
+    return k === 'hub' ? 'Hub' : k;
+  };
+  const isAway = (r) => /away/i.test(r.name || '');
+  function ruleWhat(r) {
+    const does = [];
+    if (r.notify) does.push('phone');
+    if (r.sound) does.push(`beep${(r.sound_on || []).length ? ` on ${list(r.sound_on.map(boardName))}` : ''}`);
+    if (r.light) does.push((slow.rules && slow.rules.light_name) || 'light');
+    if (r.buzz) does.push('buzzer');
+    const who = r.lines ? 'a line between boards' : (r.boards || []).length ? list(r.boards.map(boardName)) : 'any board';
+    return `${who} → ${does.length ? list(does) : 'log only'}`;
+  }
+  function saveRules(listOut) {
+    alertsSig = '';                                   // a refused change is drawn back from the Pi's list
+    return cmd({ cmd: 'rules', rules: listOut });
+  }
+  function renderAlerts() {
+    if (!slow || !slow.rules) return;
+    const R = slow.rules, rules = R.list || [], st = R.state || {}, set = slow.settings || {};
+    const nowS = Date.now() / 1000, muted = (set.mute_until || 0) > nowS;
+    const sig = JSON.stringify([rules, Object.entries(st).map(([k, v]) => [k, v.on, v.n_today, v.last_start]),
+      set.mute_until, set.quiet, R.notify_ready, Math.floor(nowS / 30)]);
+    const typing = document.activeElement && document.activeElement.closest('#v-alerts input[type=time]');
+    if (sig === alertsSig || typing) return;
+    alertsSig = sig;
+    // away: every rule with "away" in its name, switched together
+    const away = rules.filter(isAway), awayOn = away.length && away.every((r) => r.on);
+    $('#away-card').hidden = !away.length;
+    if (away.length) {
+      $('#away-title').textContent = awayOn ? 'Away mode is on' : 'Away mode is off';
+      $('#away-sub').textContent = `${list(away.map((r) => `"${r.name}"`))}. Alerts with "away" in their name switch together.`;
+      $('#away-btn').textContent = awayOn ? 'I\'m home' : 'I\'m leaving';
+      $('#away-btn').onclick = () => saveRules(rules.map((r) => (isAway(r) ? { ...r, on: !awayOn } : r)));
+    }
+    $('#mute-now').textContent = muted ? `Muted until ${clock(set.mute_until)}` : 'Not muted.';
+    $('#unmute').hidden = !muted;
+    $('#rules-empty').hidden = rules.length > 0;
+    $('#rule-list').replaceChildren(...rules.map((r) => {
+      const s = st[r.id] || {};
+      const sw = el('input', { type: 'checkbox', checked: !!r.on, title: r.on ? 'On' : 'Off' });
+      sw.onchange = () => saveRules(rules.map((x) => (x.id === r.id ? { ...x, on: sw.checked } : x)));
+      const today = s.n_today ? `${s.n_today}× today, last ${ago(s.last_start)}` : 'not today';
+      return el('li', { className: `rule${r.on ? '' : ' off'}${s.on ? ' firing' : ''}` },
+        el('div', { className: 'grow' },
+          el('div', { className: 'name', textContent: r.name || 'Alert' }),
+          el('div', { className: 'note small', textContent: ruleWhat(r) }),
+          el('div', { className: 'note small', textContent: s.on ? 'Going off now' : r.on ? today : 'Off' })),
+        el('label', { className: 'sw' }, sw, el('span', {})));
+    }));
+    const q = set.quiet || {};
+    $('#q-on').checked = !!q.on; $('#q-start').value = q.start || '22:00'; $('#q-end').value = q.end || '07:00'; $('#q-alerts').checked = !!q.alerts;
+    $('#phone-now').textContent = R.notify_ready ? 'Alerts with "phone" send a notification.' : 'Phone notifications aren\'t set up. Set them up in the full dashboard (Settings → Where alerts go).';
+    $('#phone-test').hidden = !R.notify_ready;
+  }
+  for (const b of document.querySelectorAll('[data-mute]')) {
+    b.onclick = () => { alertsSig = ''; cmd({ cmd: 'mute', minutes: b.dataset.mute === 'morning' ? 'morning' : Number(b.dataset.mute) }); };
+  }
+  $('#q-save').onclick = () => {
+    const q = (slow && slow.settings && slow.settings.quiet) || {};
+    alertsSig = '';
+    cmd({ cmd: 'quiet', quiet: { ...q, on: $('#q-on').checked, start: $('#q-start').value || '22:00', end: $('#q-end').value || '07:00', alerts: $('#q-alerts').checked } });
+  };
+  $('#phone-test').onclick = () => cmd({ cmd: 'notify_test' });
+
+  // ---------- Teach ----------
+  let teachSig = '';
+  const pct = (p) => `${Math.round((p <= 1 ? p * 100 : p))}%`;
+  function renderTeach() {
+    const A = slow && slow.act;
+    if (!A) return;
+    if (!abo && A.board) abo = A.board;
+    const boards = A.boards || [];
+    const labels = (A.labels || []).filter((l) => l.kind !== 'event' || A.mode === 'csi');
+    const sig = JSON.stringify([A.board, boards.map((b) => [b.key, b.name, b.clips]), labels.map((l) => [l.key, l.clips]),
+      slow.teach && slow.teach.job]);
+    renderTeachLive();
+    if (sig === teachSig || (document.activeElement && document.activeElement.id === 't-fix')) return;
+    teachSig = sig;
+    $('#t-boards').replaceChildren(...boards.map((b) => {
+      const btn = el('button', { type: 'button', className: b.key === A.board ? 'on' : '', textContent: b.name });
+      btn.onclick = () => {
+        abo = b.key; try { localStorage.setItem('ackwave-simple-abo', abo); } catch (e) { /* fine */ }
+        teachSig = ''; fast = null; connect();
+      };
+      return btn;
+    }));
+    $('#t-labels').replaceChildren(...labels.map((l) => {
+      const n = typeof l.clips === 'number' ? l.clips : 0;
+      const b = el('button', { type: 'button', className: 'lbl-btn' },
+        el('span', { className: 'nm', textContent: l.name }),
+        el('span', { className: 'note small', textContent: n ? `${n} recording${n === 1 ? '' : 's'}` : (l.starter ? 'starter set' : 'not yet') }));
+      b.onclick = () => {
+        const wait = l.delay == null ? 3 : l.delay, secs = l.secs == null ? 10 : l.secs;
+        if (!confirm(`${l.name} on ${A.name}\n\n${l.hint || 'Do it where you usually do.'}\n\nStarts in ${wait} s, records ${secs} s.`)) return;
+        cmd({ cmd: 'train', label: l.key, abo: A.board });
+      };
+      return b;
+    }));
+    const states = labels.filter((l) => l.kind !== 'event');
+    $('#t-fix').replaceChildren(...states.map((l) => el('option', { value: l.key, textContent: l.name })));
+    const job = slow.teach && slow.teach.job;
+    $('#t-job').textContent = job ? (job.busy ? 'Training…' : job.msg || '') : '';
+    $('#t-train').disabled = !!(job && job.busy);
+  }
+  function renderTeachLive() {
+    const n = fast && fast.now, rec = fast && fast.recording;
+    const word = !n ? 'Waiting for the board…' : n.state === 'uncalibrated' ? 'Nothing taught yet'
+      : n.state === 'no-data' ? 'No data from this board yet' : n.name || n.state;
+    $('#t-now').textContent = word + (n && n.next && n.next !== n.state ? ' (changing…)' : '');
+    const ch = ((n && n.chances) || []).slice(0, 3);
+    const sig = ch.map((c) => c.key + pct(c.p)).join();
+    const box = $('#t-chances');
+    if (box.dataset.sig !== sig) {
+      box.dataset.sig = sig;
+      box.replaceChildren(...ch.map((c) => el('div', { className: 'chance' },
+        el('span', { textContent: c.name }), el('i', { style: `width:${Math.min(100, (c.p <= 1 ? c.p * 100 : c.p)).toFixed(0)}%` }),
+        el('b', { textContent: pct(c.p) }))));
+    }
+    $('#t-rec').hidden = !rec;
+    if (rec) {
+      const nm = ((slow && slow.act && slow.act.labels) || []).find((l) => l.key === rec.label);
+      $('#t-rec-word').textContent = rec.phase === 'countdown' ? `Get ready: ${Math.ceil(rec.left)} s` : `Recording: ${Math.ceil(rec.left)} s left`;
+      $('#t-rec-sub').textContent = `${nm ? nm.name : rec.label}${rec.phase === 'countdown' ? ' starts soon' : ''}`;
+    }
+  }
+  $('#t-cancel').onclick = () => cmd({ cmd: 'act_cancel', abo: slow && slow.act ? slow.act.board : abo });
+  $('#t-fix-btn').onclick = () => { const v = $('#t-fix').value; if (v) cmd({ cmd: 'act_fix', label: v, abo: slow && slow.act ? slow.act.board : abo }); };
+  $('#t-train').onclick = () => { teachSig = ''; cmd({ cmd: 'teach_train' }); };
 
   // ---------- Today ----------
   function renderToday() {
@@ -225,10 +398,16 @@
   }
 
   // ---------- screens ----------
-  function view() {
+  const VIEWS = ['now', 'today', 'alerts', 'teach', 'setup'];
+  function curView() {
     const v = (location.hash || '#now').slice(1);
-    const name = ['now', 'today', 'setup'].includes(v) ? v : 'now';
-    for (const s of ['now', 'today', 'setup']) $('#v-' + s).hidden = s !== name;
+    return VIEWS.includes(v) ? v : 'now';
+  }
+  function view() {
+    const name = curView();
+    for (const s of VIEWS) $('#v-' + s).hidden = s !== name;
+    if (name === 'alerts') alertsSig = '';
+    if (name === 'teach') teachSig = '';
     for (const a of document.querySelectorAll('.tabs a')) a.classList.toggle('on', a.dataset.v === name);
     if (name === 'today' && Date.now() - historyAt > 60000) loadHistory();
     if (name === 'setup' && !scanAsked && slow && slow.network && !(slow.network.nets || []).length && slow.network.state === 'idle') {
@@ -238,8 +417,10 @@
     return name;
   }
   function render() {
-    const v = (location.hash || '#now').slice(1);
+    const v = curView();
     if (v === 'today') renderToday();
+    else if (v === 'alerts') renderAlerts();
+    else if (v === 'teach') renderTeach();
     else if (v === 'setup') renderSetup();
     else renderNow();
   }
@@ -248,7 +429,9 @@
   setInterval(render, 30000);                       // "5 min ago" keeps counting with nothing new
   setInterval(() => { if (Date.now() - historyAt > 300000) loadHistory(); }, 60000);
   window.AckSimple = { whereNow, whereThen };       // for tests
+  setInterval(loadHealth, 60000);
   connect();
   loadHistory();
+  loadHealth();
   view();
 })();
