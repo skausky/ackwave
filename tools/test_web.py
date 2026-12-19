@@ -1022,6 +1022,46 @@ def device_alerts(tmp):
     assert sent3 == [] and calls3 == []
 
 
+def same_for_less(d):
+    """What is left out to spare the Pi changes nothing a page shows."""
+    import datetime
+
+    import mltrain
+    import stats
+    win = 60
+    full, lite = d.fast(win), d.fast(win, lite=True)
+    assert 'score' in full and 'score' not in lite and lite['header'] and 'people' in lite
+    a, b = d.slow(win), d.slow(win, lite=True)
+    assert set(a) - set(b) <= {'doppler', 'timeline', 'links', 'board_spans'}, set(a) - set(b)
+    # today's totals from today's logs alone are the same as from all of them
+    mid = datetime.datetime.combine(datetime.date.today(), datetime.time()).timestamp()
+    now = mid + 7200
+    past = [dict(start=mid - 90000, end=mid - 80000, motion=[(mid - 85000, mid - 84900)], path='a'),
+            dict(start=mid - 4000, end=mid + 600, motion=[(mid - 30, mid + 40), (mid + 100, mid + 130)], path='b'),
+            dict(start=mid + 50, end=mid + 5000, motion=[(mid + 110, mid + 150), (mid + 900, mid + 900.5)], path='c')]
+    assert stats.summarize(past, None, now)['today'] == stats.summarize([p for p in past if p['end'] >= mid], None, now)['today']
+    # the training file: read again when it grows, not otherwise
+    path, was = os.path.join(d.sessions_dir, 'ml_labels.jsonl'), d.sessions_dir
+    old = open(path).read() if os.path.exists(path) else None
+    reads, real = [], mltrain.read_rows
+    mltrain.read_rows = lambda p: reads.append(p) or real(p)
+    try:
+        row = json.dumps(dict(board='hub', label=list(mltrain.LABELS)[0], t=1.0, f=[0.0] * mltrain.F)) + '\n'
+        with open(path, 'w') as f:
+            f.write(row)
+        n1 = d._teach_rows()[0]; d._teach_rows(); d._teach_rows()
+        assert len(reads) == 1 and sum(n1['hub'].values()) == 1, reads
+        with open(path, 'a') as f:
+            f.write(row)
+        assert sum(d._teach_rows()[0]['hub'].values()) == 2 and len(reads) == 2
+    finally:
+        mltrain.read_rows = real
+        if old is None:
+            os.remove(path)
+        else:
+            open(path, 'w').write(old)
+
+
 def busy_words():
     """What keeps the dashboard busy is named, by the time each thread used."""
     import threading
@@ -1101,6 +1141,7 @@ def pages_and_debug(tmp):
     named_walks(tmp)
     line_fix()
     busy_words()
+    same_for_less(d)
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

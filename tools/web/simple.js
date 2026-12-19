@@ -43,7 +43,7 @@
   }
   function connect() {
     if (es) es.close();
-    es = new EventSource('events');
+    es = new EventSource('events?lite=1');
     es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); seenAt = Date.now(); conn(); render(); });
     es.addEventListener('fast', (e) => {                // several a second: only some screens need it, and once a second will do
       const v = curView();

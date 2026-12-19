@@ -17,6 +17,7 @@ without a CORS preflight, which this server never grants) and a Host header
 naming this server (no DNS rebinding).
 """
 import argparse
+import datetime
 import json
 import zlib
 import math
@@ -2581,9 +2582,23 @@ class Dashboard:
             self._base_n_for, self._base_n_v = self.prior, len(mltrain.base_rows((self.prior or {}).get('ml')))
         return self._base_n_v
 
+    def _teach_rows(self):
+        """(seconds per board and label, the recordings): the training file, read again only when it changed."""
+        path = os.path.join(self.sessions_dir, 'ml_labels.jsonl') if self.sessions_dir else None
+        try:
+            st = os.stat(path) if path else None
+            key = st and (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            key = None
+        got = getattr(self, '_teach_rows_c', None)
+        if not got or got[0] != key:
+            rows = mltrain.read_rows(path) if key else []
+            got = self._teach_rows_c = (key, mltrain.counts(rows), mltrain.sessions(rows))
+        return got[1], got[2]
+
     def _teach_view(self):
         now = time.time()
-        rows = mltrain.read_rows(os.path.join(self.sessions_dir, 'ml_labels.jsonl')) if self.sessions_dir else []
+        n_by, recs = self._teach_rows()
         boards = [dict(key=k, name='Hub' if k == 'hub' else self.board_label(k[4:]),
                        live=now - self.feat[k][-1][0] < 30 if self.feat.get(k) else False,
                        ml=self.mlb.get(k)) for k in sorted(self.feat, key=lambda k: (k != 'hub', k))]
@@ -2597,8 +2612,8 @@ class Dashboard:
             b['model'] = self.model_state.get(b['key'])
         m = getattr(self, 'teach_model', None)
         ms = getattr(self, 'model_sent', None)
-        return dict(boards=boards, counts=mltrain.counts(rows), rec=rec, sending=sorted(self.mlw_q),
-                    sessions=[dict(s, t0=r2(s['t0']), t1=r2(s['t1'])) for s in mltrain.sessions(rows)[:60]],
+        return dict(boards=boards, counts=n_by, rec=rec, sending=sorted(self.mlw_q),
+                    sessions=[dict(s, t0=r2(s['t0']), t1=r2(s['t1'])) for s in recs[:60]],
                     sent=dict(at=ms['at'], to=ms['to'], labels=ms['labels'], done=not self.mlw_q) if ms else None,
                     model=dict(score=m['score'], labels=m['labels'], n=m['n'], by_board=m.get('by_board') or {}, passed=m.get('passed', True),
                                why=m.get('why', ''), recordings=m.get('recordings') or {}, n_auto=m.get('n_auto', 0),
@@ -4964,15 +4979,16 @@ class Dashboard:
             return ln['br'], ln['hist'], ln['dop']
         return self.s.br, self.s.br_hist, self.s.dop
 
-    def fast(self, win, link=None, abo=None):
-        """Header, tiles, score chart and breathing strip (4 times a second)."""
+    def fast(self, win, link=None, abo=None, lite=False):
+        """Header, tiles, score chart and breathing strip (4 times a second). lite: the simple app,
+        which draws neither the chart nor the strip: not worked out for it."""
         with self.lock:
             s = self.s
             br, hist, dop = self._pick(link)
             out = dict(header=self._header(br, dop), have_time=s.wall_off is not None,
                        settings=self.cfg, activity=self._activity_fast(abo),
                        people=self._contacts())
-            if s.wall_off is None:
+            if s.wall_off is None or lite:
                 return out
             t1 = max(s.now, win)
             t0 = t1 - win
@@ -4983,7 +4999,7 @@ class Dashboard:
             out['filling'] = s.now < win           # the window stands still until it has filled
             return out
 
-    def slow(self, win, link=None, abo=None):
+    def slow(self, win, link=None, abo=None, lite=False):
         """Doppler, session timeline, links, devices, networks, raw counters (once a second)."""
         with self.lock:
             s = self.s
@@ -5013,7 +5029,7 @@ class Dashboard:
                        thresholds=self._thresholds(), today=self._today_totals(),
                        radio=self._radio(), channel=s.channel[0] if s.channel else None,
                        act=self._activity_slow(abo))
-            if s.wall_off is None:
+            if s.wall_off is None or lite:
                 return out
             t1 = max(s.now, win)
             out['doppler'] = self._doppler(t1 - win, t1, self._pick(link)[2])
@@ -5076,6 +5092,8 @@ class Dashboard:
         when, val = self._today
         if val is None or time.time() - when >= TODAY_S:
             past = self.sessions.load(exclude=self.log_name) if self.sessions else []
+            midnight = datetime.datetime.combine(datetime.date.today(), datetime.time()).timestamp()
+            past = [p for p in past if p['end'] >= midnight]   # the rest can't add to today (weeks of logs, over and over)
             val = summarize(past, self._live_session())['today']
             self._today = (time.time(), val)
         return val
@@ -6188,6 +6206,7 @@ def make_handler(dash, allowed_hosts):
 
         def _events(self, q):
             win, link, abo = self._win(q), self._link(q), q.get('abo', [None])[0]
+            lite = q.get('lite', ['0'])[0] == '1'         # the simple app
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Cache-Control', 'no-store')
@@ -6199,17 +6218,17 @@ def make_handler(dash, allowed_hosts):
             try:
                 while True:
                     now = time.monotonic()
-                    msgs = [('fast', dash.fast(win, link, abo))]
+                    msgs = [('fast', dash.fast(win, link, abo, lite))]
                     if now >= next_slow:
                         next_slow = now + SLOW_S
                         try:
-                            msgs.append(('slow', dash.slow(win, link, abo)))
+                            msgs.append(('slow', dash.slow(win, link, abo, lite)))
                         except Exception as e:        # one broken part must not stop the page
                             if not getattr(dash, '_slow_err', None):
                                 import traceback
                                 traceback.print_exc()
                             dash._slow_err = repr(e)
-                    if now >= next_debug:
+                    if now >= next_debug and not lite:
                         msgs.append(('debug', dash.debug(win)))
                         next_debug = now + DEBUG_S
                     for ev, data in msgs:
