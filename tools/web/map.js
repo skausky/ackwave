@@ -77,6 +77,20 @@ window.AckMap = (() => {
   let locAt = 0;
   let routersInfo = [];                     // the hub's routers (slow.routers): idx -> bssid, for naming
   let showOnly = null;                      // null = every board's links; 'hub' or 'sat:<mac>' = one board's
+  // Trusted only (on at every visit): routers and devices drawn only where their spot is backed
+  // (placed by you, or the Pi sure within TRUST_M from 3+ boards), links only as thin lines
+  // unless moving. Motion, alerts and the tracker use every link either way.
+  let trustedOnly = true;
+  const TRUST_M = 3;
+  function trusted(n) {
+    if (!n || n === HUB || n.board || n.placed || (n.key || '').startsWith('sat:')) return true;
+    if (n.hint && n.hint.r <= 1) return true;      // your own spot
+    const s = n.auto;
+    if (!s) return false;
+    if (n.fit && !s.heardBy) return true;          // the Pi's router fit (signal and movement)
+    if (!(s.a <= TRUST_M) || (s.heardBy || 0) < 3 || s.alt) return false;   // 1 board: a distance; 2: a mirror spot
+    return !(s.warn || []).some((w) => w.startsWith('outside the area') || w.startsWith('at the edge'));
+  }
   const WEAK_DBM = -80;                     // links weaker than this are drawn faint
   // ---------- life: every effect shows something real ----------
   //  particles along a link   its pokes and answers (their rate: the answers a second)
@@ -568,7 +582,7 @@ window.AckMap = (() => {
     const S = fx.quality === 2 ? 3 : 4, w = Math.max(1, Math.ceil(W / S)), h = Math.max(1, Math.ceil(H / S));
     const vk = JSON.stringify(M.view);
     if (vk !== viewSeen) { viewSeen = vk; viewMovedAt = t; }
-    const geo = JSON.stringify([w, h, channel, !!track.est, L.map(({ a, n, color, r }) => [a.x, a.y, n.x, n.y, color, moving(r), facingOf(a), facingOf(n)])]);
+    const geo = JSON.stringify([w, h, channel, !!track.est, L.map(({ a, n, color, r }) => [a.x, a.y, n.x, n.y, color, moving(r), facingOf(a), facingOf(n), judged(r) && !weak(r)]), trustedOnly]);
     const key = geo + '|' + vk;
     if (key === heatKey) return heatView;
     if (heatView && geo === heatKey.split('|')[0] && t - viewMovedAt < 200) return heatView;   // still moving
@@ -577,24 +591,35 @@ window.AckMap = (() => {
     const lam = lambda(), motionRgb = rgbOf(css('--motion'));
     const still = new ImageData(w, h), mov = new ImageData(w, h);
     const spec = L.filter(({ d }) => d >= 0.05).map(({ a, n, color, d, r }) =>
-      ({ a, n, d, mv: moving(r), rgb: rgbOf(color), w: weak(r) ? 0.35 : 1 }));
+      ({ a, n, d, mv: moving(r), rgb: rgbOf(color), w: weak(r) ? 0.35 : 1, quiet: !moving(r) && judged(r) && !weak(r) }));
+    // Trusted view: the hot spots as in radio tomographic imaging (Wilson and Patwari,
+    // 2010) and its "where the moving links cross" refinements, not one blob over every
+    // moving link: (1) a quiet link, judged still and not weak, rules out where it is
+    // sensitive (someone there would move it); (2) with two or more links moving, a spot
+    // only one of them covers is dimmed, so separate crossings show as separate spots.
+    const rti = trustedOnly && !simple();
+    const nMv = spec.filter((l) => l.mv).length;
     const dimMv = !!track.est;                    // the estimate leads: the links' own red glow steps back
     for (let j = 0; j < h; j++) {
       const wy = M.view.y + (j * S - H / 2) / M.view.s;
       for (let i = 0; i < w; i++) {
         const wx = M.view.x + (i * S - W / 2) / M.view.s;
         // overlapping links blend: opacity adds up, colour is their weighted mix
-        let clear = 1, r = 0, g = 0, b = 0, sum = 0, clearMv = 1;
+        let clear = 1, r = 0, g = 0, b = 0, sum = 0, clearMv = 1, veto = 1, cover = 0;
         for (const l of spec) {
           const v = l.w * sensitivity(wx, wy, l.a, l.n, l.d, lam);
-          if (l.mv) { clearMv *= 1 - 0.75 * v ** 1.6; continue; }
+          if (l.mv) { clearMv *= 1 - 0.75 * v ** 1.6; if (v > 0.35) cover++; continue; }
+          if (rti && l.quiet) veto *= 1 - 0.85 * v * v;
           const a = 0.45 * v * v;
           clear *= 1 - a;
           r += l.rgb[0] * a; g += l.rgb[1] * a; b += l.rgb[2] * a; sum += a;
         }
         const o = 4 * (j * w + i);
         if (sum > 0) { still.data[o] = r / sum; still.data[o + 1] = g / sum; still.data[o + 2] = b / sum; still.data[o + 3] = 255 * (1 - clear); }
-        if (clearMv < 1) { mov.data[o] = motionRgb[0]; mov.data[o + 1] = motionRgb[1]; mov.data[o + 2] = motionRgb[2]; mov.data[o + 3] = 255 * (1 - clearMv); }
+        if (clearMv < 1) {
+          const k = rti ? veto * (nMv >= 2 && cover < 2 ? 0.3 : 1) : 1;
+          mov.data[o] = motionRgb[0]; mov.data[o + 1] = motionRgb[1]; mov.data[o + 2] = motionRgb[2]; mov.data[o + 3] = 255 * (1 - clearMv) * k;
+        }
       }
     }
     if (dimMv) for (let o = 3; o < mov.data.length; o += 4) mov.data[o] *= 0.35;
@@ -917,7 +942,10 @@ window.AckMap = (() => {
     // watched house that glow when they see motion, a cloud where they agree, and
     // nothing drawn for your own house. No pinpoint the data can't back.
     const wz = watchZone(), wv = false;            // Home shows the map you set up (the beams view is kept for later)
-    const L = wv ? links().filter(({ a, n }) => (inZone(wz, a) || inZone(wz, n)) && !offMap(a) && !offMap(n)) : links();
+    const L0 = wv ? links().filter(({ a, n }) => (inZone(wz, a) || inZone(wz, n)) && !offMap(a) && !offMap(n)) : links();
+    const tidy = trustedOnly && !simple();         // the Map page's trusted view (Home keeps its own)
+    const L = tidy ? L0.filter(({ n }) => trusted(n)) : L0;
+    const unsure = tidy ? new Set(L0.filter(({ n }) => !trusted(n)).map(({ n }) => n.key)).size : 0;
     const lam = lambda(), motionC = css('--motion');
     const pulse = 0.5 + 0.5 * Math.sin(t / 260);
     if (wv) drawWatchArea(wz, t);
@@ -928,7 +956,7 @@ window.AckMap = (() => {
       const k = M.view.s / hv.s;
       ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * (W / 2 - (W / 2) * k + (hv.x - M.view.x) * M.view.s),
                        dpr * (H / 2 - (H / 2) * k + (hv.y - M.view.y) * M.view.s));
-      if (!simple()) ctx.drawImage(heatCv, 0, 0, W, H);   // the clean view: only where motion is now
+      if (!simple() && !tidy) ctx.drawImage(heatCv, 0, 0, W, H);   // the clean and trusted views: only where motion is now
       ctx.globalAlpha = 0.45 + 0.55 * pulse;
       ctx.drawImage(heatMv, 0, 0, W, H);
       ctx.globalAlpha = 1;
@@ -940,6 +968,12 @@ window.AckMap = (() => {
       const rot = Math.atan2(n.y - e.y, n.x - e.x), cx = (e.x + n.x) / 2, cy = (e.y + n.y) / 2;
       const mv = moving(r), wk = weak(r) && !mv;
       if (tw) { drawWire(r, e, n, mv, wk, t); continue; }
+      if (tidy && !mv) {                           // trusted view: a quiet link is a thin line (weak: not drawn)
+        if (wk) continue;
+        ctx.strokeStyle = alpha(color, 0.3); ctx.lineWidth = 1; ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(X(e.x), Y(e.y)); ctx.lineTo(X(n.x), Y(n.y)); ctx.stroke();
+        continue;
+      }
       const A = (d + lam / 2) / 2, b = Math.sqrt(Math.max(A * A - d * d / 4, 0));
       const a = Math.max(A * Math.hypot(n.x - e.x, n.y - e.y) / d, b);   // seen from above
       ellipse(cx, cy, a, b, rot);                  // the first Fresnel zone: a thin outline
@@ -1024,7 +1058,7 @@ window.AckMap = (() => {
         ctx.beginPath(); ctx.arc(x, y, 18 + 3 * k, 0, Math.PI * 2);
         ctx.strokeStyle = alpha(css('--present') || '#b18cff', 0.5 + 0.4 * k); ctx.lineWidth = 2; ctx.stroke();
       }
-      const sub = readOnly && !inUse ? '' : [inUse ? 'in use' : '', readOnly ? '' : r.rssi !== null && r.rssi !== undefined ? `${r.rssi} dBm` : '',
+      const sub = (readOnly || tidy) && !inUse ? '' : tidy ? 'in use' : [inUse ? 'in use' : '', readOnly ? '' : r.rssi !== null && r.rssi !== undefined ? `${r.rssi} dBm` : '',
         readOnly ? '' : r.breathing ? `breathing ${Math.round(r.breathing.rate)}/min` : ''].filter(Boolean).join(' · ');
       label(x, y + 15, (r.board ? n.name : r.label) + ft(n), r.board ? null : sub || null, css('--fg'));
     }
@@ -1036,7 +1070,8 @@ window.AckMap = (() => {
     ripples(t, keys);
     for (const pl of personLabels) label(...pl);    // people's names last: they find room around everything else
     personLabels = [];
-    $('#map-msg').textContent = !L.length ? 'Waiting for live links: the router appears once the board hears it.' : '';
+    $('#map-msg').textContent = !L0.length ? 'Waiting for live links: the router appears once the board hears it.'
+      : unsure ? `${unsure} radio${unsure > 1 ? 's' : ''} not shown: ${unsure > 1 ? 'their spots aren\'t' : 'its spot isn\'t'} sure enough yet (Show all to see ${unsure > 1 ? 'them' : 'it'})` : '';
   }
   // A router: how sure you are of where it is. Exactly (placed), roughly
   // (a circle you drag: auto-placement and the tracking stay inside it), or
@@ -1141,6 +1176,7 @@ window.AckMap = (() => {
     for (const [key, n] of M.nodes) {
       if (n.placed || !n.auto || key === 'light') continue;
       if (showOnly && !links().some(({ n: m }) => m === n)) continue;
+      if (trustedOnly && !simple() && !trusted(n)) continue;
       ctx.beginPath();
       ctx.ellipse(X(n.x), Y(n.y), Math.max(n.auto.a * M.view.s, 6), Math.max(n.auto.b * M.view.s, 6), n.auto.rot, 0, Math.PI * 2);
       ctx.fillStyle = alpha(css('--accent'), 0.06); ctx.fill();
@@ -3253,6 +3289,14 @@ window.AckMap = (() => {
     for (const b of $('#map-unit').children) b.onclick = () => { M.unit = b.dataset.u; syncControls(); renderHot(); dirty = true; renderList(); scheduleSave(); };
     $('#map-fit').onclick = () => { fit(); viewByUser = true; scheduleSave(); };
     $('#map-walk').onclick = walkToggle;
+    const trustBtn = $('#map-trust');
+    if (trustBtn) {
+      const syncTrust = () => { trustBtn.classList.toggle('on', trustedOnly); trustBtn.textContent = trustedOnly ? 'Trusted only' : 'Showing all'; };
+      trustBtn.onclick = () => {
+        trustedOnly = !trustedOnly; syncTrust(); heatKey = ''; dirty = true;
+      };
+      syncTrust();
+    }
     $('#map-zone').onclick = () => setZoneDraw(!zoneDraw);
     if ($('#map-lock')) { $('#map-lock').onclick = () => setLocked(!locked); setLocked(locked); }
     $('#map-walkfit').onclick = async () => { $('#map-walkfit').disabled = true; try { await fitWalk(false); } finally { $('#map-walkfit').disabled = false; } };

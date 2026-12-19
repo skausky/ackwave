@@ -55,6 +55,9 @@ Sessions from both `gui` and `record` are saved to `sessions/` in the project fo
 
 ### Web dashboard
 
+**The simple app opens first:** `./csi web` (or ackwave in Home Assistant's sidebar) shows three screens. **Now** says whether anyone is moving and in which room, and roughly where in it, only when the lines between boards can back it up: right by the board, near the router, or between two rooms. **Today** shows when and where movement happened. **Setup** picks your Wi-Fi from a list and names each board's room. Everything below, the full dashboard, is one link away: *Advanced settings and graphs* at the bottom of Setup (`index.html`), and *Simple view* in its menu leads back.
+
+
 `./csi web` opens the live view in your browser at `http://localhost:8765`. It has one page per job, all sharing one live connection (a sidebar on a computer, tabs along the bottom on a phone):
 
 | Page | What it shows |

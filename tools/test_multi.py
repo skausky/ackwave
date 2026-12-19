@@ -402,7 +402,8 @@ def pi_places_radios():
     d._locate_step()
     assert R not in d.located and any(r['key'] == R and r['err_m'] < 1.0 for r in d.loc_check['rows']), d.loc_check
     # the area you drew covers only part of the house, the router is beyond it (as live: 'South Zone'):
-    # the fit pressed against the edge, so it is searched beyond, and said so
+    # a router stays inside the area you drew (2026-12-18: they kept leaving it), pressed on its edge,
+    # and that is said so you can draw the area bigger
     R2 = 'r:' + mac(0xaa, 0xbb, 0xcc, 4, 5, 6)
     heard[R2] = [[o, lvl(spots[o], (12.0, 3.0), -36.0)] for o in spots]
     nodes.append(dict(key=R2, name='target', x=0.0, y=0.0, placed=False))
@@ -412,8 +413,8 @@ def pi_places_radios():
     d._locate_at = d._heard_at = 0.0
     d._locate_step()
     g = d.located[R2]
-    assert g['outside'] and not g['in_area'] and g['warn'][0].startswith('outside the area'), g
-    assert g['x'] > 3.0 + 1.0, g                              # beyond the area's right edge
+    assert not g['outside'] and g['in_area'] and g['warn'][0].startswith('at the edge of the area'), g
+    assert 2.0 <= g['x'] <= 3.0, g                            # inside, at the area's right edge
     # just after a restart the hub's router link has no address yet ('ap:0'): never a second router
     from web import Dashboard as _D
     d2 = _D(State(60), settings=os.path.join(tempfile.mkdtemp(), 'dashboard.json'))

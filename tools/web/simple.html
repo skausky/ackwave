@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>ackwave</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="simple.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 20c4 0 4-8 8-8s4 8 8 8 4-8 8-8"/></svg>ackwave</div>
+  <span id="conn" class="conn" title="Connection to your boards"></span>
+</header>
+
+<main>
+  <!-- Now: is anyone moving, and where -->
+  <section id="v-now" class="view">
+    <div id="hero" class="hero">
+      <div id="hero-word" class="hero-word">Connecting…</div>
+      <div id="hero-sub" class="hero-sub"></div>
+    </div>
+    <div id="rooms" class="rooms"></div>
+    <p id="now-empty" class="empty" hidden>No boards yet. Go to <a href="#setup">Setup</a> to add one.</p>
+  </section>
+
+  <!-- Today: when and where -->
+  <section id="v-today" class="view" hidden>
+    <h1>Today</h1>
+    <div id="strips" class="strips"></div>
+    <h2>Movement</h2>
+    <ol id="events" class="events"></ol>
+    <p id="today-empty" class="empty" hidden>No movement yet today.</p>
+  </section>
+
+  <!-- Setup: Wi-Fi, rooms, where to put the boards -->
+  <section id="v-setup" class="view" hidden>
+    <h1>Setup</h1>
+
+    <div class="step">
+      <div class="step-n">1</div>
+      <div class="step-body">
+        <h2>Your Wi-Fi</h2>
+        <p class="note">The boards never join your Wi-Fi or need its password. They only listen to it.</p>
+        <div id="wifi-now" class="wifi-now"></div>
+        <button type="button" id="wifi-scan" class="btn">Find networks</button>
+        <ul id="wifi-list" class="wifi-list"></ul>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-n">2</div>
+      <div class="step-body">
+        <h2>Name each room</h2>
+        <p class="note">To add a board, plug it into this computer once. Then give it the name of its room.</p>
+        <ul id="board-list" class="board-list"></ul>
+      </div>
+    </div>
+
+    <div class="step">
+      <div class="step-n">3</div>
+      <div class="step-body">
+        <h2>Where to put them</h2>
+        <ul class="tips">
+          <li>One board per room, about chest height, on a shelf or the wall.</li>
+          <li>Across the room from your router, or from another board, works best: people walk between them.</li>
+          <li>Keep it off the floor and away from metal and fish tanks.</li>
+          <li>After moving one, leave the room for 10 seconds while it gets ready.</li>
+        </ul>
+      </div>
+    </div>
+
+    <p class="fine">Only use this in your own home, and tell the people who live there. Wi-Fi sensing works through walls.</p>
+    <a class="advanced" href="index.html">Advanced settings and graphs →</a>
+  </section>
+</main>
+
+<nav class="tabs">
+  <a href="#now" data-v="now"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Now</a>
+  <a href="#today" data-v="today"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Today</a>
+  <a href="#setup" data-v="setup"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>Setup</a>
+</nav>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="simple.js"></script>
+</body>
+</html>

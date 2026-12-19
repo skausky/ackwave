@@ -921,12 +921,20 @@ static inline bool mac_is_random(const uint8_t *m) { return (m[0] & 0x02) != 0; 
 
 #define NULL_FRAME_LEN 24
 
-// Null function data frame, ToDS=1: addr1 = AP (RA), addr2 = us (TA), addr3 = BSSID
+// Null function data frame: addr1 = AP (RA), addr2 = us (TA), addr3 = BSSID.
+// ToDS=1 (default) is a Class 3 frame: from a sender that never authenticated,
+// an AP may answer it with Deauthentication (reason 7) after its ACK.
+// POKE_CLASS1=1 clears both DS bits, a Class 1 frame (allowed in any state),
+// so the AP has no wrong-state reply to send. The ACK comes first either way
+// (hardware, RA match only); check the ACK rate in probe mode before keeping it.
+#ifndef POKE_CLASS1
+#define POKE_CLASS1 0
+#endif
 static inline void build_null_frame(uint8_t out[NULL_FRAME_LEN],
                                     const uint8_t bssid[6], const uint8_t me[6]) {
     memset(out, 0, NULL_FRAME_LEN);
     out[0] = 0x48;                      // type data (2), subtype null (4)
-    out[1] = 0x01;                      // ToDS
+    out[1] = POKE_CLASS1 ? 0x00 : 0x01; // ToDS, or neither DS bit (Class 1)
     memcpy(out + 4, bssid, 6);
     memcpy(out + 10, me, 6);
     memcpy(out + 16, bssid, 6);

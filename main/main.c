@@ -46,6 +46,9 @@
 #ifndef CSI_PROBE
 #define CSI_PROBE      0         // 1 = log every CSI/ACK callback (hardware bring-up)
 #endif
+#ifndef BOARD_HT_POKE
+#define BOARD_HT_POKE  0         // experiment: pokes to another board go at HT MCS0, so that board
+#endif                           // can measure HT CSI from the poke itself (see probe_report.py)
 #ifndef BUZZER_GPIO
 #define BUZZER_GPIO    -1        // piezo pin, -1 = no buzzer
 #endif
@@ -1148,6 +1151,13 @@ static void poke_task(void *arg) {
         pk.node = -1;                        // no ACK matched while we update
         pk.sent_us = now_us();
         pk.node = target;
+#if BOARD_HT_POKE
+        // Another board: send the poke at HT MCS0. Its ACK stays legacy OFDM (a reply
+        // uses a basic rate), so our own ACK link is unchanged; the other board gets an
+        // HT frame (LLTF + HT-LTF) to measure. Back to 6 Mbps for everything else.
+        bool ht = target >= DEV_NODE(0) && (board_slots >> (target - DEV_NODE(0)) & 1);
+        if (ht) esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_MCS0_LGI);
+#endif
         if (esp_wifi_80211_tx(WIFI_IF_STA, frame, sizeof frame, true) == ESP_OK) {
             n_poke++;
             gate_sent(&gate, target);
@@ -1155,6 +1165,9 @@ static void poke_task(void *arg) {
             pk.node = -1;
             n_tx_err++;
         }
+#if BOARD_HT_POKE
+        if (ht) esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_6M);
+#endif
     }
 }
 #endif

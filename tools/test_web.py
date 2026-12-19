@@ -357,7 +357,10 @@ def main():
     port = srv.server_address[1]
     try:
         st, body = request(port, 'GET', '/')
-        assert st == 200 and b'ackwave' in body
+        assert st == 200 and b'ackwave' in body and b'simple.js' in body, "the simple app opens first"
+        for page in ('/simple.js', '/simple.css', '/index.html'):   # and the full dashboard stays one link away
+            st, body = request(port, 'GET', page)
+            assert st == 200 and body, f'{page} not served'
         st, body = request(port, 'GET', '/snapshot?win=120')
         assert st == 200 and set(json.loads(body)) == {'fast', 'slow', 'debug'}
         # Data endpoints: the dashboard header and an allowed Host, like commands
@@ -1031,7 +1034,8 @@ def pages_and_debug(tmp):
             src = open(os.path.join(here, f)).read()
             for bad in ('innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval('):
                 assert bad not in src, (f, bad)
-            assert f'<script src="{f}"></script>' in html, f'{f} is never loaded by the page'
+            pages = html + open(os.path.join(here, 'simple.html')).read()   # the full dashboard or the simple app
+            assert f'<script src="{f}"></script>' in pages, f'{f} is never loaded by a page'
     assert '<script src="home.js"></script>' in html
     routes = ['home', 'classic', 'activity', 'graphs', 'stats', 'links', 'map', 'debug', 'settings']
     for r in routes:

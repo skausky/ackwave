@@ -81,6 +81,7 @@ def report(me, csi, acks, stats, out=print):
 
     out("classifier verdicts: " + ", ".join(
         f"{VERDICT[v]} {n}" for v, n in sorted(Counter(r['verdict'] for r in csi).items())))
+    ht_frames(me, csi, out)
 
     ack_ts = {r['rx_ts'] for r in acks}
     truth = [r for r in csi if r['rx_ts'] in ack_ts]
@@ -124,6 +125,27 @@ def report(me, csi, acks, stats, out=print):
     res.update(tagged=len(tagged), correct=correct, missed=missed)
     out(f"  classifier: {correct}/{len(tagged)} tagged ACKs were real ACKs, "
         f"{missed} real ACKs missed")
+    return res
+
+
+def ht_frames(me, csi, out=print):
+    """BOARD_HT_POKE on another board: its pokes to us arrive as HT frames (sig_mode 1)
+    addressed to our MAC. Whether they give CSI, how big (128 = LLTF only, 256 = LLTF +
+    HT-LTF at 20 MHz, 384 = 40 MHz) and how often. Returns {sender: (count, len)}."""
+    ht = [r for r in csi if r['sig'] >= 1]
+    to_me = [r for r in ht if me and r['dmac'] == me]
+    res = {}
+    for m, n in Counter(r['mac'] for r in to_me).most_common(8):
+        lens = Counter(r['len'] for r in to_me if r['mac'] == m).most_common(1)[0][0]
+        res[m] = (n, lens)
+    if not ht:
+        return res
+    out(f"HT CSI callbacks: {len(ht)} ({len(to_me)} addressed to us)")
+    for m, (n, ln) in res.items():
+        out(f"  from {m}: {n} frames, {ln} bytes each"
+            + ("  => LLTF + HT-LTF: the HT experiment works" if ln >= 256 else "  => LLTF only: no gain"))
+    if ht and not to_me:
+        out("  none addressed to us: other networks' HT traffic only (expected without BOARD_HT_POKE)")
     return res
 
 
