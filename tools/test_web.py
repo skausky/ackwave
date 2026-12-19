@@ -1022,6 +1022,23 @@ def device_alerts(tmp):
     assert sent3 == [] and calls3 == []
 
 
+def busy_words():
+    """What keeps the dashboard busy is named, by the time each thread used."""
+    import threading
+
+    import busy
+    stop = []
+
+    def spin():
+        while not stop:
+            sum(range(1000))
+    threading.Thread(target=spin, daemon=True, name='spinner').start()
+    rows, total = busy.sample(0.6)
+    stop.append(1)
+    assert total > 0.3 and rows[0][1].endswith('spin'), rows
+    assert 'of a core' in busy.words((rows, total))
+
+
 def pages_and_debug(tmp):
     """The multi-page front end and the data behind its new pages."""
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
@@ -1083,6 +1100,7 @@ def pages_and_debug(tmp):
     tripwire_lines(tmp)
     named_walks(tmp)
     line_fix()
+    busy_words()
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

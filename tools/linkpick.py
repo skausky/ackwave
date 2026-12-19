@@ -135,20 +135,23 @@ class LinkPicker:
             else:
                 self.asked.pop((b, d))               # never answered: rest it
                 self.rest[(b, d)] = now + REST_S
-        raw = set(heard)
+        raw, raw_rssi = set(heard), dict(heard)
         for d in linked:                             # how long each link has been missing from what it hears
             if d in raw:
                 self.unheard.pop((board, d), None)
             else:
                 self.unheard.setdefault((board, d), now)
         heard = {d: r for d, r in heard.items() if self.rest.get((board, d), 0) <= now}
+        def worth(d):
+            """To rank by. Many poor links score 0 alike: then the one with the most lone blips is worst, then the faintest."""
+            return self._st(board, d).score(), -self._st(board, d).lone_share(), raw_rssi.get(d) or -100, d
         for d in sorted(pinned - set(linked)):   # your picks first: on every board that hears them
             if len(linked) < slots:
                 self.asked[(board, d)] = now
                 return ('poke', d)
             free = [x for x in linked if x not in pinned]
             if free:
-                return ('unpoke', min(free, key=lambda x: self._st(board, x).score()))
+                return ('unpoke', min(free, key=worth))
         cands = {d for d, r in heard.items() if r is not None and r > MIN_RSSI}
         score = lambda d: self._st(board, d).score()
         tr = self.trial.get(board)
@@ -158,9 +161,9 @@ class LinkPicker:
         if len(linked) > slots:                  # a slot is wanted back (a board to link to): the worst device goes
             over = [d for d in linked if d not in pinned]
             if over:
-                return self._drop(board, min(over, key=score), now)
+                return self._drop(board, min(over, key=worth), now)
         if len(linked) < slots:                  # a free slot: filled now, the best candidate
-            fresh = sorted(cands - set(linked), key=lambda d: (-score(d), -(heard.get(d) or -100)))
+            fresh = sorted(cands - set(linked), key=worth, reverse=True)
             if fresh:
                 if not tr:
                     self.trial[board] = (fresh[0], now)
@@ -175,8 +178,8 @@ class LinkPicker:
             self.trial.pop(board, None)
             keepers = [d for d in linked if d != tr[0] and d not in pinned]
             if len(keepers) >= slots - 1 and cands - set(linked):   # someone else is waiting for the slot
-                worst = min(keepers, key=score)
-                if score(tr[0]) > score(worst):
+                worst = min(keepers, key=worth)
+                if worth(tr[0]) > worth(worst):
                     return self._drop(board, worst, now)   # the new one stays, the worst goes
                 return self._drop(board, tr[0], now)
             return None                          # room enough: it simply stays
@@ -187,12 +190,12 @@ class LinkPicker:
         dead = [d for d in linked if d not in pinned and now - self.unheard.get((board, d), now) >= UNHEARD_S
                 and self._st(board, d).dead > 300]
         if dead:
-            return ('unpoke', dead[0])
+            return ('unpoke', min(dead))
         # full: free the worst sure keeper for a trial now and then (one slot explores)
         untried = [d for d in cands - set(linked) if self._st(board, d).tried < 3]
         sure = [d for d in linked if self._st(board, d).sure() and d not in pinned]
         if untried and sure:
-            worst = min(sure, key=score)
+            worst = min(sure, key=worth)
             best_new = max(score(d) for d in untried)
             if score(worst) < max(best_new, 0.2):
                 return self._drop(board, worst, now)

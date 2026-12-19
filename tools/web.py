@@ -38,6 +38,7 @@ import subprocess
 
 import espectre_prior
 import actlog
+import busy
 from activity import BASE, LABELS, LITE_LABELS, Activities, label_info
 from analyze import MAX_APS, MotionDetector, open_port, parse_line
 from breathing import Breathing
@@ -3658,6 +3659,8 @@ class Dashboard:
                 'failed': 'never confirmed the command (older firmware? reflash it)',
                 'error': f"command refused by the hub ({c['detail']})"}[st], 'sat:' + mac, important=st != 'done')
 
+    pages = 0                                    # live pages open now (_events)
+
     def tick(self):
         """Once a second from a timer, so the light still goes off when no data
         comes, and the board keeps hearing that a device link sees motion."""
@@ -6187,6 +6190,7 @@ def make_handler(dash, allowed_hosts):
             self.end_headers()
             self.close_connection = True
             next_slow = next_debug = 0.0
+            dash.pages += 1
             try:
                 while True:
                     now = time.monotonic()
@@ -6209,6 +6213,8 @@ def make_handler(dash, allowed_hosts):
                     time.sleep(FAST_S)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
+            finally:
+                dash.pages -= 1
 
         def do_POST(self):
             if not self._host_ok():
@@ -6302,9 +6308,10 @@ class LagQueue(queue.Queue):
 
     def __init__(self):
         super().__init__()
-        self.dropped = 0
+        self.dropped = self.n_in = 0
 
     def put(self, item, block=True, timeout=None):
+        self.n_in += 1
         line = item[1] if isinstance(item, tuple) else item
         if isinstance(line, str) and self.qsize() > self.LIMIT:
             body = line[19:] if line.startswith('@') else line      # '@<mac>,' tagged: another board's
@@ -6445,9 +6452,19 @@ def main():
     srv = serve(dash, a.host, a.port, only_from=INGRESS_PROXY if a.ingress else None)
 
     def ticker():
-        said, said_at = 0, 0.0
+        said, said_at, looked = 0, 0.0, -1e9
+
+        def look():                              # why it can't keep up, in the log
+            n = q.n_in
+            t = time.monotonic()
+            got = busy.sample()
+            print(f"{busy.words(got)} ({(q.n_in - n) / (time.monotonic() - t):.0f} lines/s in, {q.qsize()} waiting, "
+                  f"{dash.pages} page(s) open)", flush=True)
         while True:
             time.sleep(1.0)
+            if q.qsize() > q.LIMIT // 4 and time.monotonic() - looked > 600:
+                looked = time.monotonic()
+                threading.Thread(target=look, daemon=True, name='busy').start()
             if q.dropped > said and time.monotonic() - said_at > 60:
                 print(f"Falling behind: skipped {q.dropped - said} CSI lines to keep up "
                       f"({q.qsize()} waiting)", flush=True)
