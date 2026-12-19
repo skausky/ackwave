@@ -141,7 +141,7 @@ The Null frame's sender address is **made up**, not the board's own MAC. The ESP
 
 Half the pokes go to access points and half to the devices you chose, so devices never cost the router any ACKs. The access-point half is split over the APs of your network, so a far AP that rarely answers costs the router ACKs: learning a second AP at -82 dBm once dropped the router from 97 to 43 ACK/s. So an AP leaves the rotation when its beacons average below -80 dBm (it rejoins above -77), when it is more than 15 dB weaker than the strongest AP (`far`), or when it answers under 20 % of a 50-poke window. A silent AP still gets 1 poke in 50 so it can come back, and if every AP on the channel is out, the strongest is poked anyway, so a single far router works as before. Each AP's state is printed in the `GATE` line every 5 s.
 
-> Only point this at your own router (or your own outbuildings, e.g. a guest house). The firmware pokes only access points whose network name (SSID) matches the one you chose.
+> Only point this at your own router (or one in your own garage or shed). The firmware pokes only access points whose network name (SSID) matches the one you chose.
 
 ## Architecture
 
