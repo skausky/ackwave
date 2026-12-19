@@ -75,10 +75,14 @@ def _blur(img, r):
     """Box blur of r cells, twice (about a Gaussian)."""
     if r < 1:
         return img
-    k = np.ones(2 * r + 1) / (2 * r + 1)
+    n = 2 * r + 1
     for _ in range(2):
-        img = np.apply_along_axis(lambda v: np.convolve(np.pad(v, r, mode='edge'), k, 'valid'), 1, img)
-        img = np.apply_along_axis(lambda v: np.convolve(np.pad(v, r, mode='edge'), k, 'valid'), 0, img)
+        for ax in (1, 0):                            # running sums: the same numbers as a convolution, ~20x sooner
+            pad = [(0, 0), (0, 0)]
+            pad[ax] = (r + 1, r)
+            c = np.cumsum(np.pad(img, pad, mode='edge'), axis=ax)
+            hi, lo = (c[:, n:], c[:, :-n]) if ax else (c[n:], c[:-n])
+            img = np.maximum(0.0, (hi - lo) / n)
     return img
 
 
@@ -96,6 +100,9 @@ class Person:
                     speed=round(self.speed, 2), heading=None if self.heading is None else round(self.heading, 2))
 
 
+SOLO_S = 3.0                      # s: boards that see movement this close together see the same one
+SOLO_R = 5.3                      # m (17 ft): how far from the loudest board people were, two thirds of the time, when
+                                  # two or more boards placed them (19 h of one house, 2026-12-18)
 CLOUD_CS = 0.5                    # the likelihood as the page gets it: half-metre squares
 
 
@@ -139,6 +146,7 @@ class Tracker:
         self.next_id = 0
         self.at = None
         self.grid = None
+        self.saw, self.solo = {}, None    # _who()
         self.near = None                  # dict(key, t): the end the motion is at
         self.model_err = MODEL_ERR        # the circle's floor: the walk check's measured error once there is one
 
@@ -209,6 +217,7 @@ class Tracker:
             obs.append(dict(a=self.excess(ln['key'], ln['level'], t), ends=ln['ends'], key=ln['key'],
                             end_keys=ln.get('end_keys', ())))
         self.base_at = t
+        self._who(obs, t)
         self._near(obs, t)
         if area is None:
             self._router_shared(obs)
@@ -383,6 +392,17 @@ class Tracker:
             p.speed = 0.6 * p.speed + 0.4 * min(sp, 4.0)
             if math.hypot(dx, dy) > 0.4:
                 p.heading = math.atan2(dy, dx)
+
+    def _who(self, obs, t):
+        """solo: the board that alone has seen the movement of the last SOLO_S seconds, else None.
+        All its lines end at it, so they can't tell where around it someone is. Nothing new seen
+        (a person held still): as it was."""
+        for o in obs:
+            if o['a'] >= 0.6:
+                self.saw[o['key'].split('>')[0] if '>' in o['key'] else 'hub'] = t
+        self.saw = {b: at for b, at in self.saw.items() if t - at <= SOLO_S}
+        if self.saw:
+            self.solo = next(iter(self.saw)) if len(self.saw) == 1 else None
 
     @staticmethod
     def _router_shared(obs):

@@ -1062,6 +1062,28 @@ def same_for_less(d):
             open(path, 'w').write(old)
 
 
+def solo_on_the_radar():
+    """One board alone saw it: the radar gets a wide area around that board, never a spot."""
+    import types
+
+    import track
+    import web
+    k = 'sat:aa'
+    ps = [track.Person(1, 5.0), track.Person(2, 6.0)]
+    for p in ps:
+        p.est = dict(x=9.0, y=9.0, r=1.2)
+    tr = types.SimpleNamespace(at=6.0, people=ps, grid=None, model_err=1.2, solo=k)
+    d = types.SimpleNamespace(tracker=tr, _layout=lambda: dict(nodes=[dict(key=k, x=2.0, y=3.0)]))
+    d._solo_spot = lambda people: web.Dashboard._solo_spot(d, people)
+    got = web.Dashboard._contacts(d)
+    assert len(got) == 1 and (got[0]['x'], got[0]['y'], got[0]['r'], got[0]['around'], got[0]['id']) == (2.0, 3.0, track.SOLO_R, k, 2), got
+    ps[0].est['by'] = 'line'                             # one line stands out: along that one, as before
+    assert d._solo_spot(ps) is None
+    ps[0].est.pop('by'); tr.solo = None
+    d._contacts_at = -1
+    assert len(web.Dashboard._contacts(d)) == 2
+
+
 def busy_words():
     """What keeps the dashboard busy is named, by the time each thread used."""
     import threading
@@ -1142,6 +1164,7 @@ def pages_and_debug(tmp):
     line_fix()
     busy_words()
     same_for_less(d)
+    solo_on_the_radar()
     assert sl['thresholds']['on_short'] == 2.8 and sl['thresholds']['short_gate'] == 1.2
     assert set(sl['today']) == {'periods', 'blips', 'motion_s'}
     import web as webmod

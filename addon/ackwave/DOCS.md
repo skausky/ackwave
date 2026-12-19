@@ -6,7 +6,8 @@ anywhere on any power. The page is only reachable through Home Assistant
 (its login), never directly on your network.
 
 It opens on the simple app: **Now** (a heat map of where people are, at true scale, over
-your own house photo if you add one), History, Alerts, Teach and Setup. *Console* at the top
+your own house photo if you add one; a faint, even area means only one board saw the
+movement), History, Alerts, Teach and Setup. *Console* at the top
 opens the full dashboard; Setup > Display picks which one opens first on this device. The
 theme follows Home Assistant's.
 

@@ -52,7 +52,7 @@ from stats import Sessions, summarize
 from doppler import FREQS, LOW_HZ, Doppler
 from light import Light, http_call
 from notify import Notify, pushover_call
-from track import End, Tracker, cloud, in_zone
+from track import SOLO_R, End, Tracker, cloud, in_zone
 import visits as visits_mod
 import insights
 import sounds
@@ -1895,8 +1895,10 @@ class Dashboard:
         self._track_log(now, lv)
         if len(lv) >= 3 and max(lv.values()) >= 0.8 and (not self.snaps or now - self.snaps[-1]['t'] >= 3):
             self.snaps.append(dict(t=round(now, 1), links=lv))   # someone moving: a moment to fit routers on
-        self.hot.add(now, [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line')
-                           for p in self.tracker.people if p.est], self.tracker.model_err)
+        ppl = [p for p in self.tracker.people if p.est]
+        solo = self._solo_spot(ppl)                      # the heat map counts it as a wide guess, not as a spot
+        self.hot.add(now, [(*solo[0], math.hypot(SOLO_R, self.tracker.model_err), False)] if solo else
+                     [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line') for p in ppl], self.tracker.model_err)
         zones = m.get('zones', [])
         near = self.tracker.near['key'] if self.tracker.near else None
         for z in zones:
@@ -2740,6 +2742,15 @@ class Dashboard:
         side, text = wires.headline(view)
         return dict(view, side=side, headline=text)
 
+    def _solo_spot(self, people):
+        """((x, y) of the board, which person was seen last) when one board alone sees the movement and
+        none of its lines stands out (_line_fix: then it is along that one), else None."""
+        k = self.tracker.solo
+        if not k or not people or any(p.est.get('by') == 'line' for p in people):
+            return None
+        at = (0.0, 0.0) if k == 'hub' else next(((n['x'], n['y']) for n in self._layout().get('nodes', []) if n['key'] == k), None)
+        return at and (at, max(range(len(people)), key=lambda i: people[i].seen))
+
     def _contacts(self):
         """The radar's contacts: each person as _people() has them, with the cloud of
         where they may be and how long ago they were last placed. Made once per
@@ -2749,6 +2760,11 @@ class Dashboard:
             self._contacts_at = tr.at
             self._contacts_v = [dict(p.view(), cloud=cloud(p, tr.grid, tr.model_err),
                                      age=r2(max(0.0, (tr.at or 0) - p.seen))) for p in tr.people if p.est]
+            got = self._solo_spot([p for p in tr.people if p.est])
+            if got:                                      # one board alone: around it, no closer than that
+                at, i = got
+                self._contacts_v = [dict(self._contacts_v[i], x=r2(at[0]), y=r2(at[1]), r=SOLO_R, speed=0.0, heading=None,
+                                         cloud=None, around=tr.solo)]
         return self._contacts_v
 
     def _people(self):

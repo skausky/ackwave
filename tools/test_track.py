@@ -11,6 +11,45 @@ import track as T0  # noqa: E402
 from track import End, Tracker, cloud, in_zone, sensitivity  # noqa: E402
 
 
+def blur_is_a_blur():
+    """The fast blur is the plain one: each cell the mean of its neighbours, twice, edges held."""
+    import numpy as np
+    import track
+    img = np.random.default_rng(1).random((23, 31)) ** 8
+    for r in (1, 2, 5):
+        want, k = img, np.ones(2 * r + 1) / (2 * r + 1)
+        for _ in range(2):
+            for ax in (1, 0):
+                want = np.apply_along_axis(lambda v: np.convolve(np.pad(v, r, mode='edge'), k, 'valid'), ax, want)
+        got = track._blur(img, r)
+        assert got.shape == img.shape and np.allclose(got, want, atol=1e-12) and (got >= 0).all(), r
+
+
+def one_board_alone():
+    """Movement only one board sees is around that board, not on a spot; as soon as a second
+    board sees it too, it is a place again."""
+    import track
+    A, B, H = track.End(5, 0), track.End(0, 5), track.End(0, 0)
+    ends = {'sat:a>hub': (A, H), 'sat:a>sat:b': (A, B), 'sat:b>hub': (B, H)}
+    tr = track.Tracker()
+    t = [100.0]
+
+    def run(n, **up):
+        for _ in range(n):
+            tr.step([dict(key=k, ends=[e], level=up.get(k[4], 0.1)) for k, e in ends.items()], t[0])
+            t[0] += 0.5
+    run(20)
+    assert tr.solo is None
+    run(10, a=1.6)
+    assert tr.solo == 'sat:a' and tr.people, tr.solo
+    run(3, a=1.6, b=1.6)
+    assert tr.solo is None
+    run(5, a=1.6)                                        # b a moment ago: still the same movement
+    assert tr.solo is None
+    run(6, a=1.6)
+    assert tr.solo == 'sat:a'
+
+
 def main():
     hub, a, b, r = End(0, 0), End(6, 0), End(0, 6), End(6, 6)
     pairs = {'h>a': (hub, a), 'h>b': (hub, b), 'a>b': (a, b), 'h>r': (hub, r), 'a>r': (a, r), 'b>r': (b, r)}
@@ -204,4 +243,6 @@ def main():
 
 
 if __name__ == '__main__':
+    blur_is_a_blur()
+    one_board_alone()
     main()

@@ -57,7 +57,7 @@ Sessions from both `gui` and `record` are saved to `sessions/` in the project fo
 
 **The simple app opens first:** `./csi web` (or ackwave in Home Assistant's sidebar) shows five screens, made for a phone.
 
-- **Now:** who is moving and where, as a heat map over your layout at true scale. The heat is the tracker's own likelihood for every half metre, widened by its measured error: a small bright spot means it knows, a wide glow means it can't tell more exactly. *Today* and *7 days* show where time was spent. **House photo** puts an aerial photo or floor plan under it in three steps (pick, scale, line up two boards); it is stored on the Pi, dimmed so the heat stays readable.
+- **Now:** who is moving and where, as a heat map over your layout at true scale. The heat is the tracker's own likelihood for every half metre, widened by its measured error: a small bright spot means it knows, a wide glow means it can't tell more exactly. Movement only one board sees is a faint, even area around that board: it takes two to tell where. Zoom with the buttons, a pinch or the wheel. *Today* and *7 days* show where time was spent. **House photo** puts an aerial photo or floor plan under it in three steps (pick, scale, line up two boards); it is stored on the Pi, dimmed so the heat stays readable.
 - **History:** each day's movement per sensor, and last night in a few lines.
 - **Alerts:** make and change alerts, away, mute and quiet hours, phone messages and a smart plug.
 - **Teach:** one guided run teaches every board at once, without a camera. It is scored on a round it hasn't seen, and a model that fails its test is not used.

@@ -2,6 +2,7 @@
 // (boards, routers, areas, floor plan). Look only, nothing can be moved here.
 //   Live   the Pi's own likelihood for every half metre (track.py cloud: widened by its measured
 //          error), with an afterglow of some seconds. Wide heat = it can't tell more exactly.
+//          Seen by one board alone: a faint even area around it.
 //   Today / 7 days   where people were placed, by time spent (tools/hotspots.py)
 // Nothing is drawn that wasn't measured: no sweep, and a movement with no known spot is a
 // dashed ring around the board that saw it, not heat.
@@ -159,6 +160,7 @@
     const now = Date.now();
     people = got || []; peopleAt = now;
     for (const p of people) {
+      if (p.around) continue;                         // around a board: not a spot someone walked to
       const tr = trails.get(p.id) || [];
       const q = tr[tr.length - 1];
       if (!q || q.x !== p.x || q.y !== p.y) tr.push({ x: p.x, y: p.y, t: now });
@@ -170,7 +172,10 @@
     for (const p of people) {
       if (p.age > 1.5) continue;                      // only kept on a little longer: it fades
       const c = p.cloud;
-      if (c) heat(c.x, c.y, c.cs, c.rows[0].length, c.rows.length, (a, b) => (c.rows[b].charCodeAt(a) - 48) / 9);
+      if (p.around) {                                 // one board alone saw it: an even, faint area, brightest nowhere
+        const n = 2 * Math.ceil(p.r / 0.5) + 3, o = n * 0.25;
+        heat(p.x - o, p.y - o, 0.5, n, n, (a, b) => 0.3 * Math.min(1, Math.max(0, (p.r - Math.hypot((a + 0.5) * 0.5 - o, (b + 0.5) * 0.5 - o)) / 1.5)));
+      } else if (c) heat(c.x, c.y, c.cs, c.rows[0].length, c.rows.length, (a, b) => (c.rows[b].charCodeAt(a) - 48) / 9);
       else { const n = 2 * Math.ceil(p.r * 2 / 0.5) + 1, s = p.r / 1.515, o = n * 0.25; heat(p.x - o, p.y - o, 0.5, n, n, (a, b) => Math.exp(-(((a + 0.5) * 0.5 - o) ** 2 + ((b + 0.5) * 0.5 - o) ** 2) / (2 * s * s))); }
     }
     kick();
@@ -249,7 +254,7 @@
         ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
         // no mark in the middle: the person is somewhere in the circle, not at its centre
         if (p.heading !== null && p.speed > 0.25 && p.r <= VAGUE_M) { ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(x + 10 * Math.cos(p.heading), y + 10 * Math.sin(p.heading)); ctx.lineTo(x + 24 * Math.cos(p.heading), y + 24 * Math.sin(p.heading)); ctx.stroke(); }
-        label(`Somewhere in here${placed.length > 1 ? ` (${placed.indexOf(p) + 1})` : ''}`, x, y - r - 9 > 8 ? y - r - 9 : Math.min(V.H - 34, y + r + 9), { align: 'center' });
+        label(`${p.around ? 'Somewhere around here' : 'Somewhere in here'}${placed.length > 1 ? ` (${placed.indexOf(p) + 1})` : ''}`, x, y - r - 9 > 8 ? y - r - 9 : Math.min(V.H - 34, y + r + 9), { align: 'center' });
         ctx.globalAlpha = 1;
       }
       for (const p of truth || []) { ctx.strokeStyle = '#4fd6cf'; ctx.lineWidth = 2; ctx.strokeRect(X(p.x) - 5, Y(p.y) - 5, 10, 10); label('real (simulated)', X(p.x) + 10, Y(p.y) + 12, { size: 11, color: '#4fd6cf' }); }
@@ -287,6 +292,7 @@
     if (people.length && Date.now() - peopleAt < 5000) {
       return people.map((p, i) => {
         const [k, d] = at_.map(([kk, b]) => [kk, Math.hypot(b.x - p.x, b.y - p.y)]).sort((a, b) => a[1] - b[1])[0];
+        if (p.around) return [`Around ${(st[p.around] && st[p.around].name) || 'the hub'}, within about ${len(p.r)}`, 'Only this sensor sees it. Two are needed to tell where.'];
         if (p.r > LOST_M) return ['Someone is moving', 'Where exactly isn\'t known: the links don\'t agree on a place.'];
         const who = people.length > 1 ? `Estimate ${i + 1}` : 'Estimate';
         if (off_(p) > VAGUE_M) return [`${who}: somewhere around ${(st[k] && st[k].name) || 'the hub'}`, `give or take ${len(off_(p))}${p.age > 1.5 ? ', just lost' : ''}`];
