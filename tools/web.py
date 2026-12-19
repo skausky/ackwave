@@ -1896,8 +1896,9 @@ class Dashboard:
         if len(lv) >= 3 and max(lv.values()) >= 0.8 and (not self.snaps or now - self.snaps[-1]['t'] >= 3):
             self.snaps.append(dict(t=round(now, 1), links=lv))   # someone moving: a moment to fit routers on
         ppl = [p for p in self.tracker.people if p.est]
+        far = self._far_spot() if ppl else None
         solo = self._solo_spot(ppl)                      # the heat map counts it as a wide guess, not as a spot
-        self.hot.add(now, [(*solo[0], math.hypot(SOLO_R, self.tracker.model_err), False)] if solo else
+        self.hot.add(now, [(far['x'], far['y'], far['r'], True)] if far else [(*solo[0], math.hypot(SOLO_R, self.tracker.model_err), False)] if solo else
                      [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line') for p in ppl], self.tracker.model_err)
         zones = m.get('zones', [])
         near = self.tracker.near['key'] if self.tracker.near else None
@@ -2751,6 +2752,26 @@ class Dashboard:
         at = (0.0, 0.0) if k == 'hub' else next(((n['x'], n['y']) for n in self._layout().get('nodes', []) if n['key'] == k), None)
         return at and (at, max(range(len(people)), key=lambda i: people[i].seen))
 
+    def _far_spot(self):
+        """The contact for movement in (or towards) the watched zone, when the lines into it say so
+        (track.over_there), else None: around the router it is by, or the whole zone, evenly."""
+        m, tr = self._layout(), self.tracker
+        z = next((z for z in m.get('zones', []) if z.get('watch') and 'w' in z), None)
+        if not z or tr.at is None:
+            return None
+        nodes = {n['key']: n for n in m.get('nodes', []) if isinstance(n.get('x'), (int, float)) and in_zone(z, n['x'], n['y'])
+                 and not n['key'].startswith('sat:')}
+        got = tr.over_there(nodes)
+        if not got:
+            return None
+        end, boards, ends = got
+        c = dict(id=-1, r=SOLO_R, speed=0.0, heading=None, cloud=None, zone=z.get('name') or 'the watched area', seen_by=boards,
+                 to=[nodes[e].get('name') or 'a router' for e in ends],
+                 age=r2(max(0.0, tr.at - max(at for k, at in tr.lines.items() if k[1] in ends))))
+        if end:
+            return dict(c, x=r2(nodes[end]['x']), y=r2(nodes[end]['y']), around=end)
+        return dict(c, x=r2(z['x'] + z['w'] / 2), y=r2(z['y'] + z['h'] / 2), area=[r2(z[k]) for k in 'xywh'])
+
     def _contacts(self):
         """The radar's contacts: each person as _people() has them, with the cloud of
         where they may be and how long ago they were last placed. Made once per
@@ -2760,8 +2781,11 @@ class Dashboard:
             self._contacts_at = tr.at
             self._contacts_v = [dict(p.view(), cloud=cloud(p, tr.grid, tr.model_err),
                                      age=r2(max(0.0, (tr.at or 0) - p.seen))) for p in tr.people if p.est]
+            far = self._far_spot()
             got = self._solo_spot([p for p in tr.people if p.est])
-            if got:                                      # one board alone: around it, no closer than that
+            if far:                                      # in the watched zone: that, not a dot on your side
+                self._contacts_v = [far]
+            elif got:                                    # one board alone: around it, no closer than that
                 at, i = got
                 self._contacts_v = [dict(self._contacts_v[i], x=r2(at[0]), y=r2(at[1]), r=SOLO_R, speed=0.0, heading=None,
                                          cloud=None, around=tr.solo)]

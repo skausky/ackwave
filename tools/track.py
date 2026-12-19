@@ -147,6 +147,7 @@ class Tracker:
         self.at = None
         self.grid = None
         self.saw, self.solo = {}, None    # _who()
+        self.lines = {}                   # (board end, other end) -> when that line last reacted (_who)
         self.near = None                  # dict(key, t): the end the motion is at
         self.model_err = MODEL_ERR        # the circle's floor: the walk check's measured error once there is one
 
@@ -399,10 +400,34 @@ class Tracker:
         (a person held still): as it was."""
         for o in obs:
             if o['a'] >= 0.6:
+                if len(o.get('end_keys') or ()) == 2:
+                    self.lines[tuple(o['end_keys'])] = t
                 self.saw[o['key'].split('>')[0] if '>' in o['key'] else 'hub'] = t
         self.saw = {b: at for b, at in self.saw.items() if t - at <= SOLO_S}
+        self.lines = {k: at for k, at in self.lines.items() if t - at <= SOLO_S}
         if self.saw:
             self.solo = next(iter(self.saw)) if len(self.saw) == 1 else None
+
+    def over_there(self, ends):
+        """Movement on the far side: ends = the routers and devices in the watched zone. Returns
+        (the far end it is by or None, the boards that see it, their far ends), or None.
+        By an end: two or more boards react on their lines to it and nothing of your side does, or it
+        is the one hot end (_near). Otherwise, when only lines into the zone react: somewhere along
+        them, in the zone or on the way, for next to a board its other lines would react too."""
+        far = {k: at for k, at in self.lines.items() if k[1] in ends and k[0] not in ends}
+        if not far:
+            return None
+        by = {}
+        for b, e in far:
+            by.setdefault(e, set()).add(b)
+        near = self.near['key'] if self.near else None
+        if near in by:
+            return near, sorted(by[near]), [near]
+        if len(far) < len(self.lines):
+            return None
+        e = max(sorted(by), key=lambda k: len(by[k]))
+        boards = sorted({b for b, _e in far})
+        return (e, sorted(by[e]), [e]) if len(by[e]) >= 2 else (None, boards, sorted(by))
 
     @staticmethod
     def _router_shared(obs):

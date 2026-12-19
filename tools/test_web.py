@@ -1075,6 +1075,7 @@ def solo_on_the_radar():
     tr = types.SimpleNamespace(at=6.0, people=ps, grid=None, model_err=1.2, solo=k)
     d = types.SimpleNamespace(tracker=tr, _layout=lambda: dict(nodes=[dict(key=k, x=2.0, y=3.0)]))
     d._solo_spot = lambda people: web.Dashboard._solo_spot(d, people)
+    d._far_spot = lambda: web.Dashboard._far_spot(d)
     got = web.Dashboard._contacts(d)
     assert len(got) == 1 and (got[0]['x'], got[0]['y'], got[0]['r'], got[0]['around'], got[0]['id']) == (2.0, 3.0, track.SOLO_R, k, 2), got
     ps[0].est['by'] = 'line'                             # one line stands out: along that one, as before
@@ -1082,6 +1083,18 @@ def solo_on_the_radar():
     ps[0].est.pop('by'); tr.solo = None
     d._contacts_at = -1
     assert len(web.Dashboard._contacts(d)) == 2
+    # the lines into the watched zone alone: the zone, then the router two boards agree on
+    z = dict(id='z', name='Watched house', x=-5.0, y=-20.0, w=10.0, h=8.0, watch=True)
+    d._layout = lambda: dict(zones=[z], nodes=[dict(key=k, x=2.0, y=3.0), dict(key='r:1', name='Router 1', x=1.0, y=-15.0)])
+    tr.over_there = lambda ends: track.Tracker.over_there(tr, ends)
+    tr.near, tr.lines = None, {(k, 'r:1'): 6.0}
+    d._contacts_at = -1
+    got = web.Dashboard._contacts(d)
+    assert len(got) == 1 and got[0]['area'] == [-5.0, -20.0, 10.0, 8.0] and got[0]['to'] == ['Router 1'], got
+    tr.lines[('hub', 'r:1')] = 6.0
+    d._contacts_at = -1
+    got = web.Dashboard._contacts(d)
+    assert got[0]['around'] == 'r:1' and (got[0]['x'], got[0]['y']) == (1.0, -15.0) and 'area' not in got[0], got
 
 
 def busy_words():

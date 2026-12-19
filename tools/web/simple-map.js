@@ -8,7 +8,7 @@
 // dashed ring around the board that saw it, not heat.
 (() => {
   'use strict';
-  const FT = 0.3048, GLOW_S = 7, TRAIL_S = 45, JUMP_M = 3, VAGUE_M = 3, CELL = 0.25;
+  const FT = 0.3048, GLOW_S = 7, TRAIL_S = 45, JUMP_M = 3, VAGUE_M = 3, CELL = 0.25, GRID_M = 6;
   // A spot is never claimed closer than this: beside a radar that measures distance (2026-12-18) the
   // estimate was off by 5.4 ft half of the time.
   const SURE_M = 1.65, off_ = (p) => Math.max(SURE_M, p.r), LOST_M = 6;   // past LOST_M either way it isn't a place any more: said so, not drawn
@@ -73,14 +73,17 @@
     const W = cv.clientWidth, H = cv.clientHeight, dpr = Math.min(2, window.devicePixelRatio || 1);
     if (!W || !H) return false;
     if (V && V.W === W && V.H === H && V.dpr === dpr) return true;
-    const pts = [...spots().values()], xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), pad = 2.2;   // (the tracker looks 2 m past the outermost)
+    const zs = (m.zones || []).filter((z) => z.watch && Number.isFinite(z.w));          // the watched house is always in it
+    const pts = [...spots().values(), ...zs.flatMap((z) => [{ x: z.x, y: z.y }, { x: z.x + z.w, y: z.y + z.h }])], xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), pad = 2.2;   // (the tracker looks 2 m past the outermost)
     const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
     const s = Math.min(W / (x1 - x0), H / (y1 - y0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-    // a (auto scale), cx, cy, g0x, g0y: the automatic frame. The heat's grid stays on it, whatever you zoom to
-    V = { W, H, dpr, a: s, cx, cy, g0x: cx - W / 2 / s, g0y: cy - H / 2 / s };
+    // a (auto scale), cx, cy: the automatic frame. The heat's grid (from g0x, g0y) reaches GRID_M past it on
+    // every side and stays there whatever you zoom to, so no heat is cut off when you zoom out
+    const gwM = W / s + 2 * GRID_M, ghM = H / s + 2 * GRID_M;
+    V = { W, H, dpr, a: s, cx, cy, g0x: cx - gwM / 2, g0y: cy - ghM / 2 };
     cv.width = W * dpr; cv.height = H * dpr;
-    V.cell = Math.max(CELL, Math.sqrt((W / s) * (H / s) / 20000));       // a big property: coarser heat, the same work
-    V.gw = Math.ceil(W / s / V.cell); V.gh = Math.ceil(H / s / V.cell); buf = new Float32Array(V.gw * V.gh);
+    V.cell = Math.max(CELL, Math.sqrt(gwM * ghM / 20000));       // a big property: coarser heat, the same work
+    V.gw = Math.ceil(gwM / V.cell); V.gh = Math.ceil(ghM / V.cell); buf = new Float32Array(V.gw * V.gh);
     look();
     return true;
   }
@@ -160,7 +163,7 @@
     const now = Date.now();
     people = got || []; peopleAt = now;
     for (const p of people) {
-      if (p.around) continue;                         // around a board: not a spot someone walked to
+      if (p.around || p.area) continue;                         // around a board: not a spot someone walked to
       const tr = trails.get(p.id) || [];
       const q = tr[tr.length - 1];
       if (!q || q.x !== p.x || q.y !== p.y) tr.push({ x: p.x, y: p.y, t: now });
@@ -172,7 +175,10 @@
     for (const p of people) {
       if (p.age > 1.5) continue;                      // only kept on a little longer: it fades
       const c = p.cloud;
-      if (p.around) {                                 // one board alone saw it: an even, faint area, brightest nowhere
+      if (p.area) {                                   // somewhere in the zone: all of it, evenly and faintly
+        const [zx, zy, zw, zh] = p.area, w = Math.ceil(zw / 0.5), h = Math.ceil(zh / 0.5);
+        heat(zx, zy, 0.5, w, h, () => 0.3);
+      } else if (p.around) {                          // one board alone saw it: an even, faint area, brightest nowhere
         const n = 2 * Math.ceil(p.r / 0.5) + 3, o = n * 0.25;
         heat(p.x - o, p.y - o, 0.5, n, n, (a, b) => 0.3 * Math.min(1, Math.max(0, (p.r - Math.hypot((a + 0.5) * 0.5 - o, (b + 0.5) * 0.5 - o)) / 1.5)));
       } else if (c) heat(c.x, c.y, c.cs, c.rows[0].length, c.rows.length, (a, b) => (c.rows[b].charCodeAt(a) - 48) / 9);
@@ -251,6 +257,12 @@
       for (const p of placed) {
         const x = X(p.x), y = Y(p.y), r = Math.max(14, off_(p) * V.s);
         ctx.globalAlpha = p.age > 1.5 ? 0.5 : 1; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+        if (p.area) {
+          const [zx, zy, zw, zh] = p.area;
+          ctx.setLineDash([4, 4]); ctx.strokeRect(X(zx), Y(zy), zw * V.s, zh * V.s); ctx.setLineDash([]);
+          label('In here or on the way', x, y, { align: 'center' }); ctx.globalAlpha = 1;
+          continue;
+        }
         ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
         // no mark in the middle: the person is somewhere in the circle, not at its centre
         if (p.heading !== null && p.speed > 0.25 && p.r <= VAGUE_M) { ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(x + 10 * Math.cos(p.heading), y + 10 * Math.sin(p.heading)); ctx.lineTo(x + 24 * Math.cos(p.heading), y + 24 * Math.sin(p.heading)); ctx.stroke(); }
@@ -292,6 +304,11 @@
     if (people.length && Date.now() - peopleAt < 5000) {
       return people.map((p, i) => {
         const [k, d] = at_.map(([kk, b]) => [kk, Math.hypot(b.x - p.x, b.y - p.y)]).sort((a, b) => a[1] - b[1])[0];
+        if (p.zone) {
+          const by = window.Ack.list(p.seen_by.map((k) => (st[k] && st[k].name) || 'the hub')), to = window.Ack.list(p.to);
+          return p.area ? [`Movement in ${p.zone}, or on the way to it`, `Only the line from ${by} to ${to} sees it.`]
+            : [`Movement in ${p.zone}, by ${to}`, `Seen by ${by}, within about ${len(p.r)}.`];
+        }
         if (p.around) return [`Around ${(st[p.around] && st[p.around].name) || 'the hub'}, within about ${len(p.r)}`, 'Only this sensor sees it. Two are needed to tell where.'];
         if (p.r > LOST_M) return ['Someone is moving', 'Where exactly isn\'t known: the links don\'t agree on a place.'];
         const who = people.length > 1 ? `Estimate ${i + 1}` : 'Estimate';

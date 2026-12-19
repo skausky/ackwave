@@ -11,6 +11,27 @@ import track as T0  # noqa: E402
 from track import End, Tracker, cloud, in_zone, sensitivity  # noqa: E402
 
 
+def far_side():
+    """Only lines into the watched zone react: it is over there, by the router two boards agree on;
+    a line of your own side reacting too: not said to be over there."""
+    import track
+    P = {'hub': (0, 0), 'sat:a': (5, 0), 'sat:b': (0, 5), 'r:1': (2, -20), 'r:2': (-6, -18)}
+    L = [('hub', 'r:1'), ('sat:a', 'r:1'), ('sat:b', 'r:1'), ('sat:a', 'r:2'), ('sat:a', 'sat:b'), ('sat:b', 'hub')]
+    far = {'r:1', 'r:2'}
+
+    def after(*up):
+        tr = track.Tracker()
+        for i in range(40):
+            tr.step([dict(key=f'{a}>{b}', ends=[(track.End(*P[a]), track.End(*P[b]))], end_keys=(a, b),
+                          level=1.6 if i > 25 and (a, b) in up else 0.1) for a, b in L], 100 + i / 2)
+        return tr.over_there(far)
+    assert after() is None
+    assert after(('sat:a', 'r:2')) == (None, ['sat:a'], ['r:2'])
+    assert after(('sat:a', 'r:1'), ('sat:b', 'r:1')) == ('r:1', ['sat:a', 'sat:b'], ['r:1'])
+    assert after(('sat:a', 'r:2'), ('sat:a', 'sat:b')) is None
+    assert after(('sat:a', 'sat:b')) is None
+
+
 def blur_is_a_blur():
     """The fast blur is the plain one: each cell the mean of its neighbours, twice, edges held."""
     import numpy as np
@@ -243,6 +264,7 @@ def main():
 
 
 if __name__ == '__main__':
+    far_side()
     blur_is_a_blur()
     one_board_alone()
     main()
