@@ -1936,3 +1936,6 @@ label.bz-row > span { min-width: 0; padding-top: 1px; }
 .lg-dim, .lg-none { color: var(--muted); } .lg-none, .lg-self { border-style: dashed !important; opacity: .7; }
 .lg-bar { display: block; height: 4px; margin-top: 5px; border-radius: 2px; background: var(--line); overflow: hidden; } .lg-bar i { display: block; height: 100%; background: currentColor; }
 .lg-idle { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; } .lg-idle span, .lg-idle small { display: block; } .lg-idle small { color: var(--muted); }
+
+.act-with { display: grid; gap: 6px; margin-top: 12px; }
+#act-with button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }

@@ -2366,6 +2366,7 @@ function renderActBoards() {
 // learned model's three chances, live
 function renderActNow() {
   if (!slow) return;
+  renderTrainWith();
   const key = teachKey(), { s, b, state } = steadyOf(key);
   const nowS = Date.now() / 1000;
   $('#act-board-name').textContent = boardName(key);
@@ -2467,9 +2468,28 @@ function renderActRec(a) {
   $('#act-saved').textContent = !fresh ? '' : sv.ok ? `Saved: ${actName(sv.label)}, ${sv.windows} samples. Record it again at another time: different days teach it most.`
     : `Nothing usable was recorded for ${actName(sv.label)}. Was the link weak? Try again.`;
 }
+// Which sensors a recording is for: all that are heard, unless you leave some out. One recording,
+// and each sensor learns it from its own signal (they see the same moment from different places)
+let trainOff = [];
+try { trainOff = JSON.parse(localStorage.getItem('ackwave.trainoff')) || []; } catch (e) { /* private mode */ }
+const trainReady = () => ((slow && slow.bstates) || []).filter((b) => !['gone', 'calibrating'].includes(steadyOf(b.key).state));
+const aboOf = (k) => (k === 'hub' ? 'hub' : k.slice(4));
+function renderTrainWith() {
+  const box = $('#act-with'), bs = trainReady(), on = bs.filter((b) => !trainOff.includes(b.key));
+  const sig = JSON.stringify([bs.map((b) => [b.key, b.name]), trainOff]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const set = (v) => { trainOff = v; try { localStorage.setItem('ackwave.trainoff', JSON.stringify(v)); } catch (e) { /* private mode */ } renderTrainWith(); };
+  const chip = (t, sel, f) => el('button', { type: 'button', className: sel ? 'on' : '', 'aria-pressed': String(sel), textContent: t, onclick: f });
+  box.replaceChildren(...(bs.length ? [chip('All', on.length === bs.length, () => set([])),
+    ...bs.map((b) => chip(b.name, !trainOff.includes(b.key), () => set(trainOff.includes(b.key) ? trainOff.filter((k) => k !== b.key) : [...trainOff, b.key])))]
+    : [el('span', { className: 'muted small', textContent: 'No sensor is ready.' })]));
+}
 function trainAct(key) {
   const a = slow && slow.act, l = a && a.labels.find((x) => x.key === key);
-  const c = { cmd: 'train', label: key, abo: a ? a.board : abo };
+  const who = trainReady().filter((b) => !trainOff.includes(b.key)).map((b) => aboOf(b.key));
+  if (!who.length) { toast('Pick at least one sensor that is heard', true); return; }
+  const c = { cmd: 'train', label: key, abo: who };
   if (!l || l.kind !== 'event') c.secs = +$('#act-own-secs').value;
   cmd(c);
   $('#act-train').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -2602,7 +2622,10 @@ $('#act-yes').onclick = () => {
   if (n && n.state && !ACT_STATES[n.state]) cmd({ cmd: 'act_fix', label: n.state, abo: fast.activity.board });
 };
 $('#act-no').onclick = () => { actPicking = true; if (slow) renderActCal(); renderActNow(); };
-$('#act-cancel').onclick = () => cmd({ cmd: 'act_cancel', abo: fast && fast.activity ? fast.activity.board : abo });
+$('#act-cancel').onclick = () => {                     // on every sensor that is recording it, not just the one shown
+  const rec = ((slow && slow.act && slow.act.boards) || []).filter((x) => x.recording).map((x) => x.key);
+  cmd({ cmd: 'act_cancel', abo: rec.length ? rec : fast && fast.activity ? fast.activity.board : abo });
+};
 $('#act-moved').onclick = () => {
   if (confirm('Did you move this board or its router? Movement keeps working; postures (sitting, lying…) need a short new clip of each here.')) cmd({ cmd: 'act_moved' });
 };

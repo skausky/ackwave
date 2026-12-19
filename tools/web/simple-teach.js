@@ -4,9 +4,9 @@
   'use strict';
   const A = window.Ack, { $, el, cmd, ask, toggle, chips, many, changed } = A;
   const root = $('#t-main');
-  let picked = ['empty', 'sitting', 'lying', 'walking'], rounds = 2, beep = true, speak = false, own = [], said = '', mode = '';
-  try { const s = JSON.parse(localStorage.getItem('ackwave.teach')); if (s) { picked = s.picked || picked; rounds = s.rounds || 2; beep = s.beep !== false; speak = !!s.speak; } } catch (e) { /* first visit */ }
-  const keep = () => { try { localStorage.setItem('ackwave.teach', JSON.stringify({ picked, rounds, beep, speak })); } catch (e) { /* private mode */ } };
+  let picked = ['empty', 'sitting', 'lying', 'walking'], rounds = 2, skip = [], beep = true, speak = false, own = [], said = '', mode = '';
+  try { const s = JSON.parse(localStorage.getItem('ackwave.teach')); if (s) { picked = s.picked || picked; rounds = s.rounds || 2; skip = s.skip || []; beep = s.beep !== false; speak = !!s.speak; } } catch (e) { /* first visit */ }
+  const keep = () => { try { localStorage.setItem('ackwave.teach', JSON.stringify({ picked, rounds, skip, beep, speak })); } catch (e) { /* private mode */ } };
   const nameFor = (k) => { const l = ((A.slow.act || {}).labels || []).find((x) => x.key === k); return l ? l.name : A.cap(k.replace(/_/g, ' ')); };
   const mins = () => {                                   // as guided.py counts it
     let s = 0, out = false;
@@ -60,11 +60,12 @@
     if (root.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && document.activeElement.type === 'text') return;
     const heard = A.now().filter((s) => !['gone', 'calibrating'].includes(s.state));
     const room = T.room || {};
-    if (!changed('teach', [mode, keys, picked, rounds, beep, speak, room.score, room.now && room.now.name, T.checks, auto, job, T.guide_last, heard.length])) return;
+    if (!changed('teach', [mode, keys, picked, rounds, beep, speak, room.score, room.now && room.now.name, T.checks, auto, job, T.guide_last, skip, heard.map((s) => [s.key, s.name])])) return;
     mode = 'idle';
     const est = el('p', { className: 'note', style: 'margin-top:14px' }), go = el('button', { type: 'button', className: 'btn', textContent: 'Start' });
-    const upd = () => { keep(); est.textContent = picked.length < 2 ? 'Pick at least two.' : `About ${mins()} min with ${heard.length} sensor${heard.length === 1 ? '' : 's'}. Do each one where you usually do it.`; go.disabled = picked.length < 2 || !heard.length; };
-    go.onclick = () => cmd({ cmd: 'guide_start', labels: picked, rounds, beep });
+    const on = heard.filter((s) => !skip.includes(s.key)).map((s) => s.key);   // the ones that learn: all, unless you leave some out
+    const upd = () => { keep(); est.textContent = picked.length < 2 ? 'Pick at least two activities.' : !on.length ? 'Pick at least one sensor.' : `About ${mins()} min with ${on.length} sensor${on.length === 1 ? '' : 's'}. Do each one where you usually do it.`; go.disabled = picked.length < 2 || !on.length; };
+    go.onclick = () => cmd({ cmd: 'guide_start', labels: picked, rounds, beep, boards: on });
     const add = el('input', { type: 'text', className: 'grow', maxLength: 24, placeholder: 'Your own, like Cooking', aria: { label: 'Your own activity' } });
     const addIt = () => { const k = add.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, ''); if (!k) return; add.blur(); if (!own.includes(k)) own.push(k); if (!picked.includes(k)) picked.push(k); keep(); A.render(); };
     add.onkeydown = (e) => { if (e.key === 'Enter') addIt(); };
@@ -74,9 +75,10 @@
     root.replaceChildren(scoreCard(T),
       ...(T.guide_last && T.guide_last.bad.length && Date.now() / 1000 - T.guide_last.at < 3600 ? [el('p', { className: 'warn-box', style: 'margin-bottom:10px', textContent: `Last run left out ${A.list(T.guide_last.bad.map((b) => `${b.name.toLowerCase()} (${b.why})`))}.` })] : []),
       el('h2', { className: 'sec', textContent: 'Guided run' }),
-      card(el('p', { className: 'note', textContent: 'It tells you what to do, a short step at a time, and every sensor learns together. Two rounds let it check itself.' }),
+      card(el('p', { className: 'note', textContent: 'It tells you what to do, a short step at a time. Every sensor you pick learns from the same moments, each in its own way. Two rounds let it check itself.' }),
         el('div', { className: 'field' }, el('span', { textContent: 'Activities' }), many(keys.map((k) => [k, k === 'empty' ? 'Nobody there' : nameFor(k)]), picked, upd, 'Activities')),
         el('div', { className: 'row', style: 'margin-top:8px' }, add, el('button', { type: 'button', className: 'btn ghost', textContent: 'Add', onclick: addIt })),
+        heard.length > 1 ? el('div', { className: 'field' }, el('span', { textContent: 'Sensors that learn it' }), many(heard.map((s) => [s.key, s.name]), on, () => { skip = heard.filter((s) => !on.includes(s.key)).map((s) => s.key); upd(); }, 'Sensors that learn it')) : null,
         el('div', { className: 'field' }, el('span', { textContent: 'Rounds' }), chips([[1, '1'], [2, '2 (recommended)'], [3, '3, most reliable']], rounds, (v) => { rounds = v; upd(); }, 'Rounds')),
         el('div', { style: 'margin-top:10px' }, toggle('Sensors beep at the start and end of each step', beep, (v) => { beep = v; keep(); }),
           window.speechSynthesis ? toggle('Say each step aloud on this device', speak, (v) => { speak = v; keep(); }) : null),
