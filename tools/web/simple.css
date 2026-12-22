@@ -106,7 +106,7 @@ details.card summary { cursor: pointer; font-weight: 600; }
 .btn.ghost { background: transparent; color: var(--fg); border-color: var(--line); } .btn.ghost:hover { background: var(--raise); }
 .btn.text { background: none; color: var(--accent); padding: 0; min-height: 0; } .btn.danger { background: none; color: var(--move); border-color: var(--line); }
 #ask .btn.danger { background: var(--move); color: var(--bg); }
-.btn:disabled { opacity: .5; cursor: default; }
+a.btn { text-decoration: none; } .btn:disabled { opacity: .5; cursor: default; }
 .btns { display: flex; flex-wrap: wrap; gap: 8px; } .btns.end { justify-content: flex-end; margin-top: 18px; }
 input[type=text], input[type=password], input[type=time], select { min-height: 42px; max-width: 100%; padding: 8px 11px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); }
 input[type=range] { accent-color: var(--accent); width: 100%; }

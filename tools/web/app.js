@@ -2668,7 +2668,10 @@ function route() {
   }
   document.body.dataset.page = page;
   // The map you set up on the Map page also shows on Home, view only
-  if (page === 'map') { window.AckMap.mount(null, false); window.AckMap.show(); }
+  if (page === 'map') {
+    window.AckMap.mount(null, false); window.AckMap.show();
+    if (/^#\/map\/walk/.test(location.hash)) { history.replaceState(null, '', '#/map'); window.AckMap.walkStart(); }   // once: a reload doesn't start it again
+  }
   else if (page === 'classic') { window.AckMap.mount('#home-map-slot', true); window.AckMap.setDetails(mapFlag('ackwave.mapDetails')); window.AckMap.show(); }
   else if (page === 'home') { window.AckMap.mount('#ov-map-slot', true); window.AckMap.setDetails(false); window.AckMap.show(); }
   else window.AckMap.hide();

@@ -358,8 +358,10 @@
       ...(w && w.waiting.length ? [el('h3', { style: 'margin-top:14px', textContent: 'Not found yet' }), el('ul', { className: 'list plain' }, ...w.waiting.map((p) => row(p.name, cap(p.why))))] : []),
       ...(w && w.check.length ? [el('p', { className: 'note', textContent: `Checked against what you set to exact: ${w.check.map((c) => `${c.name} ${len(c.err_m)} off`).join(', ')}.` })] : []),
       ...(zones.length ? [el('h3', { style: 'margin-top:14px', textContent: 'Walked so far' }), el('ul', { className: 'list plain' }, ...zones)] : []),
-      ...(w ? [] : [el('p', { className: 'note', textContent: 'Let ackwave find where they are. On the map: 1. draw a zone around each area, 2. drop each router and device in its zone, 3. start Walk check and tap where you stand, all over the zone.' })]),
-      el('a', { href: 'index.html#/map', className: 'btn ghost', style: 'margin-top:12px;display:inline-block', textContent: w ? 'Walk some more' : 'Open the map' }));
+      ...(w ? [] : [el('p', { className: 'note', textContent: 'Let ackwave find where they are. On the map: 1. draw a zone around each area, 2. drop each router and device in its zone, 3. come back, start the walk check and tap where you stand, all over the zone.' })]),
+      el('div', { className: 'btns', style: 'margin-top:12px' },
+        el('a', { href: 'index.html#/map/walk', className: 'btn', textContent: w ? 'Walk some more' : 'Start walk check' }),
+        el('a', { href: 'index.html#/map', className: 'btn ghost', textContent: 'Open the map' })));
   }
   function renderSetup() {
     if (!slow) return;

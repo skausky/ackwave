@@ -3186,8 +3186,21 @@ window.AckMap = (() => {
     walk = walk ? null : { marks: [] };
     $('#map-walk').classList.toggle('on', !!walk);
     $('#map-walk').textContent = walk ? 'Done checking' : 'Walk check';
+    $('#walk-bar').hidden = !walk;                  // the button itself is under More map tools, and only with advanced on
     accNote(walk ? 'Walk around; every few steps, tap where you really are on the map. Each tap is compared with the tracking. In any zone you drew, 40 or more spread all over it also place the routers and devices in it.' : '');
     dirty = true;
+  }
+  // From the simple app's button (#/map/walk): straight into the check; Done goes back there
+  let walkFrom = false;
+  function walkStart() {
+    setTool(null); setZoneDraw(false);
+    if (!walk) walkToggle();
+    walkFrom = true;
+    $('#acc-note').scrollIntoView({ block: 'start' });
+  }
+  function walkDone() {
+    if (walk) walkToggle();
+    if (walkFrom) { walkFrom = false; location.href = 'simple.html#setup'; }
   }
   async function walkMark(x, y) {
     const near = track.people.filter((p) => p.est).sort((a, b) => Math.hypot(a.est.x - x, a.est.y - y) - Math.hypot(b.est.x - x, b.est.y - y))[0];
@@ -3471,6 +3484,7 @@ window.AckMap = (() => {
     for (const b of $('#map-unit').children) b.onclick = () => { M.unit = b.dataset.u; syncControls(); renderHot(); dirty = true; renderList(); scheduleSave(); };
     $('#map-fit').onclick = () => { fit(); viewByUser = true; scheduleSave(); };
     $('#map-walk').onclick = walkToggle;
+    $('#walk-done').onclick = walkDone;
     const trustBtn = $('#map-trust');
     if (trustBtn) {
       const syncTrust = () => { trustBtn.classList.toggle('on', trustedOnly); trustBtn.textContent = trustedOnly ? 'Trusted only' : 'Showing all'; };
@@ -3661,6 +3675,7 @@ window.AckMap = (() => {
     _env: () => ({ fit: envFit, hearings, nodes: [...M.nodes.values()].map(({ key, x, y, placed, board }) => ({ key, x, y, placed, board })) }),
     _nodeRef: (k) => M.nodes.get(k),             // tests: one node itself
     zoomBy(k) { if (M.view) { zoomAt(W / 2, H / 2, k); homeTouched = true; } },   // Home's + / − buttons
+    walkStart,
     refit() { homeTouched = false; viewByUser = false; fit(); },                   // Home's fit button
     placeCheckText,
     placeCheckMean: () => (locCheck && locCheck.rows && locCheck.rows.length ? fmtLen(locCheck.mean_err) : ''),
