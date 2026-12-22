@@ -1095,6 +1095,14 @@ def solo_on_the_radar():
     d._contacts_at = -1
     got = web.Dashboard._contacts(d)
     assert got[0]['around'] == 'r:1' and (got[0]['x'], got[0]['y']) == (1.0, -15.0) and 'area' not in got[0], got
+    # the hot spots name the router movement was by, only one in a zone you drew
+    from types import SimpleNamespace as N
+    by = [dict(key=k, secs=90, last=5.0, busy=None) for k in ('r:1', 'r:2', 'sat:x', 'r:gone')]
+    lay = dict(zones=[z], nodes=[dict(key='r:1', name='Router 1', x=1.0, y=-15.0), dict(key='r:2', x=9.0, y=9.0), dict(key='sat:x', x=0.0, y=-15.0)])
+    me = N(map_load=lambda: lay, walks=lambda hours: dict(walks=[]), tracker=N(model_err=2.0),
+           hot=N(load=lambda *a: None, view=lambda *a: dict(spots=[], by=by)))
+    got = web.Dashboard.hotspots(me, '24', 100.0)['by']
+    assert [(b['name'], b['zone'], b['x'], b['r']) for b in got] == [('Router 1', 'Watched house', 1.0, track.SOLO_R)] and len(by) == 4, got
 
 
 def busy_words():

@@ -1673,7 +1673,12 @@ window.AckMap = (() => {
   const HOT_RGB = [255, 168, 60];
   function drawHot() {
     const d = hot.data;
-    if (!hot.range || !d || !d.grid) return;
+    if (!hot.range || !d) return;
+    for (const p of d.by || []) {                    // by a router or device: somewhere around it, never a spot
+      ctx.save(); ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r * M.view.s, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(${HOT_RGB}, .10)`; ctx.fill(); ctx.strokeStyle = `rgba(${HOT_RGB}, .6)`; ctx.setLineDash([2, 5]); ctx.stroke(); ctx.restore();
+    }
+    if (!d.grid) return;
     const g = d.grid;
     ctx.save();
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
@@ -1738,7 +1743,11 @@ window.AckMap = (() => {
     if (!box) return;
     for (const b of box.querySelectorAll('#hot-range button')) { const on = b.dataset.h === hot.range; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
     const sum = document.getElementById('hot-sum'), body = document.getElementById('hot-body'), d = hot.data;
-    body.hidden = !hot.range || !d || !d.spots.length;
+    const by = (hot.range && d && d.by) || [];
+    body.hidden = !hot.range || !d || !(d.spots.length || by.length);
+    document.getElementById('hot-by').hidden = !by.length;
+    document.getElementById('hot-by-list').replaceChildren(...by.map((p) => el('li', {}, el('b', { textContent: `By ${p.name}` }),
+      ` in ${p.zone} · about ${hotSpan(p.secs)} · ${hotBusy(p.busy)} · last ${hotWhen(p.last, d.now)}`)));
     if (!hot.range) { sum.textContent = 'where people were placed, by time spent'; return; }
     if (!d) { sum.textContent = hot.failed ? 'not available: no answer from the dashboard' : 'loading…'; return; }
     const short = d.since && d.since - d.t0 > 3600 ? ` · data from ${hotWhen(d.since, d.now)}` : '';

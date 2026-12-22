@@ -105,6 +105,28 @@ def main():
         HotSpots._seek(f, 15000)
         t = json.loads(f.readline())['t']
         assert 14000 < t <= 15001, t
+    # by a router or device: a blip isn't counted, a stay is, short pauses and all; no board, no heat
+    d2 = tempfile.mkdtemp()
+    log = lambda t, k: json.dumps(dict(t=t, links={}, people=[], near=k)) + '\n'
+    with open(os.path.join(d2, 'track.jsonl'), 'w') as f:
+        for i in range(0, 900, 30):                              # 30 blips of 3 s
+            f.writelines(log(now - 7200 + i + j, 'r:1') for j in range(3))
+        f.writelines(log(now - 3000 + i, 'r:2' if i % 5 else None) for i in range(101))
+    with open(os.path.join(d2, 'hotspots.jsonl'), 'w') as f:     # a file from before this: the log is read once for it
+        f.write(json.dumps(dict(h=int(now // 3600) * 3600 - 3600, upto=now - 60, line=5, wide=0, cells=[[0, 0, 90, 1, now - 60]])) + '\n')
+    for n in range(3):                                           # and not again after a restart
+        hs = HotSpots(d2)
+        hs.load(2.46, now)
+        v = hs.view(now - 86400, now, BOARDS, ZONES)
+        assert [b['key'] for b in v['by']] == ['r:2'] and 95 <= v['by'][0]['secs'] <= 100 and v['secs'] == 90, (n, v['by'], v['secs'])
+    for i in range(140):                                         # live, half a second a step
+        hs.add(now + 10 + i / 2, [], 2.46, 'r:3')
+    hs.add(now + 200, [], 2.46, 'r:4')
+    hs.save(now + 201)
+    hs = HotSpots(d2)
+    hs.load(2.46, now + 202)
+    got = {b['key']: b['secs'] for b in hs.view(now - 86400, now + 202, BOARDS, ZONES)['by']}
+    assert set(got) == {'r:2', 'r:3'} and abs(got['r:3'] - 69.5) <= 1, got
     print('HOTSPOTS TESTS PASSED')
 
 

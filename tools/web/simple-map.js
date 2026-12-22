@@ -271,7 +271,14 @@
       }
       for (const p of truth || []) { ctx.strokeStyle = '#4fd6cf'; ctx.lineWidth = 2; ctx.strokeRect(X(p.x) - 5, Y(p.y) - 5, 10, 10); label('real (simulated)', X(p.x) + 10, Y(p.y) + 12, { size: 11, color: '#4fd6cf' }); }
       if (top > 0.03) setTimeout(kick, 80);           // only while something glows
-    } else for (const [i, s] of ((hot && hot.spots) || []).entries()) label(String(i + 1), X(s.x), Y(s.y), { align: 'center', size: 15, w: 700 });
+    } else {
+      for (const p of (hot && hot.by) || []) {        // by a router or device: around it, no closer
+        ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r * V.s, 0, 2 * Math.PI); ctx.fillStyle = 'rgba(250,130,40,.12)'; ctx.fill();
+        ctx.strokeStyle = 'rgba(250,170,90,.7)'; ctx.lineWidth = 1; ctx.setLineDash([2, 5]); ctx.stroke(); ctx.setLineDash([]);
+        label(`By ${p.name}`, X(p.x), Y(p.y), { align: 'center', size: 11 });
+      }
+      for (const [i, s] of ((hot && hot.spots) || []).entries()) label(String(i + 1), X(s.x), Y(s.y), { align: 'center', size: 15, w: 700 });
+    }
     legend();
   }
   function legend() {                                 // the scale bar, north and whose photo it is
@@ -297,8 +304,9 @@
     if (mode !== 'live') {
       if (!hot) return [['Loading…', '']];
       if (hot.failed) return [['Could not load the heat map', 'It tries again in a minute.']];
-      if (!hot.spots.length) return [['No one spot stands out yet', 'It builds up as people move around.']];
-      return hot.spots.map((s, i) => [`${i + 1}. ${s.name}`, `${window.Ack.dur(s.secs)}, ${Math.round(100 * s.share)} % of the time, give or take ${len(s.pm)}`]);
+      const by = (hot.by || []).map((p) => [`By ${p.name}, in ${p.zone}`, `About ${window.Ack.dur(p.secs)}, somewhere within ${len(p.r)} of it. Not an exact spot.`]);
+      if (!hot.spots.length && !by.length) return [['No one spot stands out yet', 'It builds up as people move around.']];
+      return hot.spots.map((s, i) => [`${i + 1}. ${s.name}`, `${window.Ack.dur(s.secs)}, ${Math.round(100 * s.share)} % of the time, give or take ${len(s.pm)}`]).concat(by);
     }
     const at_ = [...spots()].filter(([k]) => isBoard(k));
     if (people.length && Date.now() - peopleAt < 5000) {

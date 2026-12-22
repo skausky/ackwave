@@ -19,6 +19,12 @@ Tried and not kept: shifting positions by the taps' average error (it helped one
 taps and hurt another's), dropping short sightings, the tracker's full probability
 map in place of the blur (no better on the taps).
 
+By a router or device (view()['by']): movement the tracker ties to one far end, because two or
+more boards' lines to it react and the rest don't (track.py _near). There is no position in it,
+only 'around this one', so it is a list of its own and never part of the heat. On this house's
+log (2026-12-22) most such moments were one 3 s blip, and they came at every hour of the night:
+only those that last BY_MIN_S count. A router changing its own signal can still look the same.
+
 How exact: the error is the same for every position near one place, so many of them do
 not average it away (the middle of all positions was 1.8 - 3.7 m off the middle of the
 taps). A spot's +/- is therefore never below the walk check's median error, and two
@@ -46,6 +52,7 @@ SAVE_S = 600.0        # how often the last minutes go to disk
 TOP = 5
 MIN_S, MIN_SHARE = 60.0, 0.03   # a spot: at least this long, and this share of the time
 BUSY_SHARE, BUSY_MAX_H = 0.6, 8  # the shortest stretch of the day holding 60 % of it; longer: spread out
+BY_MIN_S, BY_GAP_S = 5.0, 3.0   # by a router or device: at least this long, with pauses up to this
 REPEATS = 20          # the old log: the same position to the cm this often is a line's midpoint
 
 
@@ -67,6 +74,28 @@ def busy(by_hour):
     return None
 
 
+def _hour():
+    return dict(cells={}, line=0.0, wide=0.0, by={})
+
+
+class ByEnd:
+    """The seconds movement stayed by one router or device: nothing until it lasted BY_MIN_S, then all of it."""
+    def __init__(self):
+        self.key, self.t0, self.t1, self.told = None, 0.0, 0.0, 0.0
+
+    def step(self, t, key):
+        """(key, seconds to add now) or None."""
+        if not key:
+            return None                          # a pause: the next step says whether it was short
+        if key != self.key or not 0 <= t - self.t1 <= BY_GAP_S:
+            self.key, self.t0, self.told = key, t, t
+        self.t1 = t
+        if t - self.t0 < BY_MIN_S:
+            return None
+        secs, self.told = t - self.told, t
+        return key, secs
+
+
 class HotSpots:
     def __init__(self, sessions_dir=None):
         self.dir = sessions_dir
@@ -79,10 +108,11 @@ class HotSpots:
         self.born = None           # the first live position: the log is read up to here
         self.at = self.saved_at = None
         self.cache = {}
+        self.by_end = ByEnd()
 
     # ---------- in ----------
     def _put(self, book, t, x, y, sp, secs, kind):
-        h = book.setdefault(int(t // 3600) * 3600, dict(cells={}, line=0.0, wide=0.0))
+        h = book.setdefault(int(t // 3600) * 3600, _hour())
         if kind:
             h[kind] += secs
             return
@@ -92,11 +122,17 @@ class HotSpots:
         c[2] = max(c[2], t)
 
     @staticmethod
+    def _put_by(book, t, key, secs):
+        c = book.setdefault(int(t // 3600) * 3600, _hour())['by'].setdefault(key, [0.0, 0.0])
+        c[0], c[1] = c[0] + secs, max(c[1], t)
+
+    @staticmethod
     def _kind(sp, line):
         return 'line' if line else 'wide' if sp > SPREAD_MAX else None
 
-    def add(self, now, people, floor):
-        """The tracker's people at this step: [(x, y, r, by_line)]; floor: the model's error in r."""
+    def add(self, now, people, floor, near=None):
+        """The tracker's people at this step: [(x, y, r, by_line)]; floor: the model's error in r;
+        near: the router or device the movement is by (its map key), or None."""
         secs = min(1.0, now - self.at) if self.at is not None and now > self.at else 0.5
         with self.lock:
             self.at = now
@@ -106,6 +142,10 @@ class HotSpots:
                 sp = spread(r, floor)
                 for book in (self.hours, self.unsaved):
                     self._put(book, now, x, y, sp, secs, self._kind(sp, line))
+            got = self.by_end.step(now, near)
+            if got:
+                for book in (self.hours, self.unsaved):
+                    self._put_by(book, now, *got)
             due = now - self.saved_at >= SAVE_S
             if due:
                 self.saved_at = now
@@ -132,7 +172,8 @@ class HotSpots:
     @staticmethod
     def _line(h, b, upto):
         return json.dumps(dict(h=h, upto=round(upto, 1), line=round(b['line'], 1), wide=round(b['wide'], 1),
-                               cells=[[x, y, round(s, 1), round(q, 1), round(l)] for (x, y), (s, q, l) in b['cells'].items()]),
+                               cells=[[x, y, round(s, 1), round(q, 1), round(l)] for (x, y), (s, q, l) in b['cells'].items()],
+                               by={k: [round(s, 1), round(l)] for k, (s, l) in b['by'].items()}),
                           separators=(',', ':')) + '\n'
 
     def load(self, floor, now=None):
@@ -141,7 +182,7 @@ class HotSpots:
             if self.loaded:
                 return
             now = now or time.time()
-            book, upto, n = {}, 0.0, 0
+            book, upto, n, by_upto = {}, 0.0, 0, 0.0
             try:
                 with open(self.path) as f:
                     for line in f:
@@ -149,24 +190,35 @@ class HotSpots:
                             r = json.loads(line)
                             h = int(r['h'])
                             cells = [(int(x), int(y), float(s), float(q), float(l)) for x, y, s, q, l in r['cells']]
-                        except (ValueError, KeyError, TypeError):
+                            by = {str(k): (float(s), float(l)) for k, (s, l) in (r.get('by') or {}).items()}
+                        except (ValueError, KeyError, TypeError, AttributeError):
                             continue                          # a half-written line
                         n += 1
                         upto = max(upto, float(r.get('upto') or 0))
+                        if 'by' in r:                         # (older files have none: read from the log once)
+                            by_upto = upto
                         if h < now - KEEP_H * 3600:
                             continue
-                        b = book.setdefault(h, dict(cells={}, line=0.0, wide=0.0))
+                        b = book.setdefault(h, _hour())
                         b['line'] += float(r.get('line') or 0)
                         b['wide'] += float(r.get('wide') or 0)
                         for x, y, s, q, l in cells:
                             c = b['cells'].setdefault((x, y), [0.0, 0.0, 0.0])
                             c[0], c[1], c[2] = c[0] + s, c[1] + q, max(c[2], l)
+                        for k, (s, l) in by.items():
+                            c = b['by'].setdefault(k, [0.0, 0.0])
+                            c[0], c[1] = c[0] + s, max(c[1], l)
             except OSError:
                 pass
             with self.lock:
                 end = self.born if self.born is not None else now
-            filled = {}
-            for t, x, y, r, line in self._from_log(max(upto, now - KEEP_H * 3600), end):
+            filled, run, old = {}, ByEnd(), now - KEEP_H * 3600
+            rows, nears = self._from_log(max(upto, old), end, max(by_upto, old))
+            for t, key in nears:
+                got = run.step(t, key)
+                if got:
+                    self._put_by(filled, t, *got)
+            for t, x, y, r, line in rows:
                 sp = spread(r, floor)
                 self._put(filled, t, x, y, sp, 1.0, self._kind(sp, line))
             for h, b in filled.items():
@@ -186,29 +238,35 @@ class HotSpots:
 
     @staticmethod
     def _merge(book, h, b):
-        a = book.setdefault(h, dict(cells={}, line=0.0, wide=0.0))
+        a = book.setdefault(h, _hour())
         a['line'] += b['line']
         a['wide'] += b['wide']
         for k, (s, q, l) in b['cells'].items():
             c = a['cells'].setdefault(k, [0.0, 0.0, 0.0])
             c[0], c[1], c[2] = c[0] + s, c[1] + q, max(c[2], l)
+        for k, (s, l) in b['by'].items():
+            c = a['by'].setdefault(k, [0.0, 0.0])
+            c[0], c[1] = c[0] + s, max(c[1], l)
 
-    def _from_log(self, t0, t1):
-        """(t, x, y, r, by_line) from the tracking log, t0 < t < t1. A row may mark a position set
+    def _from_log(self, t0, t1, by0):
+        """[(t, x, y, r, by_line)] from the tracking log, t0 < t < t1, and [(t, the router or device
+        it was by)], by0 < t < t1. A row may mark a position set
         on a line ([x, y, r, 'line']); older rows don't: there the same position to the cm,
         over and over, is one (a tracked person's moves by centimetres)."""
-        out, seen = [], {}
+        out, seen, nears = [], {}, []
         for name in ('track.jsonl.old', 'track.jsonl'):
             try:
                 f = open(os.path.join(self.dir, name), 'rb')
             except OSError:
                 continue
             with f:
-                self._seek(f, t0)
+                self._seek(f, min(t0, by0))
                 for line in f:
                     try:
                         r = json.loads(line)
                         t = float(r['t'])
+                        if by0 < t < t1 and r.get('near'):
+                            nears.append((t, str(r['near'])))
                         if not t0 < t < t1:
                             continue
                         for p in r.get('people') or []:
@@ -216,7 +274,7 @@ class HotSpots:
                             seen[(p[0], p[1])] = seen.get((p[0], p[1]), 0) + 1
                     except (ValueError, KeyError, TypeError, IndexError):
                         continue
-        return [(t, x, y, r, line or seen[(x, y)] >= REPEATS) for t, x, y, r, line in out]
+        return [(t, x, y, r, line or seen[(x, y)] >= REPEATS) for t, x, y, r, line in out], nears
 
     @staticmethod
     def _seek(f, t0):
@@ -246,15 +304,21 @@ class HotSpots:
             hit = self.cache.get(key)
             if hit and now - hit['now'] < 60:
                 return hit
-            rows, line, wide, first = [], 0.0, 0.0, None
+            rows, line, wide, first, by = [], 0.0, 0.0, None, {}
             for h, b in sorted(self.hours.items()):
                 if h < int(t0 // 3600) * 3600:
                     continue
                 first = h if first is None else first
                 line, wide = line + b['line'], wide + b['wide']
                 rows += [(h, x, y, s, q, l) for (x, y), (s, q, l) in b['cells'].items()]
+                for k, (s, l) in b['by'].items():
+                    c = by.setdefault(k, dict(key=k, secs=0.0, last=0.0, hrs=[0.0] * 24))
+                    c['secs'], c['last'] = c['secs'] + s, max(c['last'], l)
+                    c['hrs'][time.localtime(h).tm_hour] += s
         out = dict(now=now, t0=t0, since=first, secs=round(sum(r[3] for r in rows)), line_s=round(line), wide_s=round(wide),
-                   err=dict(m=round(pm, 2), measured=bool(err), taps=taps, at=taps_at), spots=[], grid=None)
+                   err=dict(m=round(pm, 2), measured=bool(err), taps=taps, at=taps_at), spots=[], grid=None,
+                   by=[dict(key=c['key'], secs=round(c['secs']), last=c['last'], busy=busy(c['hrs']))
+                       for c in sorted(by.values(), key=lambda c: -c['secs']) if c['secs'] >= MIN_S])
         if rows:
             out['grid'], out['spots'] = self._spots(np.array(rows, float), pm, boards, zones)
         with self.lock:

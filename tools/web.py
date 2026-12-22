@@ -1925,12 +1925,12 @@ class Dashboard:
         if len(lv) >= 3 and max(lv.values()) >= 0.8 and (not self.snaps or now - self.snaps[-1]['t'] >= 3):
             self.snaps.append(dict(t=round(now, 1), links=lv))   # someone moving: a moment to fit routers on
         ppl = [p for p in self.tracker.people if p.est]
+        near = self.tracker.near['key'] if self.tracker.near else None
         far = self._far_spot() if ppl else None
         solo = self._solo_spot(ppl)                      # the heat map counts it as a wide guess, not as a spot
         self.hot.add(now, [(far['x'], far['y'], far['r'], True)] if far else [(*solo[0], math.hypot(SOLO_R, self.tracker.model_err), False)] if solo else
-                     [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line') for p in ppl], self.tracker.model_err)
+                     [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line') for p in ppl], self.tracker.model_err, near)
         zones = m.get('zones', [])
-        near = self.tracker.near['key'] if self.tracker.near else None
         for z in zones:
             if 'near' in z:
                 inside = [1] if near == z['near'] else []
@@ -2140,7 +2140,18 @@ class Dashboard:
         errs = sorted(math.hypot(r['est'][0] - r['x'], r['est'][1] - r['y']) for r in taps)
         err = errs[len(errs) // 2] if len(errs) >= hotspots.ERR_TAPS else None
         self.hot.load(self.tracker.model_err, now)
-        return self.hot.view(t0, now, boards, zones, err, len(taps), taps[-1]['t'] if taps else None)
+        got = self.hot.view(t0, now, boards, zones, err, len(taps), taps[-1]['t'] if taps else None)
+        # movement by a router or device in a zone you drew: around it, no closer (the radar's own circle)
+        drawn = sorted((z for z in m.get('zones') or [] if z.get('w') and z.get('h')), key=lambda z: z['w'] * z['h'])
+        ends = {n['key']: n for n in m.get('nodes') or [] if n.get('key') and not n['key'].startswith('sat:') and n['key'] != 'light'
+                and isinstance(n.get('x'), (int, float)) and isinstance(n.get('y'), (int, float))}
+        by = []
+        for b in got['by']:
+            n = ends.get(b['key'])
+            z = n and next((z for z in drawn if in_zone(z, n['x'], n['y'])), None)
+            if z:
+                by.append(dict(b, name=n.get('name') or 'a device', zone=z.get('name') or 'Zone', x=r2(n['x']), y=r2(n['y']), r=SOLO_R))
+        return dict(got, by=by)
 
     def _place_health(self, rows):
         """Why walks may not show: how often the map placed someone (sure dots) in the range,

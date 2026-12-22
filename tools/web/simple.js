@@ -360,7 +360,7 @@
       ...(zones.length ? [el('h3', { style: 'margin-top:14px', textContent: 'Walked so far' }), el('ul', { className: 'list plain' }, ...zones)] : []),
       ...(w ? [] : [el('p', { className: 'note', textContent: 'Let ackwave find where they are. On the map: 1. draw a zone around each area, 2. drop each router and device in its zone, 3. come back, start the walk check and tap where you stand, all over the zone.' })]),
       el('div', { className: 'btns', style: 'margin-top:12px' },
-        el('a', { href: 'index.html#/map/walk', className: 'btn', textContent: w ? 'Walk some more' : 'Start walk check' }),
+        el('a', { href: 'index.html#/map/walk', className: 'btn', textContent: 'Start walk check' }),
         el('a', { href: 'index.html#/map', className: 'btn ghost', textContent: 'Open the map' })));
   }
   function renderSetup() {
