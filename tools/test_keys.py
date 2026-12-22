@@ -145,6 +145,44 @@ def dashboard():
     d3.feed('KEY,none\n')
     assert d3.board_secret is None and not os.path.exists(os.path.join(tmp, 'other.json'))
 
+    # the add-on: the secret moves to its own private file, and the settings file no longer has it
+    own = os.path.join(tmp, 'private-secret')
+    d6 = Dashboard(State(60), send=[].append, settings=path, secret_file=own)
+    with open(own) as f:
+        assert f.read() == secret and d6.board_secret == secret
+    with open(path) as f:
+        raw = f.read()
+    assert secret not in raw and json.loads(raw)['board_secret_moved'] and json.loads(raw)['hub'] == HUB
+    assert SAT1 in json.loads(raw)['paired'] and stat.S_IMODE(os.stat(own).st_mode) == 0o600
+    # someone who can write the settings file plants a secret of theirs: ignored
+    with open(path, 'w') as f:
+        json.dump(dict(json.loads(raw), board_secret='ab' * 32), f)
+    d7 = Dashboard(State(60), send=[].append, settings=path, secret_file=own)
+    assert d7.board_secret == secret
+    # the private file is gone: the hub is not re-keyed (the boards would go silent)...
+    os.remove(own)
+    with open(path, 'w') as f:
+        f.write(raw)
+    sent8 = []
+    d8 = Dashboard(State(60), send=sent8.append, settings=path, secret_file=own)
+    d8.feed(f'ME,{HUB}\n')
+    d8.feed('KEY,00000000\n')
+    d8._save_settings()
+    assert not [c for c in sent8 if 'KEY' in c] and not os.path.exists(own), sent8
+    with open(path) as f:
+        assert json.load(f)['board_secret_moved']
+    # ...and a saved settings file put back restores the pairing
+    with open(path, 'w') as f:
+        json.dump(dict(json.loads(raw), board_secret=secret), f)
+    assert Dashboard(State(60), send=[].append, settings=path, secret_file=own).board_secret == secret and os.path.exists(own)
+    # it can't be moved: kept where it was, not lost
+    with open(path, 'w') as f:
+        json.dump(dict(json.loads(raw), board_secret=secret), f)
+    d9 = Dashboard(State(60), send=[].append, settings=path, secret_file=os.path.join(tmp, 'no', 'such', 'dir'))
+    d9._save_settings()
+    with open(path) as f:
+        assert d9.board_secret == secret and json.load(f)['board_secret'] == secret
+
 
 if __name__ == '__main__':
     derive()

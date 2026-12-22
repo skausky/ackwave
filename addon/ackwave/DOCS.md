@@ -19,14 +19,19 @@ Options:
 - `port`: the hub's serial port, e.g. `/dev/ttyACM0`. Empty: every board on USB.
 - `keep_raw`: also keep every board line (several hundred MB a day). Off by default.
 
-Data, settings and the secret the boards' keys come from are in
-`/share/ackwave` (owner-only). Flash and pair boards from a PC with the
+- `flash_hub`: allow new hub firmware from `/share/ackwave/firmware`. Off by default;
+  switch it on for one update, then off again.
+
+Data and settings are in `/share/ackwave`. The secret the boards' keys come from is
+moved out of there on the first start, into the add-on's own storage: uninstalling the
+add-on deletes it, and an older version can't find it. Keep a private copy of
+`dashboard.json` from before (it holds the secret): putting it back restores the pairing. Flash and pair boards from a PC with the
 ackwave repository; copy that PC's `sessions/dashboard.json` here once so the
 boards keep their keys.
 
 Firmware for the hub: the PC builds it and copies `flash_args` with the
 files it names into `/share/ackwave/firmware`, plus an empty `FLASH_ME`.
-The next start of the add-on flashes the hub (on the Pi's USB) once, then
+With `flash_hub` on, the next start of the add-on flashes the hub (on the Pi's USB) once, then
 renames the marker. The hub never has to come back to the PC.
 
 If the hub's USB drops (a glitch, a replug, the board restarting after a

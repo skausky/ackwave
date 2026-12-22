@@ -1564,7 +1564,9 @@ function renderSound() {
   else if (!board.buzzer) st.textContent = 'no buzzer on this board (BUZZER_GPIO)';
   else if (want && board.mode !== want[0]) st.textContent = `the board has ${board.mode}; sending ${want[0]}…`;
   else st.textContent = want ? 'on the board · kept by this dashboard' : "the firmware's settings";
-  const shown = board || cur;                       // the button lit is what the board does, not what was asked
+  const held = !!(want && want[0] !== 'off' && ((slow.sounds || {}).muted || []).includes('hub'));
+  if (held && board && board.buzzer) st.textContent = 'saved · quiet now (mute or quiet hours)';
+  const shown = held ? cur : board || cur;          // the button lit is what the board does, not what was asked (quiet for now: your choice)
   for (const b of $('#snd-mode').children) b.classList.toggle('on', !!shown && b.dataset.m === shown.mode);
   $('.snd').classList.toggle('off', !!cur && cur.mode === 'off');
   if (!cur) return;
@@ -1691,7 +1693,8 @@ function restartBtn(board, name) {
 const hwOpen = new Set();                         // which boards' controls are unfolded (kept across rebuilds)
 function boardHw(src, ss, box) {
   const board = src.key;
-  const so = (ss.SOUND && (ss.SOUND.have || ss.SOUND.line)) || '', le = (ss.LEDSET && (ss.LEDSET.have || ss.LEDSET.line)) || '';
+  const held = !!(ss.SOUND && /^SOUND,(beep|alarm),/.test(ss.SOUND.held || ''));   // quiet now: your choice is shown, and said
+  const so = (ss.SOUND && ((held && ss.SOUND.held) || ss.SOUND.have || ss.SOUND.line)) || '', le = (ss.LEDSET && (ss.LEDSET.have || ss.LEDSET.line)) || '';
   const sp = /^SOUND,(off|beep|alarm),(\d+),(\d+)$/.exec(so), lp = /^LEDSET,(status|motion|off),(\d+),(\w+),([0-9a-fA-F]{6})$/.exec(le);
   const snd = sp ? { mode: sp[1], vol: +sp[2], hz: +sp[3] } : null;
   const led = lp ? { mode: lp[1], bright: +lp[2], pattern: lp[3], color: '#' + lp[4].toLowerCase() } : null;
@@ -1722,7 +1725,7 @@ function boardHw(src, ss, box) {
     el('summary', { className: 'small', textContent: `Buzzer & LED settings (volume, pitch, colour): buzzer ${snd ? (snd.mode === 'off' ? 'off' : `${snd.mode === 'beep' ? 'beeps' : 'alarm'}, ${snd.vol * 2}%`) : '?'}${noBuzz ? ' (none wired)' : ''} · LED ${led ? led.mode : '?'}` }),
     el('div', { className: 'snd' + (snd && snd.mode === 'off' ? ' off' : '') },
       el('div', { className: 'snd-head' }, el('b', { textContent: 'Buzzer' }),
-        el('span', { className: 'muted small' + (noBuzz ? ' err' : ''), textContent: noBuzz ? 'no buzzer on this board (wire one to GPIO 4)' : shown(ss.SOUND) })),
+        el('span', { className: 'muted small' + (noBuzz ? ' err' : ''), textContent: noBuzz ? 'no buzzer on this board (wire one to GPIO 4)' : held ? 'saved · quiet now (mute or quiet hours)' : shown(ss.SOUND) })),
       seg([['off', 'Off'], ['beep', 'Beeps'], ['alarm', 'Alarm']], snd && snd.mode, (m) => sendSnd({ mode: m })),
       slider('Volume', 1, 50, 1, s0.vol, (v) => `${v * 2}%`, (v) => sendSnd({ vol: v })),
       slider('Pitch', 500, 6000, 100, s0.hz, (v) => `${v} Hz`, (v) => sendSnd({ hz: v })),

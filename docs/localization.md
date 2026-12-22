@@ -1,3 +1,44 @@
+# Placing people: the map corrected by your walk check (built)
+
+`tools/poscal.py`: each walk-check tap says what every line read with you at a known
+spot. The difference from the model (walls and furniture bend each line its own way) is
+kept and spread about 1.2 m around the tap. From 20 taps on it is tried; it is used only
+when it places held-out taps at least 15 % better. It covers the space you walked in and
+nothing past it. Moving a board more than 0.5 m drops its lines' old taps.
+
+Simulated only (16 random 12 x 9 m houses each, one person walking, boards placed 0.3 m
+off), median error: 3 boards 1.6 m, 4: 1.1, 5: 0.70, 6: 0.52, 8: 0.39; with 80 taps
+4: 0.85, 5: 0.61, 6: 0.46. Five boards placed 2 m off: 1.4 m, with taps 0.9. Real houses
+are worse than these: go by the held-out number the log prints for yours.
+
+# Placing devices: quiet ones are not far ones (built)
+
+A smart plug sends far weaker than a board; taken for a board it lands far off. Two or
+more devices put at "exactly here" now teach how loud this house's devices are
+(`localize.learn_power`), and an automatic device no box holds must fit clearly better
+to be put outside the boards. Used only when a board is in the drawn house (or none is
+drawn): from outside it, levels can't say where in it something is.
+
+**A second building (a guest house).** With fewer than two boards inside it, its devices
+are shown around its middle with a circle as wide as the house, and the page says so.
+Simulated (9 x 7 m, four boards in all, median error): the old way from outside 4.3 m,
+its middle 2.8 m, and no better with pinned devices to learn from; two boards inside
+3.1 m (2.1 m corrected by pinned ones, not built), three inside 1.7 m, 1.4 m with three
+devices pinned.
+
+# Placing devices from your walk (built)
+
+`tools/devfit.py`: every board stays where it is, nothing is flashed. A link reacts most
+to someone near its line and its ends, so walk-check taps inside the drawn house say
+where each router and device a board links to is. Set a router or device to "somewhere in
+<zone>" on the map (its row in the list) and it is looked for in that zone only, which
+places far more of them. Two boards' lines to it must react. Each zone keeps its newest 150 taps. Every zone you walked (16 taps or more) counts, watched
+or not: each router and device goes in the one it fits best. At the edge of all you
+walked it is not told: it may be beyond. Told only when two halves of the taps
+agree within 2.5 m; the ones you placed yourself are only checked, and the log says how
+far off they came out. A device no board links to can't be placed this way.
+Simulated only, four boards 10 m from a 9 x 7 m house: about 0.6-0.8 m (median) at 40 taps.
+
 # Placing radios: what works now, and the next rungs
 
 Polite WiFi (Abedi and Abari, Waterloo, HotNets 2020) showed that every Wi-Fi

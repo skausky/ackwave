@@ -45,14 +45,14 @@ from analyze import MAX_APS, MotionDetector, open_port, parse_line
 from breathing import Breathing
 from presence import Presence, describe as presence_text
 from timeline import Timeline
-from keys import SECRET_RE, Pairing, new_secret, redact
+from keys import SECRET_RE, Pairing, new_secret, read_secret, redact, write_secret
 from boards import HOUSE_RULES, HOUSE_TEXT, House, OtherBoard, SatLink, Travel, split_tag
 from devices import MAX_DEVS, MODES, SLOTS_MAX, Devices, Oui, fmt_age, mac_is_random
 from stats import Sessions, summarize
 from doppler import FREQS, LOW_HZ, Doppler
 from light import Light, http_call
 from notify import Notify, pushover_call
-from track import SOLO_R, End, Tracker, cloud, in_zone
+from track import MODEL_ERR, SOLO_R, End, Tracker, cloud, in_zone
 import visits as visits_mod
 import insights
 import sounds
@@ -62,6 +62,8 @@ import guided
 from selflearn import SelfLearn
 import autofit
 import localize
+import poscal
+import devfit
 import linkpick
 import wires
 import triggers
@@ -366,7 +368,8 @@ class Dashboard:
     """Owns the State; turns it into JSON for the page and runs its commands."""
 
     def __init__(self, state, send=None, log_name=None, prefs=None, settings=None, sessions_dir=None,
-                 light_call=http_call, light_run=None, demo=False, notify_call=pushover_call, prior_path=None):
+                 light_call=http_call, light_run=None, demo=False, notify_call=pushover_call, prior_path=None,
+                 secret_file=None):
         self.s, self.send, self.log_name, self.prefs = state, send, log_name, prefs
         self.demo = demo                 # demo mode: a simulated light, nothing sent anywhere
         state.devices.router_name = self._router_name   # nicknames on every page
@@ -424,6 +427,7 @@ class Dashboard:
         self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
         self._heard_avg = {}                     # (target, observer) -> (smoothed dBm, when last heard)
         self.dev_use = {}                        # device key -> dict(name, since, last): someone handling it
+        self.walk_dev, self.walk_spots = None, {}   # routers and devices placed by your walk check (devfit.py)
         self.located = {}                        # unplaced radio -> its spot from signal (localize.solve)
         self.loc_check = None                    # how far off that is where the real spot is known
         self._pres_refused = set()               # boards whose hub or firmware refused PRES (older firmware)
@@ -537,6 +541,19 @@ class Dashboard:
         # Keys for the boards' sealed reports (keys.py): one secret, kept like the light URLs
         sec = got.get('board_secret')
         self.board_secret = sec if isinstance(sec, str) and SECRET_RE.fullmatch(sec) else None
+        self.secret_file, self.secret_lost = secret_file, False
+        if secret_file:                          # its own private file (the add-on: /data, which no share shows)
+            kept = read_secret(secret_file)
+            if kept:
+                self.board_secret = kept         # one put in the settings file since is ignored
+            elif self.board_secret:
+                if not write_secret(secret_file, self.board_secret):
+                    print('board keys: could not move the secret to its private file; it stays in the settings file', flush=True)
+                    self.secret_file = None
+            elif got.get('board_secret_moved'):
+                self.secret_lost = True          # never re-key the hub by itself: the other boards would go silent
+                print('board keys: the private key file is gone. Put a saved dashboard.json (with board_secret) back, or remove '
+                      'board_secret_moved from it to start over (then every board must be plugged in once).', flush=True)
         self.pair = Pairing(self.board_secret)
         hub = got.get('hub')
         if isinstance(hub, str) and MAC_RE.fullmatch(hub):
@@ -627,6 +644,8 @@ class Dashboard:
         except (OSError, ValueError, KeyError) as e:
             print(f"learned detector off: {e}", file=sys.stderr)
             self.ml = None
+        if self.secret_file and got.get('board_secret'):
+            self._save_settings()                # moved: no longer in the settings file
 
     def _on_csi(self, d, t):
         """Every CSI packet (called inside State.feed, lock held)."""
@@ -1072,6 +1091,8 @@ class Dashboard:
         if not self.send or not self.pair.me or not self.settings_path:
             return
         changed = False
+        if self.secret_lost:
+            return
         if not self.board_secret:
             self.board_secret = self.pair.secret = new_secret()
             changed = True
@@ -1240,6 +1261,10 @@ class Dashboard:
                         mine[kind] = line
                     self.sat_applied.setdefault(mac, {})[kind] = 'pending'
                     self._save_settings()
+                    held = kind == 'SOUND' and not line.startswith('SOUND,off') and self._quiet_why('sat:' + mac)
+                    if held:                             # muted now: kept, and sent when that ends (_mute_step)
+                        self.sat_applied[mac][kind] = 'held'
+                        return True, f'{msg}: saved, but {held}'
                 self._sat_send(mac, line, 'your setting')
                 self._flush()
                 return True, msg + ' (through the hub: it takes it at its next report, a few seconds; Boards shows when it confirmed)'
@@ -1798,6 +1823,9 @@ class Dashboard:
             z = ((n.get('floor') or hub_fl) - hub_fl) * fh
             if n.get('placed') or key.startswith('sat:'):
                 return [End(n['x'], n['y'], z, n.get('facing'))]
+            wk = self.walk_spots.get(key)        # placed by your walk check (devfit.py)
+            if wk:
+                return [End(wk['x'], wk['y'], z)] + [End(wk['x'] + wk['err_m'] * c, wk['y'] + wk['err_m'] * k, z) for c, k in ((1, 0), (0, 1), (-1, 0), (0, -1))]
             if n.get('fit'):                     # the Pi fitted it: there, give or take a metre
                 fx, fy = n['fit']
                 return [End(fx, fy, z)] + [End(fx + math.cos(a), fy + math.sin(a), z) for a in (0, math.pi / 2, math.pi, -math.pi / 2)]
@@ -1887,6 +1915,7 @@ class Dashboard:
         # (tools/selfcheck.py). Zones now only count who is in them (alerts).
         if not self.tracker.step(links, now, None):
             return
+        self._cal_step(links, now)
         self._line_fix(self.tracker.people, self.wv, m)
         pos = {n['key']: (n['x'], n['y']) for n in m.get('nodes', []) if n['key'].startswith('sat:')}
         pos['hub'] = (0.0, 0.0)
@@ -1921,13 +1950,101 @@ class Dashboard:
                                         + (f" · {n} people" if n > 1 else ''), z.get('night')):
                         self.zone_said[z['id']] = now
 
+    CAL_EVERY_S, CAL_TAP_S = 1800.0, 60.0          # refitted at most this often: a link end moved / new taps
+
+    def _cal_step(self, links, now):
+        """The walk check's taps correct the links' shapes (poscal.py), beside the tracker: refitted
+        when there are new taps or an end moved, used only when it does better on held-out taps."""
+        if not self.sessions_dir or (getattr(self, '_cal_run', None) and self._cal_run.is_alive()):
+            return
+        since = now - getattr(self, '_cal_at', 0.0)
+        if since < self.CAL_TAP_S:
+            return
+        try:
+            taps = (os.path.getsize(os.path.join(self.sessions_dir, 'walks.jsonl')),
+                    str([(n['key'], n.get('hint'), bool(n.get('placed'))) for n in self._layout().get('nodes', [])]),
+                    str([(z.get('id'), z.get('x'), z.get('y'), z.get('w'), z.get('h')) for z in self._layout().get('zones', [])]))   # what you put where, too
+        except OSError:
+            return
+        ends = {k: [round(2 * x) for x in v] for k, v in poscal.ends_view(links).items()}
+        was = getattr(self, '_cal_sig', None)
+        if was == (taps, ends) or was and was[0] == taps and since < self.CAL_EVERY_S:
+            return
+        self._cal_at, self._cal_sig = now, (taps, ends)
+        rows, old = self.walks(hours=24 * poscal.KEEP_DAYS, most=5000)['walks'], self.tracker.cal
+        lay = self._layout()
+        zones = [z for z in lay.get('zones', []) if z.get('w') and z.get('h') and not z.get('near')]   # every one you drew, not only the watched one
+        where = {'hub': (0.0, 0.0), **{n['key']: (float(n['x']), float(n['y'])) for n in lay.get('nodes', []) if n.get('placed') and n['key'].startswith('sat:')}}
+        nodes = {n['key']: n for n in lay.get('nodes', [])}
+        devs, rough = {}, {n['key']: tuple(n['hint'][:2]) for n in lay.get('nodes', []) if n.get('hint') and not n.get('placed')}
+        for ln in links:                         # what your boards link to in the drawn house (never a board)
+            k = ln['end_keys'][1]
+            n = nodes.get(k)
+            if n and k != 'hub' and not k.startswith('sat:') and '>' in ln['key']:
+                if n.get('placed'):
+                    if any(in_zone(z, n['x'], n['y']) for z in zones):
+                        devs[k] = (float(n['x']), float(n['y']))
+                elif not n.get('hint') or n['hint'][2] > 1:   # automatic, or roughly placed: in that zone, the walk says where
+                    devs[k] = None
+
+        def run():
+            if zones and devs:
+                try:
+                    rep = devfit.fit(rows, where, devs, zones, self.tracker.lam, now, rough=rough)
+                    moved = {k: (g['x'], g['y']) for k, g in rep['spots'].items()} != {k: (g['x'], g['y']) for k, g in self.walk_spots.items()}
+                    self.walk_dev, self.walk_spots = rep, rep['spots']
+                    if moved:
+                        off = [c['err_m'] for c in rep['check']]
+                        print(f"walk check: {len(rep['spots'])} routers/devices placed from {rep['taps']} taps"
+                              + (f"; the {len(off)} you placed yourself come out {sum(off) / len(off):.1f} m off" if off else ''), flush=True)
+                        self._cal_sig = None     # the links' ends moved: the map's correction is learned again next time
+                        return
+                except Exception as e:
+                    print(f'walk check: devices not placed ({e})', flush=True)
+            c = poscal.PosCal(self.tracker.lam)
+            c.version = old.version if old else 0
+            try:
+                rep = c.fit(rows, links, now)
+            except Exception as e:                       # a bad tap file never stops the tracking
+                print(f'walk check: not learned from ({e})', flush=True)
+                return
+            self.tracker.cal = c
+            self._walk_err()
+            if not old or old.report != rep:
+                print(f"walk check: {'correcting the map' if rep['on'] else 'map not corrected'}: {rep['why']}", flush=True)
+        self._cal_run = threading.Thread(target=run, daemon=True)
+        self._cal_run.start()
+
+    def _walk_view(self):
+        """What the walk check has placed, in names: for the simple app's Setup and the log's readers."""
+        rep = self.walk_dev
+        if not rep:
+            return None
+        lay = self._layout()
+        zones = [z for z in lay.get('zones', []) if z.get('w') and z.get('h') and not z.get('near')]
+        names = {n['key']: n.get('name') for n in lay.get('nodes', [])}
+
+        def nm(k):
+            e = ((self.wv or {}).get('ends') or {}).get(k) or {}
+            return e.get('name') or names.get(k) or k[-5:]
+        z_of = lambda g: next((z['name'] for z in sorted(zones, key=lambda z: z['w'] * z['h']) if in_zone(z, g['x'], g['y'])), None)
+        return dict(taps=rep['taps'], need=rep['need'],
+                    zones=[dict(name=z.get('name') or 'Zone', taps=(rep.get('zones') or {}).get(z.get('id', ''), 0)) for z in zones],
+                    placed=[dict(name=nm(k), err_m=g['err_m'], zone=z_of(g)) for k, g in rep['spots'].items()],
+                    waiting=[dict(name=nm(k), why=w) for k, w in rep['why'].items()],
+                    check=[dict(name=nm(c['key']), err_m=c['err_m']) for c in rep['check']])
+
     def _walk_err(self):
         """The circle's floor: the median real error of the last week's walk-check
-        taps (at least 8), never below the model's own allowance."""
+        taps (at least 8), never below the model's own allowance; with the map corrected by
+        the taps (poscal.py), what that measured on held-out ones."""
+        cal = self.tracker.cal
+        if cal and cal.on:
+            self.tracker.model_err = max(0.6, cal.report['corrected_m'])
+            return self.tracker.model_err
         errs = sorted(math.hypot(r['est'][0] - r['x'], r['est'][1] - r['y'])
                       for r in self.walks(hours=24 * 7)['walks'] if r.get('est'))
-        if len(errs) >= 8:
-            self.tracker.model_err = max(1.2, errs[len(errs) // 2])
+        self.tracker.model_err = max(1.2, errs[len(errs) // 2]) if len(errs) >= 8 else MODEL_ERR
         return self.tracker.model_err
 
     def visits(self, hours=24.0, show_all=False, now=None):
@@ -2333,8 +2450,8 @@ class Dashboard:
             return True, 'Named walk deleted'
         return False, 'unknown command'
 
-    def walks(self, hours=24.0):
-        """The walk check's taps (sessions/walks.jsonl) from the last hours, newest 500."""
+    def walks(self, hours=24.0, most=500):
+        """The walk check's taps (sessions/walks.jsonl) from the last hours, the newest `most`."""
         out = []
         if self.sessions_dir:
             try:
@@ -2348,7 +2465,7 @@ class Dashboard:
                             out.append(r)
             except OSError:
                 pass
-        return dict(walks=out[-500:])
+        return dict(walks=out[-most:])
 
     # ---------- teaching: recordings checked, guided runs, what the house learns by itself ----------
     def _away_on(self):
@@ -2802,7 +2919,7 @@ class Dashboard:
                     your_side=now - (getattr(self.tracker, 'outside_at', None) or 0) < 4,
                     unclear=now - (getattr(self.tracker, 'unclear_at', None) or 0) < 4,
                     zones={k: v for k, v in self.zone_in.items()}, breathing=still,
-                    model_err=round(self.tracker.model_err, 2),
+                    model_err=round(self.tracker.model_err, 2), walk_cal=self.tracker.cal.report if self.tracker.cal else None,
                     learned={k: dict(motion=v['motion'], p=v['p']) for k, v in self.mlb.items() if now - v['at'] <= 10},
                     autofit=dict(self.autofit_state, paused=sorted(k for k, at in self.user_touch.items() if now - at < 86400)))
 
@@ -2898,6 +3015,16 @@ class Dashboard:
         if len(anchors) - len(suspect) >= 2:     # a board located far from where you put it doesn't vote
             anchors = {k: a for k, a in anchors.items() if k not in suspect}
         env = localize.fit_env(anchors, heard, floor_h, hub_floor)
+        # how loud this house's devices are, from the ones put at their real spot (never routers or boards)
+        pins = {n['key']: dict(x=float(n['x']), y=float(n['y']), floor=n.get('floor')) for n in layout.get('nodes', [])
+                if n.get('placed') and n.get('key') and not n['key'].startswith(('sat:', 'r:', 'ap:', 'old:')) and n['key'] not in ('hub', 'light')}
+        self.dev_power = power = localize.learn_power(pins, anchors, heard, env, floor_h, hub_floor)
+        inside = sum(in_zone(area, a['x'], a['y']) for a in anchors.values()) if area else 0
+        amid = not area or inside > 0            # boards in the house that holds them
+        thing = lambda n: not n.get('placed') and not n.get('hint') and bool(n.get('key')) and n['key'] != 'light' \
+            and not n['key'].startswith(('sat:', 'r:', 'ap:', 'old:')) and n['key'] not in anchors
+        blind = [n['key'] for n in layout.get('nodes', []) if thing(n) and any(by in anchors for by, _v in heard.get(n['key'], []))] \
+            if area and inside < localize.INSIDE_MIN else []
         out = {}
         for n in layout.get('nodes', []):
             key = n.get('key', '')
@@ -2916,14 +3043,19 @@ class Dashboard:
                 box = dict(x=area['x'], y=area['y'], w=area['w'], h=area['h'])
             router = key.startswith(('r:', 'ap:'))
             p0 = (env['A'] if env else None) if not router else (env['A'] + 3 if env else None)
+            kw = {}
+            if not router and not key.startswith('sat:') and (hint or amid):
+                if power:
+                    p0, kw = power['p0'], dict(sigma_p=power['sigma'])
+                kw['near'] = list(anchors.values())
             try:
                 got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0,
-                                     box=box, step=0.25 if box else 0.5)
+                                     box=box, step=0.25 if box else 0.5, **kw)
                 outside = edge = False
                 if router and got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box):
                     edge = True                  # a router stays in the watched house (as the page and the router fit
                                                  # keep it), but pressed on the edge it may be beyond it: said so
-                elif got and box and not hint:
+                elif got and box and not hint and key not in blind:
                     # a device stays in there too: how well the levels fit can't tell inside from outside
                     # (a loud radio far off looks like a quiet one near), and half of the devices truly
                     # inside land on the edge. Only one far too loud for that distance is elsewhere:
@@ -2932,6 +3064,11 @@ class Dashboard:
                         got, outside = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, step=0.5), True
                     else:
                         edge = localize.on_edge(got, box)
+                elif got and box and not hint:   # too few boards in there: loud enough to be elsewhere, or its middle
+                    if got['P'] - (env['A'] if env else -40.0) > self.LOUD_DB:
+                        got, outside = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, step=0.5), True
+                    else:
+                        got = dict(localize.in_house(blind, key, area, inside), heard_by=got.get('heard_by', 0))
             except Exception as e:               # placement must never stop the dashboard
                 print(f"placement: {key}: {e}", file=sys.stderr)
                 continue
@@ -2943,10 +3080,17 @@ class Dashboard:
                         + list(got.get('warn') or [])
                 got.update(at=round(now), in_area=bool(box) and not outside, outside=outside)
                 out[key] = got
+        for n in layout.get('nodes', []):        # your walk check knows better than signal strength
+            k = n.get('key', '')
+            wk = None if n.get('placed') else self.walk_spots.get(k)
+            if wk:
+                out[k] = dict(wk, resid={}, P=None, alt=None, warn=[], heard_by=0, vague=True, walk=True,
+                              at=round(now), in_area=True, outside=False)
         widen = (self.loc_check or {}).get('widen') or 1.0
         for got in out.values():                 # each radius as wide as the check says it really is
             got['err_model'] = got['err_m']
-            got['err_m'] = round(got['err_m'] * widen, 2)
+            if not got.get('vague'):             # (already as wide as the house)
+                got['err_m'] = round(got['err_m'] * widen, 2)
         self.located = out
 
     def _autofit_step(self):
@@ -3451,6 +3595,17 @@ class Dashboard:
             want['SOUND'] = self._muted_line(mac)
         return want
 
+    def _quiet_why(self, key, now=None):
+        """Why this board's own beeps are off now ('every buzzer is quiet until 7:00 AM...'), or None."""
+        now = now or time.time()
+        if key not in sounds.muted_boards(self.cfg, [key], now):
+            return None
+        mu, q = self.cfg.get('mute_until') or 0, self.cfg.get('quiet') or {}
+        h12 = lambda t: time.strftime('%I:%M %p', t).lstrip('0')
+        if mu > now:
+            return f"every buzzer is muted until {h12(time.localtime(mu))}. Tap 'Buzzers back on' to hear it now"
+        return f"quiet hours are on until {h12(time.strptime(q['end'], '%H:%M'))}. Change them in Buzzer settings to hear it now"
+
     def _muted_line(self, mac):
         """SOUND,off with the board's volume and pitch as it shows them (so its report matches)."""
         have = ((self.sat_cfg.get(mac) or {}).get('lines') or {}).get('SOUND') or \
@@ -3561,6 +3716,7 @@ class Dashboard:
         if why == 'restarted':
             self.heard_dev.pop(mac, None)                # it forgot them too, and refuses one it hasn't heard
         for kind, line in sorted(self.cfg['board_cfg'].get(mac, {}).items()):
+            line = self._board_want(mac)[kind]           # (its buzzer: off while muted)
             if self.sat_applied.get(mac, {}).get(kind) not in ('done', 'verified') or why == 'restarted':
                 self.sat_applied.setdefault(mac, {})[kind] = 'pending'
                 self._sat_send(mac, line, f'setting again ({why})')
@@ -4273,6 +4429,8 @@ class Dashboard:
         for k in ('SOUND', 'LEDSET'):                    # what the board itself says it uses now
             e = out.setdefault(k, dict(line=None, state='unknown', yours=False, recommended=None))
             e['have'] = c['lines'].get(k) if fresh else None
+        if 'sat:' + mac in self.cfg.get('muted', []):    # what you chose, while the Pi keeps it quiet
+            out['SOUND']['held'] = mine.get('SOUND') or RECOMMENDED.get('SOUND')
         ob = self.others.get(mac)
         if ob is not None and ob.send:                   # on USB here: its own SOUND / LEDSET lines
             so, le = ob.s.sound, ob.s.led
@@ -4511,6 +4669,10 @@ class Dashboard:
                     self.cfg['sound'] = list(self.s.sound_want)
                     self._save_settings()
                     msg = 'Buzzer off' if c['mode'] == 'off' else f"Buzzer: {c['mode']}"
+                    held = c['mode'] != 'off' and self._quiet_why('hub')
+                    if held:                             # muted now: kept, and used when that ends (_mute_step)
+                        self.s.want_sound('off', self.cfg['sound'][1], self.cfg['sound'][2])
+                        msg += f': saved, but {held}'
             elif what == 'sens':
                 if not self.send:
                     return False, 'sensitivity needs a board'
@@ -4670,7 +4832,8 @@ class Dashboard:
                 links, _m = self._track_links()
                 rec = dict(t=round(time.time(), 2), x=round(x, 2), y=round(y, 2),
                            est=[round(near.est['x'], 2), round(near.est['y'], 2)] if near else None,
-                           links={l['key']: l['level'] for l in links if l['level'] is not None})
+                           links={l['key']: l['level'] for l in links if l['level'] is not None},
+                           base={k: round(v, 3) for k, v in self.tracker.base.items()}, ends=poscal.ends_view(links))   # for poscal.py
                 if self.sessions_dir:
                     try:
                         with open(os.path.join(self.sessions_dir, 'walks.jsonl'), 'a') as f:
@@ -4992,6 +5155,9 @@ class Dashboard:
 
     def _save_settings(self):
         if self.settings_path:
+            own = self.secret_lost or bool(self.secret_file and self.board_secret and (
+                read_secret(self.secret_file) == self.board_secret or write_secret(self.secret_file, self.board_secret)))
+            keys = dict(board_secret_moved=True) if own else dict(board_secret=self.board_secret)
             try:
                 os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
                 # The light URLs hold secret tokens: owner-only from the start
@@ -4999,7 +5165,7 @@ class Dashboard:
                 os.fchmod(fd, 0o600)                 # an older file may have been readable
                 with os.fdopen(fd, 'w') as f:
                     json.dump(dict(self.cfg, light=self.light.config(), notify=self.notify.config(),
-                                   board_secret=self.board_secret), f)
+                                   **keys), f)
             except OSError:
                 pass
 
@@ -5058,7 +5224,7 @@ class Dashboard:
                                   light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
                        sounds=self.sounds_view(),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
-                       located=self.located, loc_check=self.loc_check, map_state=self._map_state(), link_table=self._link_table(),
+                       located=self.located, walk_dev=self._walk_view(), loc_check=self.loc_check, map_state=self._map_state(), link_table=self._link_table(),
                        devices_in_use={k: dict(e, since=r2(e['since']), last=r2(e['last'])) for k, e in self.dev_use.items()},
                        selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),
@@ -6471,6 +6637,7 @@ def main():
     ap.add_argument('--give-up', type=float, default=0, metavar='S',
                     help="exit (code 1) when the hub's port has been gone S seconds, so a supervisor "
                          "restarts it (the Home Assistant add-on: 60); 0 = keep waiting")
+    ap.add_argument('--secret-file', help="keep the boards' secret in this file instead of the settings file in --out")
     ap.add_argument('--out', default=os.path.join(os.path.dirname(HERE), 'sessions'), help='log folder')
     a = ap.parse_args()
 
@@ -6499,7 +6666,7 @@ def main():
     lines, send = opened[0]
     state.live = send is not None
     dash = Dashboard(state, send, os.path.basename(log.ev_path) if log else None, prefs,
-                     os.path.join(a.out, 'dashboard.json'), sessions_dir=a.out, demo=a.demo,
+                     os.path.join(a.out, 'dashboard.json'), sessions_dir=a.out, demo=a.demo, secret_file=a.secret_file,
                      # the demo's folder is wiped every run: keep the starter set beside it
                      prior_path=os.path.join(os.path.dirname(os.path.abspath(a.out)) if a.demo else a.out,
                                              'espectre_prior.json'))

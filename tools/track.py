@@ -150,6 +150,7 @@ class Tracker:
         self.lines = {}                   # (board end, other end) -> when that line last reacted (_who)
         self.near = None                  # dict(key, t): the end the motion is at
         self.model_err = MODEL_ERR        # the circle's floor: the walk check's measured error once there is one
+        self.cal = None                   # poscal.PosCal: the links' shapes corrected by the walk check's taps
 
     def excess(self, key, st, t):
         b = self.base.get(key)
@@ -265,11 +266,13 @@ class Tracker:
             self._s_grid, self._s_cache = g, {}
 
         def sens_of(o):
-            sig = tuple((a.x, a.y, a.z, a.facing, n.x, n.y, n.z, n.facing) for a, n in o['ends'])
+            sig = tuple((a.x, a.y, a.z, a.facing, n.x, n.y, n.z, n.facing) for a, n in o['ends']) + (self.cal.version if self.cal else 0,)
             hit = self._s_cache.get(o['key'])
             if hit is not None and hit[0] == sig:
                 return hit[1]
             arr = np.mean([sensitivity(PX, PY, a, n, self.lam) for a, n in o['ends']], axis=0)
+            if self.cal:
+                arr = self.cal.correct(o['key'], PX, PY, arr)
             self._s_cache[o['key']] = (sig, arr)
             return arr
         S = np.stack([sens_of(o) for o in obs])

@@ -29,6 +29,28 @@ def house(rng=None, sd=0.0, router=(3.0, 2.0)):
     return boards, hearings, layout
 
 
+def quiet_devices():
+    """A plug 14 dB quieter than a board is not put far off, and pinned ones teach how loud it is."""
+    from localize import learn_power
+    B = {k: dict(key=k, x=x, y=y, floor=1, facing=None) for k, x, y in (('hub', 0.0, 0.0), ('a', 10.0, 0.0), ('b', 0.0, 8.0), ('c', 10.0, 8.0))}
+    r = np.random.default_rng(4)
+    lv = lambda P, a, x, y: P - 30 * math.log10(max(0.5, math.dist((a['x'], a['y']), (x, y)))) + r.normal(0, 4)
+    h = {k: [[o, lv(-40, B[o], a['x'], a['y'])] for o in B if o != k] for k, a in B.items()}
+    env = fit_env(B, h)
+    D = {f'd{i}': dict(x=r.uniform(0, 10), y=r.uniform(0, 8), floor=1) for i in range(40)}
+    h.update({k: [[o, lv(-54, B[o], d['x'], d['y'])] for o in B] for k, d in D.items()})
+    pins = {k: D[k] for k in list(D)[:4]}
+    assert learn_power({'d0': D['d0']}, B, h, env) is None, 'one pinned device is not enough'
+    pw = learn_power(pins, B, h, env)
+    assert abs(pw['p0'] + 54) < 5 and pw['n'] == 4, pw
+
+    def err(**kw):
+        g = {k: solve([(B[o], v) for o, v in h[k]], env, step=0.5, **kw) for k in list(D)[4:]}
+        return float(np.mean([math.dist((g[k]['x'], g[k]['y']), (D[k]['x'], D[k]['y'])) for k in g]))
+    old, new = err(p0=env['A']), err(p0=pw['p0'], sigma_p=pw['sigma'], near=list(B.values()))
+    assert new < 0.7 * old, (old, new)
+
+
 def main():
     boards, hearings, layout = house()
     env = fit_env(boards, hearings)
@@ -126,6 +148,7 @@ def main():
     # the edge of the box: outside it most likely
     box = dict(x=0.0, y=0.0, w=10.0, h=6.0)
     assert on_edge(dict(x=9.6, y=3.0), box) and not on_edge(dict(x=5.0, y=3.0), box) and not on_edge(None, box)
+    quiet_devices()
     print('LOCALIZE TESTS PASSED')
 
 

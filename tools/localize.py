@@ -82,6 +82,61 @@ def fit_env(anchors, hearings, floor_h=3.0, hub_floor=1, skip=()):
     return dict(A=A, n=n, lf=lf, pairs=len(rows), rms=float(np.sqrt(np.mean(np.square(res)))), measured_lf=bool(cross))
 
 
+NEAR_M = 3.0                     # a device no box holds: this far outside the boards costs one sigma
+POWER_MIN, POWER_PRIOR_N = 2, 2  # pinned devices before their loudness counts; what the old guess weighs against them
+SIGMA_P_MIN = 4.0                # devices differ at least this much from each other
+
+
+def learn_power(pins, anchors, hearings, env, floor_h=3.0, hub_floor=1):
+    """How loud this house's devices are, from the ones you put at their real spot.
+    A plug sends far weaker than a board; taken for a board it looks far away.
+    pins: {key: dict(x, y, floor)}. Returns dict(p0, sigma, n) for solve(), or None
+    (fewer than POWER_MIN pinned devices heard by two or more boards)."""
+    if not env:
+        return None
+    got = []
+    for k, t in pins.items():
+        obs = [(anchors[by], v) for by, v in hearings.get(k, []) if by in anchors]
+        if len(obs) < 2:
+            continue
+        ps = []
+        for a, v in obs:
+            d = math.dist((a['x'], a['y'], _z(a, floor_h, hub_floor)), (t['x'], t['y'], _z(t, floor_h, hub_floor)))
+            fl = abs((a.get('floor') or hub_floor) - (t.get('floor') or hub_floor))
+            ps.append(v + 10 * env['n'] * math.log10(max(0.5, d)) + env['lf'] * fl - float(gain_db(a, t['x'], t['y'])))
+        got.append(float(np.mean(ps)))
+    n = len(got)
+    if n < POWER_MIN:
+        return None
+    m = float(np.mean(got))
+    var = (float(np.sum((np.array(got) - m) ** 2)) + POWER_PRIOR_N * 8.0 ** 2) / (n - 1 + POWER_PRIOR_N)
+    return dict(p0=round(m, 1), sigma=round(max(SIGMA_P_MIN, math.sqrt(var * (1 + 1 / n))), 1), n=n)
+
+
+def _outside(anchors, PX, PY):
+    """How far (m) each cell is outside the box around the boards (0 inside)."""
+    xs, ys = [a['x'] for a in anchors], [a['y'] for a in anchors]
+    dx = np.maximum(0, np.maximum(min(xs) - PX, PX - max(xs)))
+    dy = np.maximum(0, np.maximum(min(ys) - PY, PY - max(ys)))
+    return np.hypot(dx, dy)
+
+
+INSIDE_MIN = 2                   # boards in a drawn house before levels place a device in it better than its middle does
+
+
+def in_house(keys, key, area, inside):
+    """A device in a drawn house with fewer than INSIDE_MIN boards in it: levels heard from outside
+    place it worse than the middle of the house does, so it is shown there, the circle as wide as
+    the house and the reason said. keys: every such device (side by side, not on one dot)."""
+    i, n = sorted(keys).index(key), len(keys)
+    a, r = 2 * math.pi * i / max(1, n), 0.0 if n < 2 else 0.12
+    need = INSIDE_MIN - inside
+    return dict(x=round(area['x'] + area['w'] * (0.5 + r * math.cos(a)), 2), y=round(area['y'] + area['h'] * (0.5 + r * math.sin(a)), 2),
+                err_m=round(math.hypot(area['w'], area['h']) / 2, 2), resid={}, P=None, alt=None, vague=True,
+                warn=[f"somewhere in this house, not known where: put {need} {'more ' if inside else ''}board{'s' if need > 1 else ''} inside it"
+                      " (3 is better), or set the device to 'exactly here'"])
+
+
 def _hull_contains(pts, x, y):
     """(x, y) inside the convex hull of pts (3 or more), with a little slack."""
     P = sorted(set(pts))
@@ -121,12 +176,13 @@ def geometry_warnings(anchors, x=None, y=None):
     return out
 
 
-def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=SIGMA_P, step=STEP, box=None):
+def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=SIGMA_P, step=STEP, box=None, near=None):
     """One target from its levels: obs = [(anchor dict(key, x, y, floor, facing), dBm), ...].
     env: fit_env's answer (or the defaults); floor: the target's floor (None: the hub's);
     p0: its likely level at 1 m (None: the boards' own, env A); box: dict(x, y, w, h), the
     area it must be in (the house you drew around the router: far spots that fit by a
-    louder power are ruled out).
+    louder power are ruled out); near: the boards it is most likely among (no box): a spot
+    outside them must fit better by its distance (NEAR_M), so a quiet device isn't put far off.
     Returns dict(x, y, err_m, resid {key: dB}, P, heard_by, warn) or None."""
     obs = [(a, float(r)) for a, r in obs if r is not None]
     if not obs:
@@ -160,6 +216,8 @@ def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=
     L = np.array(L)
     P = ((R + L).sum(0) * wm + p0 * wp) / (len(obs) * wm + wp)   # its power at each spot, solved
     J = ((R - (P[None] - L)) ** 2).sum(0) * wm + (P - p0) ** 2 * wp
+    if near and not box:
+        J = J + (_outside(near, PX, PY) / NEAR_M) ** 2
     i = np.unravel_index(np.argmin(J), J.shape)
     bx, by, jb = float(PX[i]), float(PY[i]), float(J[i])
     # the error radius: the likely spots around the best one (the region joined to it), and a

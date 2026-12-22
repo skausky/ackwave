@@ -86,7 +86,7 @@ window.AckMap = (() => {
   const TRUST_M = 3;
   function trusted(n) {
     if (!n || n === HUB || n.board || n.placed || (n.key || '').startsWith('sat:')) return true;
-    if (n.key === handKey || (n.hint && n.hint.r <= 1)) return true;      // your own spot, or the one you are placing
+    if (n.key === handKey || (n.hint && n.hint.r <= 1) || inZoneOnly(n)) return true;      // your own spot, or the one you are placing
     const s = n.auto;
     if (!s) return false;
     if (n.fit && !s.heardBy) return true;          // the Pi's router fit (signal and movement)
@@ -453,14 +453,17 @@ window.AckMap = (() => {
       if (n.placed || key === 'light') continue;
       // automatic, in the watched house: a spot from before the house was drawn or moved doesn't count
       const home = wz && !n.hint && ofNet(key);
-      if (n.fit && !(home && !inZone(wz, n.fit)) && (!n.hint || Math.hypot(n.fit.x - n.hint.x, n.fit.y - n.hint.y) <= n.hint.r + 0.5)) {   // the Pi fitted it (signal + movement)
+      if (inZoneOnly(n) && !(located[key] || {}).walk) {   // "somewhere in this zone": stays where you dropped it until your walk finds it
+        n.x = n.hint.x; n.y = n.hint.y; n.auto = null; continue;
+      }
+      if (n.fit && !(located[key] || {}).walk && !(home && !inZone(wz, n.fit)) && (!n.hint || Math.hypot(n.fit.x - n.hint.x, n.fit.y - n.hint.y) <= n.hint.r + 0.5)) {   // the Pi fitted it (signal + movement)
         n.x += (n.fit.x - n.x) * (n.auto ? 0.3 : 1); n.y += (n.fit.y - n.y) * (n.auto ? 0.3 : 1);
         n.auto = { x: n.fit.x, y: n.fit.y, a: 1, b: 1, rot: 0, heardBy: 0, floor: n.floor || M.hubFloor }; moved = true; continue;
       }
       if (n.hint && n.hint.r <= 1) { n.x = n.hint.x; n.y = n.hint.y; n.auto = null; continue; }   // your spot
       // the Pi's spot (localize.py: this house's own fading, inside the area you drew), else this page's own
       // (solved every 30 s: one from before the house or your circle was drawn is left out; outside: too loud to be in there)
-      const at = located[key], old = at && ((home && !at.outside && !inZone(wz, at))
+      const at = located[key], old = at && !at.walk && ((home && !at.outside && !inZone(wz, at))
         || (n.hint && Math.hypot(at.x - n.hint.x, at.y - n.hint.y) > n.hint.r + 0.5)), pl = old ? null : at;
       const s = pl ? { x: pl.x, y: pl.y, a: pl.err_m, b: pl.err_m, rot: 0, heardBy: pl.heard_by, floor: n.floor || M.hubFloor,
         pi: true, warn: pl.warn || [], alt: pl.alt || null, inArea: !!pl.in_area } : solveOne(key, n);
@@ -1119,7 +1122,7 @@ window.AckMap = (() => {
     setTool(null);                                  // one thing at a time
     setZoneDraw(false);
     handKey = n.key; dirty = true;
-    hint(`Drag ${n.name} to where it really is.`, 'Back to automatic', () => unplace(n.key));
+    hint(`Drag ${n.name} to where it is, or anywhere in its zone.`, 'Back to automatic', () => unplace(n.key));
   }
   // A tap on a router or device: what it is, and the way to change it, right there
   function tapCard(n) {
@@ -1129,19 +1132,44 @@ window.AckMap = (() => {
   }
   // A router's spot: automatic (inside the watched house, from how loudly each
   // board hears it), or where you put it (within 10 ft), with a way back
+  // The zone something is in (the smallest around it), and the circle that says "somewhere in it"
+  // (it reaches the zone's far corner): the walk check then finds the spot (devfit.py)
+  const drawnZones = () => (M.zones || []).filter((z) => !z.near);
+  const zoneOf = (n) => drawnZones().filter((z) => inZone(z, n)).sort((p, q) => p.w * p.h - q.w * q.h)[0] || null;
+  const zoneReach = (z, n) => Math.min(100, Math.max(1.2, Math.hypot(Math.max(n.x - z.x, z.x + z.w - n.x), Math.max(n.y - z.y, z.y + z.h - n.y))));
+  // judged at the spot you dropped it, wherever the walk has put its dot since
+  const inZoneOnly = (n) => { const z = !n.placed && n.hint && zoneOf(n.hint); return !!z && Math.abs(n.hint.r - zoneReach(z, n.hint)) < 0.05; };
+  // Let go of a dragged router or device: in a zone it is "somewhere in there" (exact: one tap).
+  // One you had set to exact, or to a circle of your own, stays that.
+  function dropped(n, was) {
+    if (!isThing(n)) return;
+    const z = zoneOf(n);
+    if (was === 'exact' || was === 'rough') return;
+    if (!z) {
+      if (was === 'zone' && n.hint) n.hint.r = DRAG_HINT;   // out of its zone: around where you dropped it
+      if (drawnZones().length) hint(`${n.name} is not in a zone: drop it in one, and your walk check can find its spot there.`);
+      return;
+    }
+    n.placed = false; n.hint = { x: n.x, y: n.y, r: zoneReach(z, n) };
+    n.auto = null; n.fit = null; locAt = 0; heatKey = ''; dirty = true; forceList = true; renderList();
+    hint(`${n.name}: somewhere in ${z.name}. A walk check there finds the spot.`, 'It is exactly here', () => {
+      n.placed = true; n.hint = null; n.auto = null; locAt = 0; heatKey = ''; dirty = true; forceList = true; renderList(); scheduleSave();
+    });
+  }
   function routerWhere(n) {
     const wz = houseZone();
     if (byHand(n)) {
       const b = backButton(n);
       const sure = el('div', { className: 'seg small' });
-      for (const [lab, r] of [['exact', 0], ['10 ft', 3.05], ['25 ft', 7.6]]) {
-        const sb = el('button', { type: 'button', textContent: lab, className: (r === 0 ? n.placed : n.hint && Math.abs(n.hint.r - r) < 0.3) ? 'on' : '' });
-        sb.onclick = () => { if (r === 0) { n.placed = true; n.hint = null; } else { n.placed = false; n.hint = { x: n.x, y: n.y, r }; }
+      const zn = zoneOf(n.hint || n), zr = zn ? zoneReach(zn, n.hint || n) : 0;
+      for (const [lab, r] of [['exact', 0], ['10 ft', 3.05], ['25 ft', 7.6], ...(zn ? [[`somewhere in ${zn.name}`, zr]] : [])]) {
+        const sb = el('button', { type: 'button', textContent: lab, className: (r === 0 ? n.placed : r === zr ? inZoneOnly(n) : n.hint && !inZoneOnly(n) && Math.abs(n.hint.r - r) < 0.3) ? 'on' : '' });
+        sb.onclick = () => { if (r === 0) { n.placed = true; n.hint = null; } else { n.placed = false; const at = r === zr && n.hint ? n.hint : n; n.hint = { x: at.x, y: at.y, r }; }
           n.auto = null; locAt = 0; heatKey = ''; dirty = true; renderList(); scheduleSave(); };
         sure.append(sb);
       }
       return el('div', { className: 'map-floor-row' }, el('span', { className: 'small', textContent: 'You put it here, within ' }), sure,
-        el('span', { className: 'small', textContent: ' · the Pi fine-tunes inside that · ' }), b);
+        el('span', { className: 'small', textContent: (located[n.key] || {}).walk && !n.placed ? ' · your walk check found the spot · ' : ' · the Pi fine-tunes inside that · ' }), b);
     }
     const where = wz ? ` in ${wz.name}` : '';      // no watched area drawn: anywhere its signal fits
     const au = n.auto || {};
@@ -2434,6 +2462,8 @@ window.AckMap = (() => {
     box.replaceChildren();
     const L = links();
     if (!L.length) box.append(el('p', { className: 'muted small', textContent: 'No live links yet.' }));
+    if (L.some(({ n }) => isThing(n)) && !drawnZones().length)
+      box.append(el('p', { className: 'small', id: 'map-zone-first', textContent: 'Draw a zone around the area first (Zones, above). Then drop each router and device in the zone it is in: a walk check there finds its spot.' }));
     for (const { r, n, color, d } of L) {
       const mv = moving(r);
       const st = r.board ? { motion: 'MOTION', still: 'still', calibrating: 'calibrating', silent: 'not heard' }[r.state] || r.state :
@@ -2628,6 +2658,7 @@ window.AckMap = (() => {
   // Boards, and what you placed by hand. An automatic router or device only after "Place by hand".
   const canDrag = (n) => !isThing(n) || byHand(n) || n.key === handKey;
   function pos(e) { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }
+  const wasPut = (n) => (n.placed ? 'exact' : !n.hint ? 'auto' : inZoneOnly(n) ? 'zone' : zoneOf(n.hint) ? 'rough' : 'auto');   // before this drag (a circle outside every zone: only where it was dropped)
   function down(e) {
     if (readOnly) { homeDown(e); return; }         // Home: the view moves, nothing on the map does
     try { cv.setPointerCapture(e.pointerId); } catch (err) { /* a synthetic or ended pointer: fine without */ }
@@ -2643,13 +2674,18 @@ window.AckMap = (() => {
       drag = { zdraw: true, wx0: wx, wy0: wy, wx1: wx, wy1: wy };
       return;
     }
+    if (walk && !tool) {                             // walk check: a tap anywhere marks where you are; nothing under it is grabbed
+      drag = { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true, slop: 14 };
+      autoFit = false; viewByUser = true;
+      return;
+    }
     if (tool && tool.kind === 'move') {
       const p = plan(tool.id);
       drag = { layer: p, x0: x, y0: y, lx: p.x, ly: p.y };
       return;
     }
     const hand = handKey && M.nodes.get(handKey);    // placing by hand: that one, even on a locked map or under another
-    if (hand && Math.hypot(X(hand.x) - x, Y(hand.y) - y) <= 18) { drag = { key: handKey }; autoFit = false; return; }
+    if (hand && Math.hypot(X(hand.x) - x, Y(hand.y) - y) <= 18) { drag = { key: handKey, was: wasPut(hand) }; autoFit = false; return; }
     if (locked && !tool) {                          // locked: a drag moves the view, never the map's things
       drag = { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
       autoFit = false; viewByUser = true;
@@ -2666,7 +2702,7 @@ window.AckMap = (() => {
     }
     const zh = !n && !tool ? zoneHit(x, y) : null;  // a zone: its corner resizes it, inside moves it
     if (zh) { const [wx, wy] = toWorld(x, y); drag = { zone: zh.z, corner: zh.corner, wx, wy, zx: zh.z.x, zy: zh.z.y, zw: zh.z.w, zhh: zh.z.h }; return; }
-    drag = n && canDrag(n) ? { key: n.key } : { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
+    drag = n && canDrag(n) ? { key: n.key, was: wasPut(n) } : { pan: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y, tap: true };
     autoFit = false; viewByUser = true;
     if (readOnly) homeTouched = true;
   }
@@ -2749,7 +2785,7 @@ window.AckMap = (() => {
       drag.layer.y = drag.ly + (y - drag.y0) / M.view.s;
       dirty = true;
     } else if (drag.pan) {
-      if (Math.hypot(x - drag.x0, y - drag.y0) > 6) drag.tap = false;   // a drag, not a tap
+      if (Math.hypot(x - drag.x0, y - drag.y0) > (drag.slop || 6)) drag.tap = false;   // a drag, not a tap
       M.view.x = drag.vx - (x - drag.x0) / M.view.s;
       M.view.y = drag.vy - (y - drag.y0) / M.view.s;
       dirty = true;
@@ -2763,6 +2799,7 @@ window.AckMap = (() => {
       const n = hit(...pos(e));                      // a tap: a router or device says how it is placed
       if (isThing(n)) tapCard(n); else hint('');
     }
+    if (drag && drag.key && drag.moved && M.nodes.get(drag.key)) dropped(M.nodes.get(drag.key), drag.was);
     if (drag && drag.zdraw) finishZone(drag);
     if (!readOnly && drag && (drag.key || drag.pan || drag.layer || drag.board || drag.facing || drag.zone)) { scheduleSave(); if (drag.facing) renderList(); }
     drag = ptrs.size === 1 && !readOnly ? { pan: true, x0: [...ptrs.values()][0].x, y0: [...ptrs.values()][0].y, vx: M.view.x, vy: M.view.y } : null;
@@ -3149,7 +3186,7 @@ window.AckMap = (() => {
     walk = walk ? null : { marks: [] };
     $('#map-walk').classList.toggle('on', !!walk);
     $('#map-walk').textContent = walk ? 'Done checking' : 'Walk check';
-    accNote(walk ? 'Walk around; every few steps, tap where you really are on the map. Each tap is compared with the tracking.' : '');
+    accNote(walk ? 'Walk around; every few steps, tap where you really are on the map. Each tap is compared with the tracking. In any zone you drew, 40 or more spread all over it also place the routers and devices in it.' : '');
     dirty = true;
   }
   async function walkMark(x, y) {
@@ -3165,11 +3202,12 @@ window.AckMap = (() => {
     } catch (e) { /* the page's own check still counts */ }
     const errs = walk.marks.map((q) => q.err).filter((v) => v !== null).sort((a, b) => a - b);
     const pis = walk.marks.map((q) => q.pi).filter((v) => v !== undefined && v !== null).sort((a, b) => a - b);
+    const per = (M.zones || []).filter((z) => !z.near).map((z) => [z.name, walk.marks.filter((q) => q.x >= z.x - 1 && q.x <= z.x + z.w + 1 && q.y >= z.y - 1 && q.y <= z.y + z.h + 1).length]).filter(([, n]) => n);
     const med = (v) => v[Math.floor(v.length / 2)];
     if (pis.length) pi = ` · on the Pi: ${fmtLen(med(pis))}`;
     accNote(`Walk check: ${walk.marks.length} tap${walk.marks.length > 1 ? 's' : ''}` +
       (errs.length ? `, typical error ${fmtLen(med(errs))}${pi}` : ', nobody tracked at those moments (move a little first)') +
-      `${walk.marks.length - errs.length ? ` · ${walk.marks.length - errs.length} with nobody tracked` : ''}. Keep tapping, or Done checking.`);
+      `${walk.marks.length - errs.length ? ` · ${walk.marks.length - errs.length} with nobody tracked` : ''}` + (per.length ? ` · ${per.map(([k, n]) => `${k} ${n}`).join(', ')} (16 in a zone at least, 40 or more is better)` : '') + `. Keep tapping, or Done checking.`);
     dirty = true;
   }
   // Fit routers to the walk check's taps: each router in turn, tried over a

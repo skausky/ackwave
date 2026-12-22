@@ -72,6 +72,32 @@ def main():
     rid = d.routes_load()[0]['id']
     ok, msg = d.command(dict(cmd='route_sound', id=rid, sound='rising', sound_on=['hub']))
     assert ok and 'rising' in msg and d.visits(1)['routes'][0]['sound'] == 'rising', msg
+    # beeps chosen while the buzzers are quiet: kept, said, not fought over, and used when it ends
+    d.sats[SAT] = dict(at=time.time(), motion=False)
+    key = 'sat:' + SAT
+    d.command(dict(cmd='quiet', quiet=dict(on=False)))
+    d.command(dict(cmd='mute', minutes=60))
+    d._mute_step(time.time() + 6)
+    d.sat_q.clear(); d.sat_cmds.clear(); s.outbox.clear(); del sent[:]
+    ok, msg = d.command(dict(cmd='sound', board=SAT, mode='beep', vol=10, hz=2700))
+    assert ok and 'muted until' in msg and d.cfg['board_cfg'][SAT]['SOUND'] == 'SOUND,beep,10,2700', msg
+    assert not any('SOUND,beep' in x for x in s.outbox + sent), 'not sent only to be switched off again'
+    assert d._sat_settings_view(SAT)['SOUND']['held'] == 'SOUND,beep,10,2700'
+    ok, msg = d.command(dict(cmd='sound', mode='beep', vol=12, hz=2700))
+    assert ok and 'muted until' in msg and d.cfg['sound'] == ['beep', 12, 2700] and s.sound_want[0] == 'off', msg
+    d.sat_q.clear(); d.sat_cmds.clear(); s.outbox.clear(); del sent[:]
+    d._sat_reapply(SAT, 'restarted')                     # restarted while quiet: still quiet
+    gone = s.outbox + sent + [e['line'] for q_ in d.sat_q.values() for e in q_]
+    assert any('SOUND,off' in x for x in gone) and not any('SOUND,beep' in x for x in gone), gone
+    d.sat_q.clear(); d.sat_cmds.clear(); s.outbox.clear(); del sent[:]
+    d.command(dict(cmd='mute', minutes=0))
+    d._mute_step(time.time() + 20)
+    gone = s.outbox + sent + [e['line'] for q_ in d.sat_q.values() for e in q_]
+    assert key not in d.cfg['muted'] and s.sound_want == ('beep', 12, 2700) and any('SOUND,beep,10,2700' in x for x in gone), gone
+    assert d._board_want(SAT)['SOUND'] == 'SOUND,beep,10,2700' and 'held' not in d._sat_settings_view(SAT)['SOUND']
+    d.command(dict(cmd='quiet', quiet=dict(on=True, start='00:00', end='23:59')))
+    if sounds.in_quiet(d.cfg['quiet']):
+        assert 'quiet hours are on until 11:59 PM' in d.command(dict(cmd='sound', board=SAT, mode='beep', vol=10, hz=2700))[1]
     print('SOUNDS TESTS PASSED')
 
 

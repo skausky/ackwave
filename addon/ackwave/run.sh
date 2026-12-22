@@ -1,6 +1,7 @@
 #!/bin/sh
 # Starts the ackwave dashboard for Home Assistant's sidebar (ingress only).
-# Data and settings live in /share/ackwave (the board-key secret too, owner-only).
+# Data and settings live in /share/ackwave; the secret the boards' keys come from in
+# /data (this add-on's own: no share or other add-on shows it).
 OUT=/share/ackwave
 mkdir -p "$OUT" && chmod 700 "$OUT"
 opt() { python3 -c "import json,sys; v=json.load(open('/data/options.json')).get(sys.argv[1]); print(v if v not in (None, False) else '')" "$1"; }
@@ -16,9 +17,12 @@ done
 echo "Boards on: $PORTS"
 # New firmware for the hub (copied to $OUT/firmware by the PC, with a FLASH_ME
 # marker): flashed on the first port before the dashboard starts, then the
-# marker is renamed so it runs once.
+# marker is renamed so it runs once. Only with the flash_hub option on: whoever can write
+# to /share could otherwise put their own firmware on the board that holds every key.
 FW="$OUT/firmware"
-if [ -f "$FW/FLASH_ME" ] && [ -f "$FW/flash_args" ]; then
+if [ -f "$FW/FLASH_ME" ] && [ "$(opt flash_hub)" != "True" ]; then
+    echo "New hub firmware is waiting but flash_hub is off (add-on options): NOT flashed. If you did not put it there, delete $FW."
+elif [ -f "$FW/FLASH_ME" ] && [ -f "$FW/flash_args" ]; then
     HUBPORT=${PORTS%% *}
     BUILD=$(head -c 40 "$FW/BUILD" 2>/dev/null | tr -cd 'A-Za-z0-9._+-')
     echo "Flashing new firmware (build ${BUILD:-unknown}) on $HUBPORT ..."
@@ -36,4 +40,4 @@ fi
 # the dashboard's arrays are small, one thread does them faster
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 # shellcheck disable=SC2086
-exec python3 -u /app/tools/web.py $PORTS --ingress --port 8765 --out "$OUT" --give-up 60 $NORAW
+exec python3 -u /app/tools/web.py $PORTS --ingress --port 8765 --out "$OUT" --secret-file /data/board-secret --give-up 60 $NORAW

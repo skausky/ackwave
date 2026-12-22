@@ -79,12 +79,12 @@
   const now = () => (slow && slow.sensors && slow.sensors.now) || [];
   const nameOf = (k) => (now().find((s) => s.key === k) || {}).name || (k === 'hub' ? 'Hub' : k);
   const ends = () => (slow && slow.wires && slow.wires.ends) || {};
-  const endName = (k) => { const e = ends()[k] || {}; return e.kind === 'router' ? 'the router' : e.name && e.name !== 'unknown' ? e.name : e.kind === 'board' ? 'another board' : 'a device'; };
+  const endName = (k) => { const e = ends()[k] || {}; return e.kind === 'router' ? e.name || 'the router' : e.name && e.name !== 'unknown' ? e.name : e.kind === 'board' ? 'another board' : 'a device'; };
 
   // Where in a room, from the lines between boards, routers and devices: only what they back up.
   function whereNow(key, room) {
     const w = (slow && slow.wires) || {}, words = w.words || [], wires = w.wires || [];
-    if (words.some((x) => x.kind === 'near' && x.end === key)) return 'right by the board';
+    if (words.some((x) => x.kind === 'near' && x.end === key)) return `right by ${room}`;
     const linked = (e) => wires.some((x) => (x.a === key && x.b === e) || (x.b === key && x.a === e));
     const near = words.find((x) => x.kind === 'near' && x.end && linked(x.end));
     if (near) return `near ${endName(near.end)}`;
@@ -95,10 +95,28 @@
   function whereThen(e) {
     const w = e.where, top = w && (w.ends || [])[0];
     if (!w) return null;
-    if (w.near >= 0.5) return 'right by the board';
+    if (w.near >= 0.5) return `right by ${nameOf(e.key) === e.key ? e.name : nameOf(e.key)}`;
     if (!top || top[1] < 0.5) return null;
-    return `near ${top[0] === 'unknown' ? 'a device' : /router/i.test(top[0]) ? 'the router' : top[0]}`;
+    return `near ${top[0] === 'unknown' ? 'a device' : top[0]}`;
   }
+  // Breathing is read on a board's line to its router, so that line is all that can be said of where.
+  // With someone still there it counts; without, only a clear rhythm is shown, as unconfirmed
+  // (an empty room has read as breathing before).
+  const stateOf = (k) => ((slow && slow.bstates) || []).find((b) => b.key === k) || {};
+  const routerOf = (k) => stateOf(k).router_name || 'its router';
+  function breathOf(s) {
+    const b = stateOf(s.key), lv = b.breathing;
+    if (!['possible', 'clear'].includes(lv) || !b.breathing_rate || !['still', 'quiet', 'empty'].includes(s.state)) return null;
+    const rate = `about ${Math.round(b.breathing_rate)} a minute`;
+    if (s.state === 'still') return { sure: true, text: `breathing ${rate}${lv === 'possible' ? ' (faint)' : ''}` };
+    return lv === 'clear' ? { sure: false, text: `possible breathing ${rate}, nobody confirmed` } : null;
+  }
+  // moving, but no one spot: at least which of its lines react
+  function linesNow(s) {
+    const by = [...new Set(stateOf(s.key).by || [])];
+    return by.length ? `on the line${by.length > 1 ? 's' : ''} from ${s.name} to ${list(by.length > 3 ? [...by.slice(0, 2), `${by.length - 2} more`] : by)}` : null;
+  }
+  const lineOf = (s) => `on the line from ${s.name} to ${routerOf(s.key)}`;
   const STATES = { moving: ['Movement', 'move'], still: ['Someone, still', 'here'], empty: ['Quiet', 'quiet'], quiet: ['Quiet', 'quiet'],
     calibrating: ['Getting ready', 'off'], weak: ['Weak signal', 'warn'], gone: ['Not heard', 'off'] };
   const stateWord = (s) => (STATES[s.state] || [s.word || s.state])[0];
@@ -147,10 +165,11 @@
       if (!ss.length) { word = 'No boards heard'; sub = 'Check that the hub is plugged in'; } else if (mv.length) {
         word = `${list(mv.map((s) => s.name))} ${mv.length > 1 ? 'see' : 'sees'} movement`; cls = 'move';   // the sensor is sure of this much: it sees through walls and floors, so not "in" that room
         const est = [mv.length === 1 && whereNow(mv[0].key, mv[0].name), roomNow()].filter(Boolean).join(', ');
-        sub = `Since ${clock(Math.min(...mv.map((s) => s.since)))} · ${est ? `Probably ${est}` : 'Where exactly isn\'t known'}`;
+        sub = `Since ${clock(Math.min(...mv.map((s) => s.since)))} · ${est ? `Probably ${est}` : (mv.length === 1 && cap(linesNow(mv[0]))) || 'Where exactly isn\'t known'}`;
       } else if (ss.every((s) => s.state === 'gone')) { word = 'No boards heard'; sub = 'Check their power and the hub\'s USB cable'; } else if (ss.every((s) => ['calibrating', 'gone'].includes(s.state))) { word = 'Getting ready'; sub = 'Keep still for a few seconds'; } else {
         word = here.length ? 'Someone home, still' : 'All quiet'; cls = here.length ? 'here' : 'quiet';
-        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, roomNow(), last ? `Last movement ${ago(last.t1)} in ${last.name}` : null].filter(Boolean).join(' · ');
+        const br = here.map((s) => [s, breathOf(s)]).filter(([, b]) => b);
+        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, br.length ? cap(br.map(([s, b]) => `${b.text}, ${lineOf(s)}`).join('; ')) : null, roomNow(), last ? `Last movement ${ago(last.t1)} in ${last.name}` : null].filter(Boolean).join(' · ');
       }
     }
     if (changed('hero', [word, sub, cls])) { $('#hero').className = `hero ${cls}`; $('#hero-word').textContent = word; $('#hero-sub').textContent = sub; }
@@ -163,9 +182,10 @@
     if (changed('facts', facts)) $('#facts').replaceChildren(...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
     const rows = ss.map((s) => {
       const st = STATES[s.state] || [s.word, 'off'], act = s.state === 'gone' ? null : actOf(s.key), prev = all.find((e) => e.key === s.key && !e.live);
-      const note = s.state === 'moving' ? cap(whereNow(s.key, s.name)) || `Since ${clock(s.since)}` : s.state === 'gone' ? 'Check that it has power' : s.state === 'weak' ? 'Move it closer to the router'
-        : s.state === 'calibrating' ? 'Leave the room for 10 seconds' : prev ? `Last movement ${ago(prev.t1)}` : 'No movement today';
-      return [s.key, s.name, st[0], st[1], [act, note].filter(Boolean).join(' · ')];
+      const note = s.state === 'moving' ? cap(whereNow(s.key, s.name) || linesNow(s)) || `Since ${clock(s.since)}` : s.state === 'gone' ? 'Check that it has power' : s.state === 'weak' ? 'Move it closer to the router'
+        : s.state === 'calibrating' ? 'Leave the room for 10 seconds' : prev ? `Last movement ${ago(prev.t1)}${whereThen(prev) ? `, ${whereThen(prev)}` : ''}` : 'No movement today';
+      const br = breathOf(s);
+      return [s.key, s.name, st[0], st[1], [act, br && cap(`${br.text}, ${lineOf(s)}`), note].filter(Boolean).join(' · ')];
     });
     $('#now-empty').hidden = ss.length > 0;
     if (changed('rooms', rows)) {
@@ -237,12 +257,14 @@
   function boardCfg(key) {                              // what the Pi knows of a board's own settings
     if (key === 'hub') {
       const se = (slow.settings || {}).sens;
-      return { sound: slow.sound, led: slow.led, buzzer: slow.sound ? slow.sound.buzzer !== false : null, sens: se || 'default' };
+      const w = (slow.settings || {}).sound, held = !!(w && w[0] !== 'off' && ((slow.sounds || {}).muted || []).includes('hub'));
+      return { held, sound: held ? { mode: w[0], vol: w[1], hz: w[2] } : slow.sound, led: slow.led, buzzer: slow.sound ? slow.sound.buzzer !== false : null, sens: se || 'default' };
     }
     const c = ((slow.sat_settings || {})[key.slice(4)]) || {};
     const ln = (k) => ((c[k] && (c[k].have || c[k].line)) || '').split(',');
-    const so = ln('SOUND'), le = ln('LEDSET'), se = ln('SENS');
-    return { sound: so.length === 4 ? { mode: so[1], vol: +so[2], hz: +so[3] } : null, led: le.length === 5 ? { mode: le[1], bright: +le[2], pattern: le[3], color: `#${le[4]}` } : null,
+    const held = /^SOUND,(beep|alarm),/.test((c.SOUND || {}).held || '');
+    const so = held ? c.SOUND.held.split(',') : ln('SOUND'), le = ln('LEDSET'), se = ln('SENS');
+    return { held, sound: so.length === 4 ? { mode: so[1], vol: +so[2], hz: +so[3] } : null, led: le.length === 5 ? { mode: le[1], bright: +le[2], pattern: le[3], color: `#${le[4]}` } : null,
       buzzer: c.HW ? c.HW.buzzer : null, sens: se.length === 2 && se[1] !== 'default' ? +se[1] : 'default' };
   }
   function boardSheet(key) {
@@ -252,7 +274,10 @@
     const kv = el('dl', { className: 'kv' });
     const live = () => {
       const b = (slow.bstates || []).find((x) => x.key === key) || {}, n = now().find((x) => x.key === key) || s;
-      const rows = [['State', [stateWord(n), actOf(key)].filter(Boolean).join(' · ')], ['Movement level', b.level === undefined ? '–' : `${Number(b.level).toFixed(2)} of 1.00 needed`],
+      const br = breathOf(n), prev = moves(0).find((e) => e.key === key && !e.live);
+      const where = n.state === 'moving' ? whereNow(key, n.name) || linesNow(n) : prev && whereThen(prev) ? `last moved ${whereThen(prev)}` : null;
+      const rows = [['State', [stateWord(n), actOf(key)].filter(Boolean).join(' · ')], ['Where', where ? cap(where) : 'Not known'],
+        ['Breathing', br ? `${cap(br.text)}, ${lineOf(n)}` : n.state === 'moving' ? 'Not read while someone moves' : b.breathing === 'none' || b.breathing === 'possible' ? 'None found' : 'No reading yet'], ['Movement level', b.level === undefined ? '–' : `${Number(b.level).toFixed(2)} of 1.00 needed`],
         ['Router signal', b.router_rssi ? `${b.router_rssi} dBm` : '–'], ['Answers', b.acks === undefined ? '–' : `${Math.round(b.acks)} a second`], ['Connection', b.via === 'usb' ? 'USB' : 'Over the air']];
       kv.replaceChildren(...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
     };
@@ -269,6 +294,7 @@
       field('Sensitivity', chips([['default', 'Recommended'], [140, 'High'], [160, 'Medium'], [180, 'Low']], c.sens, (v) => cmd({ cmd: 'sens', ...to, x100: v }), 'Sensitivity')),
       ...(c.buzzer === false ? [el('p', { className: 'note', style: 'margin-top:14px', textContent: 'This board has no buzzer wired.' })] : [
         field('Its own sound on movement', chips([['off', 'Off'], ['beep', 'Beeps'], ['alarm', 'Alarm']], c.sound ? so.mode : null, (v) => sound({ mode: v }), 'Sound')),
+        ...(c.held ? [el('p', { className: 'note', textContent: 'Saved, but quiet for now: buzzers are muted or in quiet hours.' })] : []),
         field('Volume', el('div', { className: 'row' }, vol, el('button', { type: 'button', className: 'btn ghost', textContent: 'Try', onclick: () => cmd({ cmd: 'sound', ...to, test: true }) })))]),
       field('Light', chips([['status', 'Status'], ['motion', 'Movement only'], ['off', 'Off']], c.led ? le.mode : null, (v) => led({ mode: v }), 'Light')),
       field('Brightness', br),
@@ -320,6 +346,21 @@
 
   // ---------- Setup ----------
   let scanned = false;
+  // What the walk check has found (devfit.py): progress per zone, what is placed, what it still needs
+  function renderWalk() {
+    const w = slow.walk_dev, m = window.SimpleMap && window.SimpleMap.unit === 'm';
+    if (!changed('walk', [w, m])) return;
+    const len = (x) => (m ? `${x.toFixed(1)} m` : `${Math.max(1, Math.round(x / 0.3048))} ft`);
+    const row = (a, b) => el('li', { className: 'item' }, el('div', {}, el('b', { textContent: a }), el('div', { className: 'note', textContent: b })));
+    const zones = w ? w.zones.map((z) => row(z.name, !z.taps ? 'Not walked yet' : z.taps < w.need ? `${z.taps} taps, ${w.need - z.taps} more to start` : z.taps < 40 ? `${z.taps} taps, 40 or more is better` : `${z.taps} taps`)) : [];
+    $('#walk-box').replaceChildren(
+      ...(w && w.placed.length ? [el('h3', { textContent: 'Found by your walk' }), el('ul', { className: 'list plain' }, ...w.placed.map((p) => row(p.name, `${p.zone ? `In ${p.zone}, ` : ''}give or take ${len(p.err_m)}`)))] : []),
+      ...(w && w.waiting.length ? [el('h3', { style: 'margin-top:14px', textContent: 'Not found yet' }), el('ul', { className: 'list plain' }, ...w.waiting.map((p) => row(p.name, cap(p.why))))] : []),
+      ...(w && w.check.length ? [el('p', { className: 'note', textContent: `Checked against what you set to exact: ${w.check.map((c) => `${c.name} ${len(c.err_m)} off`).join(', ')}.` })] : []),
+      ...(zones.length ? [el('h3', { style: 'margin-top:14px', textContent: 'Walked so far' }), el('ul', { className: 'list plain' }, ...zones)] : []),
+      ...(w ? [] : [el('p', { className: 'note', textContent: 'Let ackwave find where they are. On the map: 1. draw a zone around each area, 2. drop each router and device in its zone, 3. start Walk check and tap where you stand, all over the zone.' })]),
+      el('a', { href: 'index.html#/map', className: 'btn ghost', style: 'margin-top:12px;display:inline-block', textContent: w ? 'Walk some more' : 'Open the map' }));
+  }
   function renderSetup() {
     if (!slow) return;
     const boards = [];
@@ -331,6 +372,7 @@
         ok ? el('button', { type: 'button', className: 'btn ghost', textContent: 'Change', onclick: () => boardSheet(k) }) : null)) : [el('li', { className: 'empty', textContent: 'No boards found. Plug the hub into this machine\'s USB.' })]));
     }
     if (window.SimpleHouse) window.SimpleHouse.card($('#house-box'));
+    renderWalk();
     const net = slow.network || {}, best = new Map();
     for (const n of net.nets || []) if (n.name && (!best.has(n.name) || best.get(n.name) < n.rssi)) best.set(n.name, n.rssi);
     const nets = [...best].sort((a, b) => b[1] - a[1]), busy = net.state === 'scanning';

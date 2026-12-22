@@ -407,7 +407,37 @@ def pi_places_radios():
     d._locate_step()
     g = d.located[DEV]
     assert g['outside'] and math.dist((g['x'], g['y']), (1.0, 1.0)) < 1.5, g
-    d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='House', x=-1.0, y=-1.0, w=9.0, h=9.0, watch=True)], edits=['zones']))
+    # a house with no board in it (a guest house): shown around its middle, as wide as it, and why; not on a made-up spot
+    G1, G2 = mac(0x5c, 0xaa, 0xfd, 6, 6, 1), mac(0x5c, 0xaa, 0xfd, 6, 6, 2)
+    for k, at in ((G1, (32.0, 6.0)), (G2, (26.0, 1.0))):
+        heard[k] = [[o, lvl(spots[o], at, -52.0)] for o in spots]
+    more = nodes + [dict(key=k, name=k, x=0.0, y=0.0, placed=False) for k in (G1, G2)]
+    other = dict(id='house', name='Other', x=25.0, y=-1.0, w=9.0, h=9.0, watch=True)
+
+    def again(ns):
+        d.map_save(dict(nodes=ns, zones=[other], edits=['zones'] + ['node:' + n['key'] for n in ns]))
+        d._layout_at, d._locate_at, d._heard_at = -9.0, 0.0, 0.0
+        d._heard_avg.clear()
+        d._locate_step()
+    again(more)
+    g, g2 = d.located[G1], d.located[G2]
+    assert g['vague'] and math.dist((g['x'], g['y']), (29.5, 3.5)) < 1.5 and 6 < g['err_m'] < 6.5 and '2 boards inside' in g['warn'][0], g
+    assert (g['x'], g['y']) != (g2['x'], g2['y']), 'not on one dot'
+    assert not d.located[DEV].get('vague') and d.located[DEV]['outside'], 'one by your boards is still placed there'
+    # three boards moved in: placed for real
+    keep = dict(spots), {k: heard[k] for k in heard}
+    spots.update({A_: (26.0, 0.0), B_: (26.0, 7.0), C_: (33.0, 3.5)})
+    for t in spots:
+        heard[t] = [[o, lvl(spots[o], spots[t], -42.0)] for o in spots if o != t]
+    heard[G1] = [[o, lvl(spots[o], (28.0, 3.0), -52.0)] for o in spots]
+    again([dict(n, x=spots[n['key']][0], y=spots[n['key']][1]) if n['key'] in spots else n for n in more])
+    g = d.located[G1]
+    assert not g.get("vague") and math.dist((g["x"], g["y"]), (28.0, 3.0)) < 1.5, g
+    spots.clear(); spots.update(keep[0]); heard.clear(); heard.update(keep[1])
+    del heard[G1], heard[G2]
+    d.map_save(dict(nodes=nodes, zones=[dict(id='house', name='House', x=-1.0, y=-1.0, w=9.0, h=9.0, watch=True)],
+                    edits=['zones'] + ['node:' + n['key'] for n in nodes]))
+    d._heard_avg.clear()
     # placed by you: left alone; the router you placed joins the check
     nodes = [dict(n, placed=True, x=3.0, y=2.0) if n['key'] == R else n for n in nodes]
     assert d.map_save(dict(nodes=nodes, edits=['node:' + R]))[0]
