@@ -118,7 +118,7 @@ Any number of ESP32-S3 boards (8 per hub) can work together without joining any 
 
 - **Presence, not just motion.** A board says someone is still there after it saw movement (15 min), kept up to an hour by small movements under the threshold, breathing on its router line, or a device it links to being handled (Polite WiFi's other finding: a phone's ACKs swing in a hand). None of those starts presence on its own. **Settings → Board lights** gives each board's LED one colour and effect for motion and another for presence (`LEDPRES`, `PRES`: needs the firmware from 2026-12-13 on the hub and that board).
 - **Daily brief and check-ins.** Home and History open with a brief worked out from the sensor log (likely and sure movement only): when the house went quiet and when the day started, each time someone was up in the night with its length, sensors and confidence, today's movement per hour against this house's own baseline (the same weekday, else weekdays or weekend days; from 5 days of history), what deviates from it, and every time a sensor wasn't heard. **Settings → Check-ins** tells your phone when there has been no movement by a time, or for some hours in a window; each one is first run over the past 14 days, is off until you switch it on, and sends nothing when a sensor wasn't heard. It senses movement: quiet is not asleep, people aren't told apart, and it is no emergency alarm (`tools/insights.py`).
-- **Routers and devices placed by themselves.** Once two or more boards are placed and you draw the area around the house, the Pi places every router and device from how loudly the boards hear it, with this house's own fading fitted from the boards hearing each other and an error radius on each. It checks itself by locating each placed board from the others: Home shows "placement ±…". See [docs/localization.md](docs/localization.md) for what signal strength can and can't do, and the next rungs (FTM; why arrival-time differences can't work with microsecond timestamps).
+- **Routers and devices placed by themselves.** Once two or more boards are placed and you draw the area around the house, the Pi places every router and device from how loudly the boards hear it, with this house's own fading fitted from the boards hearing each other and an error radius on each. It checks itself by locating each placed board from the others: Home shows "placement ±…". See [docs/localization.md](docs/localization.md) for what signal strength can and can't do, and the next rungs (FTM; time of flight from the boards' own pokes, `CSI_TOF=1`).
 
 **Home Assistant add-on** (Home Assistant OS on a Pi; the hub moves to its USB for good):
 
@@ -230,6 +230,7 @@ Requires ESP-IDF v5.x and an ESP32-S3.
    | `MAX_CH` | 13 | use 11 in the US |
    | `POKE_HZ` | 100 | ACK pokes per second; 0 = beacons only |
    | `CSI_PROBE` | 0 | 1 = log every callback (bring-up) |
+   | `CSI_TOF` | 0 | 1 = time other boards' pokes and their ACKs, for `tools/tof.py` (experiment) |
    | `BUZZER_GPIO` | -1 | piezo pin; -1 = no buzzer |
    | `BUZZER_ACTIVE` | 0 | 0 = passive piezo (PWM tone), 1 = active buzzer |
    | `BUZZER_HZ` | 2700 | pitch of the chime and siren: set it to your buzzer's loudest (find it with `BEEP,700,<hz>`; a piezo is only loud near its resonance, one OSEPP buzzer at 3800 Hz) |

@@ -1644,6 +1644,75 @@ static inline bool is_ack_to(const uint8_t *f, int len, const uint8_t me[6]) {
     return f && len >= 10 && f[0] == 0xD4 && memcmp(f + 4, me, 6) == 0;
 }
 
+// ---------------- Time of flight, listening (CSI_TOF; docs/localization.md) ----------------
+// Another board pokes a device; this one hears the poke and then the device's ACK. The time
+// between them, on this board's own clock, is fixed parts (the frames, the device's turnaround)
+// plus (poker to device + device to here - poker to here) / c. The radio stamps whole
+// microseconds (300 m), but its clock and the poker's drift past each other, so over thousands
+// of pokes the average of (stamp of ACK - stamp of poke) settles on the true time to ~1 ns.
+#define TOF_MAX      24
+#define TOF_MIN_US   20                       // an ACK nearer or later than this to the poke isn't its answer
+#define TOF_MAX_US   200
+typedef struct {
+    uint8_t  peer[6], target[6];              // who poked, whom
+    uint32_t n;
+    uint64_t us, us2, cyc;                    // sums of the difference (us), its square, and in CPU cycles
+    uint32_t n_cyc;
+    int32_t  rssi_poke, rssi_ack;             // sums
+    bool     used;
+} tof_link_t;
+typedef struct {
+    bool     open;                            // a poke heard, its ACK awaited
+    uint8_t  peer[6], ta[6], ra[6];
+    uint32_t ts, cyc;
+    int      rssi;
+    tof_link_t l[TOF_MAX];
+} tof_t;
+
+// A frame that isn't an ACK. True if it is a peer's poke (its real MAC in the pending entry).
+static inline bool tof_poke(tof_t *t, const peer_list_t *peers, const uint8_t *f, int len,
+                            uint32_t ts, uint32_t cyc, int rssi) {
+    t->open = false;                          // whatever came between: the next ACK isn't the poke's
+    if (!f || len != 24 || (f[0] & 0xFC) != 0x48) return false;   // a null frame
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (!peers->p[i].used || poke_ta_node(peers->p[i].mac, f + 10) < 0) continue;
+        memcpy(t->peer, peers->p[i].mac, 6);
+        memcpy(t->ra, f + 4, 6);
+        memcpy(t->ta, f + 10, 6);
+        t->ts = ts; t->cyc = cyc; t->rssi = rssi;
+        return t->open = true;
+    }
+    return false;
+}
+
+// An ACK. Returns the link it was counted on, or -1 (not the answer to the poke just heard).
+static inline int tof_ack(tof_t *t, const uint8_t *f, int len, uint32_t ts, uint32_t cyc, int rssi, uint32_t cyc_per_us) {
+    if (!t->open || !is_ack_to(f, len, t->ta)) return -1;
+    t->open = false;
+    uint32_t d = ts - t->ts, dc = cyc - t->cyc;
+    if (d < TOF_MIN_US || d > TOF_MAX_US) return -1;
+    int k = -1;
+    for (int i = 0; i < TOF_MAX && k < 0; i++)
+        if (t->l[i].used && memcmp(t->l[i].peer, t->peer, 6) == 0 && memcmp(t->l[i].target, t->ra, 6) == 0) k = i;
+    for (int i = 0; i < TOF_MAX && k < 0; i++)
+        if (!t->l[i].used) {
+            k = i;
+            memset(&t->l[i], 0, sizeof t->l[i]);
+            memcpy(t->l[i].peer, t->peer, 6);
+            memcpy(t->l[i].target, t->ra, 6);
+            t->l[i].used = true;
+        }
+    if (k < 0) return -1;
+    tof_link_t *e = &t->l[k];
+    e->n++;
+    e->us += d;
+    e->us2 += (uint64_t)d * d;
+    if (dc / cyc_per_us + 10 >= d && dc / cyc_per_us <= d + 10) { e->cyc += dc; e->n_cyc++; }   // a late callback: left out
+    e->rssi_poke += t->rssi;
+    e->rssi_ack += rssi;
+    return k;
+}
+
 enum { CSI_REPLY = -2, CSI_DROP = -1, CSI_KIND_AP = 0, CSI_KIND_ACK = 1 };
 
 // Our made-up poke addresses, worked out once (they depend only on our MAC):

@@ -17,6 +17,7 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #include "mbedtls/aes.h"
 #include "esp_app_desc.h"
+#include "esp_cpu.h"
 #include "mbedtls/sha256.h"
 #include "freertos/semphr.h"
 #define CSI_PKT_BUF 128          // = CSI_OUT_LEN: the queue holds only what is sent
@@ -45,6 +46,9 @@
 #endif
 #ifndef CSI_PROBE
 #define CSI_PROBE      0         // 1 = log every CSI/ACK callback (hardware bring-up)
+#endif
+#ifndef CSI_TOF
+#define CSI_TOF        0         // experiment: 1 = time other boards' pokes and their ACKs (tools/tof.py)
 #endif
 #ifndef BOARD_HT_POKE
 #define BOARD_HT_POKE  0         // experiment: pokes to another board go at HT MCS0, so that board
@@ -857,9 +861,75 @@ static void probe_task(void *arg) {
 }
 #endif
 
+// ---------------- Time of flight, listening (tools/tof.py) ----------------
+// TOF,<poker>,<target>,<n>,<sum us>,<sum us^2>,<n cyc>,<sum cycles>,<cycles/us>,<rssi poke>,<rssi ack>
+// every 10 s per pair, and now and then TOFRAW,<target>,<poke's radio header>,<its ACK's> in hex:
+// the header's reserved words may hold a finer clock (it does on the ESP32-C3).
+#if CSI_TOF
+#define TOF_CYC_US  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
+typedef struct { uint8_t target[6]; wifi_pkt_rx_ctrl_t poke, ack; } tof_raw_t;
+static tof_t tof;
+static portMUX_TYPE tof_mux = portMUX_INITIALIZER_UNLOCKED;
+static wifi_pkt_rx_ctrl_t tof_poke_ctrl;          // Wi-Fi task only
+static QueueHandle_t tof_q;
+
+static void tof_task(void *arg) {
+    static tof_link_t copy[TOF_MAX];
+    static tof_raw_t r;
+    uint32_t last = now_ms();
+    for (;;) {
+        if (xQueueReceive(tof_q, &r, pdMS_TO_TICKS(500))) {
+            const uint8_t *a = (const uint8_t *)&r.poke, *b = (const uint8_t *)&r.ack;
+            printf("TOFRAW," MACF ",", MACA(r.target));
+            for (size_t i = 0; i < sizeof r.poke; i++) printf("%02x", a[i]);
+            printf(",");
+            for (size_t i = 0; i < sizeof r.ack; i++) printf("%02x", b[i]);
+            printf("\n");
+        }
+        if (now_ms() - last < 10000) continue;
+        last = now_ms();
+        taskENTER_CRITICAL(&tof_mux);
+        memcpy(copy, tof.l, sizeof copy);
+        memset(tof.l, 0, sizeof tof.l);
+        taskEXIT_CRITICAL(&tof_mux);
+        for (int i = 0; i < TOF_MAX; i++) {
+            const tof_link_t *e = &copy[i];
+            if (!e->used || !e->n) continue;
+            printf("TOF," MACF "," MACF ",%" PRIu32 ",%" PRIu64 ",%" PRIu64 ",%" PRIu32 ",%" PRIu64 ",%d,%d,%d\n",
+                   MACA(e->peer), MACA(e->target), e->n, e->us, e->us2, e->n_cyc, e->cyc, TOF_CYC_US,
+                   (int)(e->rssi_poke / (int32_t)e->n), (int)(e->rssi_ack / (int32_t)e->n));
+        }
+    }
+}
+
+static void tof_frame(const wifi_promiscuous_pkt_t *pkt, wifi_promiscuous_pkt_type_t type, uint32_t cyc) {
+    int len = (int)pkt->rx_ctrl.sig_len - 4;
+    if (type == WIFI_PKT_CTRL && len >= 10 && pkt->payload[0] == 0xD4) {
+        static uint32_t nth;
+        taskENTER_CRITICAL(&tof_mux);
+        int k = tof_ack(&tof, pkt->payload, len, pkt->rx_ctrl.timestamp, cyc, pkt->rx_ctrl.rssi, TOF_CYC_US);
+        tof_raw_t r = { .poke = tof_poke_ctrl, .ack = pkt->rx_ctrl };
+        if (k >= 0) memcpy(r.target, tof.l[k].target, 6);
+        taskEXIT_CRITICAL(&tof_mux);
+        if (k >= 0 && nth++ % 50 == 0) xQueueSend(tof_q, &r, 0);
+        return;
+    }
+    taskENTER_CRITICAL(&seen_mux);               // peers
+    taskENTER_CRITICAL(&tof_mux);
+    bool mine = tof_poke(&tof, &peers, type == WIFI_PKT_DATA ? pkt->payload : NULL, len, pkt->rx_ctrl.timestamp, cyc, pkt->rx_ctrl.rssi);
+    taskEXIT_CRITICAL(&tof_mux);
+    taskEXIT_CRITICAL(&seen_mux);
+    if (mine) tof_poke_ctrl = pkt->rx_ctrl;
+}
+#endif
+
 // ---------------- Wi-Fi callbacks (run in the Wi-Fi task) ----------------
 // Beacon sniffer: learns BSSIDs by SSID, tracks real channel, catches CSA
 static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+#if CSI_TOF
+    uint32_t cyc = esp_cpu_get_cycle_count();      // first thing: as close to the frame as code gets
+    if (tof_q) tof_frame(buf, type, cyc);
+#endif
     const wifi_promiscuous_pkt_t *pkt = buf;
     if (type == WIFI_PKT_CTRL && is_ack_to(pkt->payload, (int)pkt->rx_ctrl.sig_len - 4, rep_ta))
         rep_acked = 1;                                 // the hub got our report
@@ -2275,6 +2345,11 @@ void app_main(void) {
     probe_q = xQueueCreate(64, sizeof(probe_rec_t));
     configASSERT(probe_q);
     xTaskCreate(probe_task, "csi_probe", 3072, NULL, 4, NULL);
+#endif
+#if CSI_TOF
+    tof_q = xQueueCreate(4, sizeof(tof_raw_t));
+    configASSERT(tof_q);
+    xTaskCreate(tof_task, "csi_tof", 4096, NULL, 3, NULL);
 #endif
 
     ESP_ERROR_CHECK(esp_netif_init());

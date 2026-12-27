@@ -94,31 +94,45 @@ requests from a stranger. Cost: an FTM session takes the radio off its
 channel for tens of milliseconds, so it would run rarely (when a board starts
 or is moved), never during sensing.
 
-## Rung 3: arrival-time differences across boards (TDoA) — not with this hardware
+## Rung 3: time of flight, one board listening (built, not yet proven on the boards)
 
-The idea: several boards hear the *same* ACK. The differences in arrival time
-cancel the device's unknown turnaround and give hyperbolas that cross at the
-device.
+Earlier versions of this page ruled this out because the radio stamps frames in whole
+microseconds, 300 m of light. That was wrong. Both frames of a poke and its ACK can be
+stamped by one *listening* board, so no clocks need synchronising, and the poker's and the
+listener's crystals drift past each other, so the rounding averages out: about 0.41 us /
+sqrt(pokes), under half a metre of path in 10 minutes at 100 pokes/s. PeepLoc (Sie et al.,
+2025, arXiv 2506.18317) places access points this way with a pair of ESP32-S3s, one poking
+and one listening, to about 1.4 m.
 
-Why it can't work here: a board timestamps a frame (`rx_ctrl.timestamp`,
-`probe_rec_t.rx_ts`) in **microseconds**. Radio travels 300 m in one, and a
-house is 10 to 20 m across. TDoA needs nanoseconds, plus clocks synchronised to
-nanoseconds across boards. The hello exchanges sync to milliseconds at best.
-The C5 doesn't change that for frames it receives passively. Recorded here so
-it isn't tried blind.
+Each poker-listener pair puts a device on an ellipse with the two boards at its ends; the
+device's own turnaround (about 10 us) is the same in every pair and is solved for. `tools/tof.py`
+does it, and places nothing unless the boards' answers to each other fit where they are.
 
-## Rung 4: Wi-Peep's own method, from fixed boards
+**Try it** (one satellite on USB, nothing else reflashed; the others' ordinary pokes are what it times):
 
-Wi-Peep times the round trip itself: a poke out, the ACK back. The ACK goes
-after a fixed SIFS (10 µs on 2.4 GHz), so the remainder is distance. It needs
-nanosecond timestamps of the poke's end and the ACK's start, which Wi-Peep
-got from its own radio hardware. The ESP32's public API gives neither. If a
-future chip or SDK exposes FTM-grade timestamps on ordinary frames, the fixed
-boards would make this better than the drone: four anchors measuring all the
-time instead of one flying past.
+1. Leave the satellite at its spot on the map, with a laptop on its USB port.
+   `CSI_DEFS="CSI_TOF=1" idf.py build flash`
+2. Capture 20 minutes: `idf.py monitor | tee tof-south.log`. There should be `TOF,` lines
+   with thousands of answers for each pair.
+3. `python3 tools/tof.py tof-south.log --map map.json` (the add-on's map.json). It says how well the
+   boards' own answers fit their spots. Under 2 m: worth building into the satellites. It also
+   says whether the radio header hides a finer clock (one was found on the ESP32-C3:
+   Tschirschnitz et al., WiSec 2026).
+4. One listener gives three pairs a device; a spot needs four. Repeat at a second satellite and
+   give both logs.
+
+Simulated only, four boards, three listening: 0.7 m (median) for a plug outside the ring of
+boards, where signal strength gave 1.9 m. Real walls delay the signal, always longer, never shorter.
+
+Not known until step 3: whether the S3 stamps both frames at the same point, and whether a weak
+signal shifts the stamp.
 
 ## What would help most now
 
+- Set each device's floor, or let it be found: with three or more boards hearing it, a device you gave no
+  floor is tried on each (`localize.solve_floor`). An upstairs plug taken for one on the hub's floor came
+  out twice as far off (simulated).
+- A board beyond the device: outside the ring of boards signal strength is weakest.
 - Put the boards around the house, not in a line (the check says when they are).
 - Place one router at its real spot: it becomes a second check.
 - Set each board's facing: a board's back costs about 7 dB, and the fit

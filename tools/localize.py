@@ -244,7 +244,27 @@ def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=
     if alt:
         warn.append('another spot fits nearly as well (a louder radio farther away, or a quieter one nearer)')
     return dict(x=round(bx, 2), y=round(by, 2), err_m=round(max(spread, step / 2), 2), resid=resid,
-                P=round(float(P[i]), 1), heard_by=len(obs), warn=warn, alt=alt)
+                P=round(float(P[i]), 1), heard_by=len(obs), warn=warn, alt=alt, misfit=round(jb, 2))
+
+
+FLOOR_GAIN = 1.0                 # another floor must fit this much better (misfit) than the one it is on now
+
+
+def solve_floor(obs, env=None, floor_h=3.0, hub_floor=1, now=None, **kw):
+    """solve() for a radio whose floor you haven't set: tried on every floor that has a board, and on
+    the hub's. An upstairs plug solved as if it were on the hub's floor lands about twice as far off
+    (simulated, four boards: 3.2 m against 1.5 m). now: the floor it was on last time, kept unless
+    another clearly fits better. Under three boards the floor can't be told: it stays. The answer has 'floor'."""
+    base = now or hub_floor
+    floors = {base, hub_floor} | {a.get('floor') or hub_floor for a, _r in obs}
+    if len({a.get('key', i) for i, (a, _r) in enumerate(obs)}) < 3:
+        floors = {base}
+    best = None
+    for f in sorted(floors, key=lambda f: f != base):
+        g = solve(obs, env, floor_h, hub_floor, floor=f, **kw)
+        if g and (best is None or g['misfit'] < best['misfit'] - (FLOOR_GAIN if best['floor'] == base else 0)):
+            best = dict(g, floor=f)
+    return best
 
 
 def _region(mask, i, grow=0):

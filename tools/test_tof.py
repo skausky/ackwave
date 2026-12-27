@@ -1,0 +1,92 @@
+"""tof.py: whole-microsecond stamps averaged into a distance, the spot, the check that must hold first."""
+import math
+import os
+import struct
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from tof import C, check, links, parse, raw, report, spots  # noqa: E402
+
+M = {'hub': '24:0a:00:00:00:01', 'a': '24:0a:00:00:00:02', 'b': '24:0a:00:00:00:03', 'c': '24:0a:00:00:00:04'}
+AT = {'hub': (0.0, 0.0, 0.0), 'a': (-3.1, 0.4, 3.0), 'b': (-5.4, -2.6, 3.0), 'c': (0.5, -4.2, 3.0)}
+PLUG, REAL = '10:00:00:00:00:09', (-5.4, 0.15, 3.0)
+MAP = dict(hub_floor=1, floor_h=3.0, zones=[dict(x=-6.5, y=-7.0, w=14.0, h=8.5, watch=True)],
+           nodes=[dict(key='sat:' + M[k].upper(), x=AT[k][0], y=AT[k][1], floor=2, placed=True) for k in 'abc'] + [dict(key=PLUG, x=0, y=0, floor=2)])
+
+
+def logs(seed, n=60000, wall=0.5, jitter=0.0, listeners='abc'):
+    """What each listener prints: every frame stamped by flooring that board's own clock."""
+    r = np.random.default_rng(seed)
+    ppm = {k: 1 + r.normal(0, 10) * 1e-6 for k in M}
+    nlos = {frozenset((i, j)): r.exponential(wall) for i in M for j in list(M) + ['plug'] if i != j}
+    out = []
+    for li in listeners:
+        got = [f'ME,{M[li]}']
+        for ta in list(M) + ['plug']:
+            for po in M:
+                if len({li, po, ta}) < 3:
+                    continue
+                t, turn = REAL if ta == 'plug' else AT[ta], 10.4 if ta == 'plug' else 10.1
+                way = lambda i, p, q: (math.dist(p, q) + nlos[frozenset(i)]) / C
+                true = (64 * ppm[po] + turn + way((po, ta), AT[po], t) + way((li, ta), t, AT[li]) - way((po, li), AT[po], AT[li])) * ppm[li]
+                t0 = r.uniform(0, 1, n)
+                d = np.floor(t0 + true + r.normal(0, jitter, n) if jitter else t0 + true).astype(np.int64)
+                mac = PLUG if ta == 'plug' else M[ta]
+                for q in np.array_split(d, 6):
+                    got.append(f'TOF,{M[po]},{mac},{len(q)},{q.sum()},{(q * q).sum()},0,0,240,-50,-60')
+        out.append(got)
+    return out
+
+
+def join(ls):
+    got = {}
+    for g in ls:
+        got.update(parse(g)[0])
+    return got
+
+
+def main():
+    # the average of whole microseconds is a fraction of one: centimetres, not 300 m
+    got = join(logs(1, wall=0.0))
+    at = spots(MAP, None, {m for k in got for m in k[:2]})
+    assert at[M['hub']] == (0.0, 0.0, 0.0), 'the hub: the one board that is not in the map'
+    assert all(0.1 < s < 0.65 for *_x, s in links(got, at, PLUG))
+    errs, held = [], 0
+    for s in range(30):
+        lines, found = report(join(logs(s)), [], MAP)
+        if PLUG in found:
+            held += 1
+            errs.append(math.dist((found[PLUG]['x'], found[PLUG]['y']), REAL[:2]))
+    print(f'three listening: {held}/30 told, median {np.median(errs):.2f} m, 80 % within {np.quantile(errs, 0.8):.2f} m')
+    assert held >= 27 and np.median(errs) < 1.5, (held, errs)
+    # stamps that jump about by microseconds average out too, only slower; a stamp that lies is caught
+    got = join(logs(3))
+    k = next(k for k in got if k[2] == M['c'])
+    got[k]['us'] += int(0.05 * got[k]['n'])           # 50 ns wrong on one pair: 15 m
+    lines, found = report(got, [], MAP)
+    assert not found and any('not good enough' in ln for ln in lines), lines
+    # one board listening: the boards' own check works, a device needs a pair more
+    c = check(join(logs(5, listeners='a')), at)
+    assert c and c['ok'] and len(c['rows']) == 3, c
+    lines, found = report(join(logs(5, listeners='a')), [], MAP)
+    assert not found and any('3 pairs, 4 needed' in ln for ln in lines), lines
+    # too few answers, half lines, an unplaced house
+    assert check(join(logs(5, n=600)), at) is None
+    assert parse(['TOF,x', 'TOF,1,2,3', 'TOFRAW,a,zz,zz', '', 'ME,aa', 'TOF,a,b,x,1,1,1,1,1,1,1'])[0] == {}
+    assert 'not possible' in report(join(logs(5)), [], dict(nodes=[]))[0][-1]
+    # a finer clock hidden in a reserved word is found, noise and constants are not
+    r, rows = np.random.default_rng(0), []
+    for _ in range(200):
+        t, d = r.uniform(0, 4e9), 80.0371 + r.normal(0, 0.004)
+        head = lambda x: struct.pack('<6I', 7, int(r.integers(2 ** 32)), int(x) % 2 ** 32, int(x * 640) % 2 ** 32, 0, 3)
+        rows.append((PLUG, head(t), head(t + d)))
+    f = raw(rows)
+    assert len(f) == 1 and f[0]['word'] == 3 and abs(f[0]['per_us'] - 640) < 8 and f[0]['scatter_ns'] < 10, f
+    assert raw([(t, a[:12], b[:12]) for t, a, b in rows]) == []
+    print('TOF TESTS PASSED')
+
+
+if __name__ == '__main__':
+    main()

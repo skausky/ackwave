@@ -51,6 +51,30 @@ def quiet_devices():
     assert new < 0.7 * old, (old, new)
 
 
+def floors():
+    """A device whose floor nobody set: found, and the answer closer for it."""
+    from localize import solve_floor
+    B = {k: dict(key=k, x=x, y=y, floor=f, facing=None) for k, x, y, f in
+         (('hub', 0.0, 0.0, 1), ('a', -3.1, 0.4, 2), ('b', -5.4, -2.6, 2), ('c', 0.5, -4.2, 2))}
+    r = np.random.default_rng(2)
+
+    def lv(P, o, t):
+        d = max(0.5, math.dist((o['x'], o['y'], 3.0 * o['floor']), (t['x'], t['y'], 3.0 * t['floor'])))
+        return P - 30 * math.log10(d) - 10 * abs(o['floor'] - t['floor']) + r.normal(0, 4)
+    box, right, old, new = dict(x=-6.1, y=-6.8, w=14.0, h=7.9), 0, [], []
+    for i in range(60):
+        h = {k: [[o, lv(-40, B[o], a)] for o in B if o != k] for k, a in B.items()}
+        env, t = fit_env(B, h), dict(x=r.uniform(-6, 2), y=r.uniform(-6.5, 1), floor=1 + i % 2)
+        obs = [(o, lv(-44, o, t)) for o in B.values()]
+        g, f1 = solve_floor(obs, env, p0=env['A'], box=box), solve(obs, env, p0=env['A'], box=box)
+        right += g['floor'] == t['floor']
+        if t['floor'] == 2:
+            new.append(math.dist((g['x'], g['y']), (t['x'], t['y'])))
+            old.append(math.dist((f1['x'], f1['y']), (t['x'], t['y'])))
+    assert right >= 52 and np.median(new) < 0.75 * np.median(old), (right, np.median(new), np.median(old))
+    assert solve_floor(obs[:2], env, now=2, box=box)['floor'] == 2, 'two boards say nothing about the floor'
+
+
 def main():
     boards, hearings, layout = house()
     env = fit_env(boards, hearings)
@@ -149,6 +173,7 @@ def main():
     box = dict(x=0.0, y=0.0, w=10.0, h=6.0)
     assert on_edge(dict(x=9.6, y=3.0), box) and not on_edge(dict(x=5.0, y=3.0), box) and not on_edge(None, box)
     quiet_devices()
+    floors()
     print('LOCALIZE TESTS PASSED')
 
 

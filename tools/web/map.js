@@ -83,6 +83,12 @@ window.AckMap = (() => {
   // (placed by you, or the Pi sure within TRUST_M from 3+ boards), links only as thin lines
   // unless moving. Motion, alerts and the tracker use every link either way.
   let trustedOnly = true;
+  // The Map page's clean view: each thing said once. Quiet links faint and straight, no lengths, signal
+  // levels, reach or error outlines; of all that says 'movement', only the surest is drawn: the person,
+  // else the one line it was on, else the board. Details (the button) brings every layer back.
+  let detail = false;
+  const clean = () => !detail && !simple();
+  const surePerson = (t) => track.people.some((p) => p.est && (p.est.r || 0) <= RING_MAX && t - p.seen < (p.fromPi ? GLOW_MS : KEEP_MS));
   const TRUST_M = 3;
   function trusted(n) {
     if (!n || n === HUB || n.board || n.placed || (n.key || '').startsWith('sat:')) return true;
@@ -465,7 +471,7 @@ window.AckMap = (() => {
       // (solved every 30 s: one from before the house or your circle was drawn is left out; outside: too loud to be in there)
       const at = located[key], old = at && !at.walk && ((home && !at.outside && !inZone(wz, at))
         || (n.hint && Math.hypot(at.x - n.hint.x, at.y - n.hint.y) > n.hint.r + 0.5)), pl = old ? null : at;
-      const s = pl ? { x: pl.x, y: pl.y, a: pl.err_m, b: pl.err_m, rot: 0, heardBy: pl.heard_by, floor: n.floor || M.hubFloor,
+      const s = pl ? { x: pl.x, y: pl.y, a: pl.err_m, b: pl.err_m, rot: 0, heardBy: pl.heard_by, floor: n.floor || pl.floor || M.hubFloor,
         pi: true, warn: pl.warn || [], alt: pl.alt || null, inArea: !!pl.in_area } : solveOne(key, n);
       if (!s) { n.auto = null; continue; }
       // calm: a new estimate within half its own uncertainty is the same
@@ -965,7 +971,7 @@ window.AckMap = (() => {
     drawHot();
     drawAcc();
     drawZones();
-    if (!simple()) { grid(); drawLikely(); drawHints(); if (acc) drawPlaceCheck(); } else softGrid();
+    if (!simple()) { if (!clean()) { grid(); drawLikely(); } drawHints(); if (acc) drawPlaceCheck(); } else softGrid();
     // The Watch view (Home, with a watched area): beams from your boards into the
     // watched house that glow when they see motion, a cloud where they agree, and
     // nothing drawn for your own house. No pinpoint the data can't back.
@@ -974,11 +980,12 @@ window.AckMap = (() => {
     const tidy = trustedOnly && !simple();         // the Map page's trusted view (Home keeps its own)
     const L = tidy ? L0.filter(({ n }) => trusted(n)) : L0;
     const unsure = tidy ? new Set(L0.filter(({ n }) => !trusted(n)).map(({ n }) => n.key)).size : 0;
+    const plain = clean(), person = surePerson(t);
     const lam = lambda(), motionC = css('--motion');
     const pulse = 0.5 + 0.5 * Math.sin(t / 260);
     if (wv) drawWatchArea(wz, t);
     const tw = simple();                           // Home: the tripwire view (wires that light when crossed, no person dot)
-    const hv = wv || tw ? null : heat(L, t);       // where each link is sensitive (estimate)
+    const hv = wv || tw || plain ? null : heat(L, t);       // where each link is sensitive (estimate)
     ctx.imageSmoothingEnabled = true;
     if (hv) {                                      // drawn where it was computed, moved with the view
       const k = M.view.s / hv.s;
@@ -996,6 +1003,11 @@ window.AckMap = (() => {
       const rot = Math.atan2(n.y - e.y, n.x - e.x), cx = (e.x + n.x) / 2, cy = (e.y + n.y) / 2;
       const mv = moving(r), wk = weak(r) && !mv;
       if (tw) { drawWire(r, e, n, mv, wk, t); continue; }
+      if (plain) {                                 // the line itself, and only a crossed one stands out
+        ctx.strokeStyle = mv ? alpha(motionC, person ? 0.35 : 0.85) : alpha(color, wk ? 0.08 : 0.2); ctx.lineWidth = mv && !person ? 2 : 1; ctx.setLineDash([]);
+        ctx.beginPath(); ctx.moveTo(X(e.x), Y(e.y)); ctx.lineTo(X(n.x), Y(n.y)); ctx.stroke();
+        continue;
+      }
       if (tidy && !mv) {                           // trusted view: a quiet link is a thin line (weak: not drawn)
         if (wk) continue;
         ctx.strokeStyle = alpha(color, 0.3); ctx.lineWidth = 1; ctx.setLineDash([]);
@@ -1019,31 +1031,41 @@ window.AckMap = (() => {
       if (!readOnly) { ctx.fillStyle = css('--fg'); ctx.fillText(fmtLen(d), 0, -4); }   // Home: no lengths
       ctx.restore();
     }
-    if (!wv && !tw) particles(L, t, motionC);
-    if (!simple()) drawTrack(t);
+    if (!wv && !tw && !plain) particles(L, t, motionC);
+    if (plain) { /* the person goes over everything: below */ }
+    else if (!simple()) drawTrack(t);
     else {                                         // Home: cones under the people, people under the boards
       drawCone(HUB, t);
       for (const b of others) { const n = M.nodes.get(b.key); if (n) drawCone(n, t); }
       drawWireHeadline(t);                         // first: the labels below keep clear of it
     }
     if (!simple()) drawBreathing(t);                 // Home: the board chips breathe instead
-    drawNear(t);
+    if (!plain) drawNear(t);
     drawWalkCheck();
     for (const dp of demoPeople) {                 // demo: the truth, to see how close the estimates are
       const x = X(dp.x), y = Y(dp.y);
       ctx.save(); ctx.strokeStyle = css('--fg'); ctx.globalAlpha = 0.8; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.moveTo(x - 4, y); ctx.lineTo(x + 4, y); ctx.moveTo(x, y - 4); ctx.lineTo(x, y + 4); ctx.stroke();
       ctx.restore();
-      label(x, y - 24, 'real person (demo)', null, css('--muted'));
+      if (!plain && !simple()) label(x, y - 24, 'real person (demo)', null, css('--muted'));
     }
+    if (plain) {                                   // names keep off every icon and off the person
+      const keep = (m, k) => m && labelBoxes.push({ x0: X(m.x) - k, x1: X(m.x) + k, y0: Y(m.y) - k, y1: Y(m.y) + k });
+      keep(HUB, 10);
+      for (const b of others) keep(M.nodes.get(b.key), 10);
+      for (const n of new Set(L.map((l) => l.n))) if (n !== HUB && !n.board) keep(n, 9);
+      for (const p of track.people) if (p.show && p.est && p.est.r <= RING_MAX) keep(p.show, 12);
+    }
+    const later = [];                              // clean view: names, after what matters; one with no room is left out
     // the board
     const bx = X(0), by = Y(0);
-    const fl = floorsUsed(), ft = (n) => (fl ? ` · F${floorOf(n)}` : '');
+    const fl = floorsUsed(), ft = (n) => (fl && !plain && !simple() ? ` · F${floorOf(n)}` : '');
     if (!(simple() && offMap(HUB))) {
     ctx.fillStyle = css('--card'); ctx.strokeStyle = css('--accent'); ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx - 9, by - 9, 18, 18, 4) : ctx.rect(bx - 9, by - 9, 18, 18);
     ctx.fill(); ctx.stroke();
-    label(bx, by + 14, (others.length ? 'hub' : 'board') + ft(HUB), null, css('--accent'));
+    if (plain) later.push([bx, by + 13, others.length ? 'hub' : 'board', null, css('--accent'), false, true]);
+    else label(bx, by + 14, (others.length ? 'hub' : 'board') + ft(HUB), null, css('--accent'));
     }
     for (const b of others) {                      // the other boards: squares too, in their state's colour
       const n = M.nodes.get(b.key);
@@ -1056,11 +1078,12 @@ window.AckMap = (() => {
       ctx.fill(); ctx.stroke();
       if (!n.placed) { ctx.strokeStyle = alpha(css('--accent'), 0.7); ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]);
         ctx.strokeRect(x - 14, y - 14, 28, 28); ctx.setLineDash([]); }
+      if (plain) { later.push([x, y + 13, b.label, b.state === 'gone' ? 'not heard' : b.state === 'calibrating' ? 'calibrating' : null, mv ? motionC : css('--fg'), false, true]); continue; }
       label(x, y + 14, b.label + ft(n), { motion: 'MOTION', still: 'still', calibrating: 'calibrating', gone: 'not heard' }[b.state] || b.state, mv ? motionC : css('--fg'));
     }
-    drawWireSpots(t);                              // where along the lines: between two boards, near one end
+    if (!plain || !person) drawWireSpots(t);       // where along the lines: between two boards, near one end
     if (simple()) drawPresence(t);                 // Home: the person over the boards (the dot is what you trust)
-    if (!simple()) {                               // (Home drew its cones under everything)
+    if (!simple() && (!plain || !locked)) {        // (Home drew its cones under everything)
       drawFacing(HUB);
       for (const b of others) { const n = M.nodes.get(b.key); if (n) drawFacing(n); }
     }
@@ -1070,34 +1093,37 @@ window.AckMap = (() => {
       drawn.add(n.key);
       const x = X(n.x), y = Y(n.y);
       const act = r.rate !== undefined ? Math.min(1, r.rate / 90) : 0.6;    // how active: its glow
-      if (fx.quality > 0 && !weak(r)) { ctx.shadowColor = color; ctx.shadowBlur = 6 + 14 * act; }
-      ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2);
+      if (fx.quality > 0 && !weak(r) && !plain) { ctx.shadowColor = color; ctx.shadowBlur = 6 + 14 * act; }
+      ctx.beginPath(); ctx.arc(x, y, plain ? 8 : 9, 0, Math.PI * 2);
       ctx.fillStyle = weak(r) ? alpha(color, 0.45) : color; ctx.fill();
       ctx.shadowBlur = 0;
       ctx.strokeStyle = css('--bg'); ctx.lineWidth = 2.5; ctx.stroke();
       glyph(x, y, r, n);
-      if (!n.placed) {                        // a guess from its signal: dashed ring
+      if (!n.placed && !(plain && devUse[n.key])) {   // a guess from its signal: dashed ring
         ctx.beginPath(); ctx.arc(x, y, 14, 0, Math.PI * 2);
         ctx.strokeStyle = alpha(color, 0.8); ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]); ctx.stroke(); ctx.setLineDash([]);
       }
       const inUse = !!devUse[n.key];              // someone holding or typing on it (its links swing)
       if (inUse) {
         const k = 0.5 + 0.5 * Math.sin(t / 260);
-        ctx.beginPath(); ctx.arc(x, y, 18 + 3 * k, 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(x, y, (plain ? 13 : 18) + 3 * k, 0, Math.PI * 2);
         ctx.strokeStyle = alpha(css('--present') || '#b18cff', 0.5 + 0.4 * k); ctx.lineWidth = 2; ctx.stroke();
       }
+      if (plain) { later.push([x, y + 13, r.board ? n.name : r.label, null, css('--fg'), false, true]); continue; }
       const sub = (readOnly || tidy) && !inUse ? '' : tidy ? 'in use' : [inUse ? 'in use' : '', readOnly ? '' : r.rssi !== null && r.rssi !== undefined ? `${r.rssi} dBm` : '',
         readOnly ? '' : r.breathing ? `breathing ${Math.round(r.breathing.rate)}/min` : ''].filter(Boolean).join(' · ');
       label(x, y + 15, (r.board ? n.name : r.label) + ft(n), r.board ? null : sub || null, css('--fg'));
     }
+    if (plain) drawTrack(t);             // the dot and its path: over the boards, the heat and every line
     drawLight(t);
-    lightWaves(t);
-    drawWalk(t);
+    if (!plain) lightWaves(t);
+    if (!plain || !person) drawWalk(t);            // the boards in order: only while there's no path of the person's own
     const keys = [['hub', X(0), Y(0)]];
     for (const { n } of L) if (n !== HUB) keys.push([n.key, X(n.x), Y(n.y)]);
-    ripples(t, keys);
+    if (!plain) ripples(t, keys);
     for (const pl of personLabels) label(...pl);    // people's names last: they find room around everything else
     personLabels = [];
+    for (const pl of later) label(...pl);
     $('#map-msg').textContent = !L0.length ? 'Waiting for live links: the router appears once the board hears it.'
       : unsure ? `${unsure} radio${unsure > 1 ? 's' : ''} not shown: ${unsure > 1 ? 'their spots aren\'t' : 'its spot isn\'t'} sure enough yet (Show all to see ${unsure > 1 ? 'them' : 'it'})` : '';
   }
@@ -1199,7 +1225,7 @@ window.AckMap = (() => {
     ctx.setLineDash([6, 5]);
     const done = new Set();
     for (const { n } of links()) {
-      if (!n.hint || n === HUB || done.has(n)) continue;
+      if (!n.hint || n === HUB || done.has(n) || (clean() && locked && n.key !== handKey)) continue;
       done.add(n);
       ctx.beginPath();
       ctx.arc(X(n.hint.x), Y(n.hint.y), Math.max(n.hint.r * M.view.s, 8), 0, Math.PI * 2);
@@ -1650,6 +1676,7 @@ window.AckMap = (() => {
   // Someone still, breathing near a board: a slow blue swell around it (4 s, a breath)
   function drawBreathing(t) {
     for (const [k, b] of Object.entries(breathing)) {
+      if (clean() && b.level !== 'clear') continue;   // 'maybe' is not worth a mark
       const m = k === 'hub' ? HUB : M.nodes.get(k);
       if (!m) continue;
       const ph = 0.5 - 0.5 * Math.cos((t % 4000) / 4000 * 2 * Math.PI), r = 16 + 14 * ph;
@@ -1657,6 +1684,7 @@ window.AckMap = (() => {
       ctx.beginPath(); ctx.arc(X(m.x), Y(m.y), r, 0, Math.PI * 2);
       ctx.fillStyle = alpha('#6aa8ff', (b.level === 'clear' ? 0.22 : 0.12) * (0.6 + 0.4 * ph)); ctx.fill();
       ctx.strokeStyle = alpha('#6aa8ff', 0.7); ctx.lineWidth = 1.5; ctx.stroke();
+      if (clean()) { ctx.restore(); dirty = true; continue; }   // the ring says it; the words are on Home
       ctx.font = '600 11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#9cc4ff';
       ctx.fillText(`${b.level === 'clear' ? 'someone still' : 'maybe someone still'} · ${Math.round(b.rate)}/min`, X(m.x), Y(m.y) - 34);
       ctx.restore();
@@ -1674,35 +1702,54 @@ window.AckMap = (() => {
   function drawHot() {
     const d = hot.data;
     if (!hot.range || !d) return;
-    for (const p of d.by || []) {                    // by a router or device: somewhere around it, never a spot
+    const dimmed = clean() && surePerson(performance.now());   // someone is there now: the past steps back
+    for (const p of clean() ? [] : d.by || []) {     // by a router or device: somewhere around it, never a spot (always in the list)
       ctx.save(); ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), p.r * M.view.s, 0, Math.PI * 2);
       ctx.fillStyle = `rgba(${HOT_RGB}, .10)`; ctx.fill(); ctx.strokeStyle = `rgba(${HOT_RGB}, .6)`; ctx.setLineDash([2, 5]); ctx.stroke(); ctx.restore();
     }
     if (!d.grid) return;
     const g = d.grid;
     ctx.save();
+    ctx.globalAlpha = dimmed ? 0.4 : 1;
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(hotCv, X(g.x0), Y(g.y0), g.w * g.cs * M.view.s, g.h * g.cs * M.view.s);
     ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     d.spots.forEach((p, i) => {
       const x = X(p.x), y = Y(p.y), r = p.pm * M.view.s, on = hot.sel === i;
-      ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(${HOT_RGB}, ${on ? 1 : 0.55})`; ctx.lineWidth = on ? 2 : 1; ctx.setLineDash(on ? [] : [4, 4]); ctx.stroke(); ctx.setLineDash([]);
-      const tx = x + r * 0.707, ty = y - r * 0.707;     // its number on the ring, clear of a board in the middle
+      if (on || !clean()) {                             // how far off it can be: the picked one's ring (every ± is in the list)
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${HOT_RGB}, ${on ? 1 : 0.55})`; ctx.lineWidth = on ? 2 : 1; ctx.setLineDash(on ? [] : [4, 4]); ctx.stroke(); ctx.setLineDash([]);
+      }
+      const k = clean() ? 17 : r * 0.707, tx = x + k, ty = y - k;   // its number: beside the spot (a board may be on it), or on the ring
       ctx.fillStyle = on ? `rgb(${HOT_RGB})` : 'rgba(7,10,15,.85)'; ctx.strokeStyle = `rgb(${HOT_RGB})`; ctx.lineWidth = 1;
+      if (clean()) labelBoxes.push({ x0: tx - 9, x1: tx + 9, y0: ty - 9, y1: ty + 9 });
       ctx.fillRect(tx - 8, ty - 8, 16, 16); ctx.strokeRect(tx - 8, ty - 8, 16, 16);
       ctx.fillStyle = on ? '#070a0f' : `rgb(${HOT_RGB})`; ctx.fillText(String(i + 1), tx, ty + 0.5);
     });
     ctx.restore();
   }
-  function paintHot(g) {                           // the grid, one pixel a cell; drawn scaled and smoothed
+  // The heat is blurred by the position error, so its skirts reach over half the map without saying
+  // where. Only each spot's core is painted: what is over half of that spot's own peak, brighter the
+  // more time it holds. The +/- in the list (and the ring when you pick one) is still how far off it can be.
+  const HOT_CORE_M = 1.8;                          // and never past this from its middle (a lesser spot sits on a busy one's skirt)
+  function hotCore(g, spots) {
+    const at = (p) => { const i = Math.min(g.w - 1, Math.max(0, Math.floor((p.x - g.x0) / g.cs))), j = Math.min(g.h - 1, Math.max(0, Math.floor((p.y - g.y0) / g.cs))); return g.v[j * g.w + i]; };
+    const S = spots.map((p) => ({ x: p.x, y: p.y, top: Math.max(1, at(p)) }));
+    const max = Math.max(1, ...S.map((p) => p.top));
+    return g.v.map((v, i) => {
+      const x = g.x0 + (i % g.w + 0.5) * g.cs, y = g.y0 + (Math.floor(i / g.w) + 0.5) * g.cs;
+      let near = null, d = Infinity;
+      for (const p of S) { const q = Math.hypot(p.x - x, p.y - y); if (q < d) { d = q; near = p; } }
+      return near ? Math.min(1, Math.max(0, v / near.top - 0.5) * 2) * Math.min(1, Math.max(0, 2 * (1 - d / HOT_CORE_M))) * (0.45 + 0.55 * near.top / max) : 0;
+    });
+  }
+  function paintHot(g, spots) {                    // the grid, one pixel a cell; drawn scaled and smoothed
     hotCv.width = g.w; hotCv.height = g.h;
     const c2 = hotCv.getContext('2d'), im = c2.createImageData(g.w, g.h);
-    for (let i = 0; i < g.v.length; i++) {
-      const q = Math.max(0, g.v[i] / 99 - 0.03) / 0.97;   // fades out to nothing, no hard edge
+    hotCore(g, spots).forEach((q, i) => {
       im.data[4 * i] = 255; im.data[4 * i + 1] = Math.round(120 + 90 * q); im.data[4 * i + 2] = Math.round(30 + 70 * q);
-      im.data[4 * i + 3] = Math.round(170 * Math.pow(q, 0.85));
-    }
+      im.data[4 * i + 3] = Math.round(200 * Math.pow(q, 0.8));
+    });
     c2.putImageData(im, 0, 0);
   }
   async function loadHot() {
@@ -1716,7 +1763,7 @@ window.AckMap = (() => {
     } catch (e) { /* asked again in a minute */ }
     if (ask !== hot.ask) return;                   // another range was picked meanwhile
     hot.failed = !d;
-    if (d) { hot.data = d; if (d.grid) paintHot(d.grid); }
+    if (d) { hot.data = d; if (d.grid) paintHot(d.grid, d.spots); }
     dirty = true; renderHot();
   }
   function setHot(range) {
@@ -1924,7 +1971,7 @@ window.AckMap = (() => {
   // two bedroom boards, not out by the router). Most of an end's lines moving together:
   // someone NEAR that end. Drawn as the stretch of the line it means, glowing, with a soft
   // area at its middle: more honest than a dot (a line can't say how far to the side).
-  const SPOT_LABELS = 3;
+  const SPOT_LABELS = 1;                             // the strongest one is named; the others only glow
   function endPos(k) { return k === 'hub' ? HUB : M.nodes.get(k) || null; }
   function drawWireSpots(t) {
     const wv = wireView;
@@ -1936,7 +1983,7 @@ window.AckMap = (() => {
     for (const [k, e] of Object.entries(ends)) {          // near an end: most of its lines moved together
       if (!e.hot) continue;
       const p = endPos(k);
-      if (p) spots.push({ x: p.x, y: p.y, r: 1.3, lv: 2 + (e.react || 0), text: `Movement near ${name(k)}`, sub: `${e.react} of its ${e.n} lines`, recent: false });
+      if (p) spots.push({ x: p.x, y: p.y, r: 1.3, lv: 2 + (e.react || 0), text: `Movement near ${name(k)}`, sub: clean() ? null : `${e.react} of its ${e.n} lines`, recent: false });
     }
     const hotEnd = (w) => (ends[w.a] && ends[w.a].hot) || (ends[w.b] && ends[w.b].hot);
     for (const w of wv.wires) {
@@ -1957,11 +2004,11 @@ window.AckMap = (() => {
       if (hotEnd(w) || !['between', 'a_or_between', 'b_or_between'].includes(w.where)) continue;   // told by its end
       const m = P((s0 + s1) / 2), len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
       spots.push({ x: m.x, y: m.y, r: Math.max(0.8, Math.min(2.2, len / 2)), lv: w.level || 1, recent,
-        text: w.where === 'between' ? `Movement between ${name(w.a)} and ${name(w.b)}` : `Movement by the ${name(w.a)} – ${name(w.b)} line`,
-        sub: w.where === 'between' ? 'only that line moved; the lines at both ends stayed quiet'
-          : `near ${name(w.where === 'a_or_between' ? w.a : w.b)} or between` });
+        text: w.where === 'between' ? `${name(w.a)} ↔ ${name(w.b)}` : `Near ${name(w.where === 'a_or_between' ? w.a : w.b)}`,
+        sub: w.where === 'between' ? 'somewhere along this line' : `or on the way to ${name(w.where === 'a_or_between' ? w.b : w.a)}` });
     }
-    spots.sort((p, q) => q.lv - p.lv);
+    spots.sort((p, q) => p.recent - q.recent || q.lv - p.lv);
+    if (clean()) spots.length = Math.min(spots.length, 1);   // one movement, one place: the strongest line
     spots.forEach((sp, i) => {                     // a soft area where it most likely is
       const x = X(sp.x), y = Y(sp.y), rr = Math.max(22, sp.r * M.view.s);
       const pulse = reduced.matches ? 0.5 : 0.5 + 0.5 * Math.sin(t / 420 + i);
@@ -2176,16 +2223,16 @@ window.AckMap = (() => {
       }
       const occ = zoneIn[z.id] > 0, x = X(z.x), y = Y(z.y), w = z.w * M.view.s, h = z.h * M.view.s;
       ctx.save();
-      ctx.fillStyle = occ ? alpha(css('--motion'), 0.16) : alpha(css('--accent'), 0.06);
-      ctx.fillRect(x, y, w, h);
+      const calm = clean() || simple();                          // its edge says it; a red floor would hide the person
+      if (!calm) { ctx.fillStyle = occ ? alpha(css('--motion'), 0.16) : alpha(css('--accent'), 0.06); ctx.fillRect(x, y, w, h); }
       ctx.setLineDash(occ ? [] : [6, 4]);
-      ctx.strokeStyle = occ ? css('--motion') : alpha(css('--accent'), 0.7); ctx.lineWidth = occ ? 2 : 1.5;
+      ctx.strokeStyle = occ ? css('--motion') : alpha(css('--accent'), 0.7); ctx.lineWidth = calm ? 1 : occ ? 2 : 1.5;
       ctx.strokeRect(x, y, w, h);
       ctx.setLineDash([]);
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillStyle = occ ? css('--motion') : css('--accent');
-      ctx.fillText(z.name + (z.watch ? ' · watched' : '') + (occ ? ' · someone here' : '') + '', x + 6, y + 5);
-      if (!readOnly) {                               // the corner to resize it
+      ctx.fillText(calm ? z.name : z.name + (z.watch ? ' · watched' : '') + (occ ? ' · someone here' : ''), x + 6, y + 5);
+      if (!readOnly && !(calm && locked)) {          // the corner to resize it
         ctx.beginPath(); ctx.arc(x + w, y + h, 6, 0, Math.PI * 2);
         ctx.fillStyle = css('--accent'); ctx.fill();
       }
@@ -2240,6 +2287,7 @@ window.AckMap = (() => {
         : Math.max(0, 1 - Math.max(0, t - p.seen - 800) / (KEEP_MS - 800));
       if (gone) dirty = true;                         // keep redrawing while it fades
       const still = t - (p.walked || t) > 1500, vague = e.r > RING_MAX;   // held standing; a wide guess
+      if (vague && clean()) return;                   // no place to show: the line it was on says more
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.globalAlpha = (vague ? 0.35 : 0.8) * fade;   // a vague person's cloud stays faint: it isn't a place
@@ -2262,12 +2310,12 @@ window.AckMap = (() => {
       }
       const x = X(e.x), y = Y(e.y), rr = Math.max(12, Math.min(e.r, RING_MAX) * M.view.s);
       const pulse = reduced.matches || still ? 0 : 0.5 + 0.5 * Math.sin(t / 300 + i);   // standing still: calm
-      const dotR = simple() ? 8 : 5;
+      const dotR = simple() || clean() ? 8 : 5;
       ctx.shadowColor = col; ctx.shadowBlur = still ? 8 : 12 + 10 * pulse;
       ctx.fillStyle = col;
       ctx.beginPath(); ctx.arc(x, y, dotR, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
-      if (simple()) { ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2; ctx.stroke(); }
+      if (simple() || clean()) { ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 2; ctx.stroke(); }
       if (still) {                                    // standing: a steady halo instead of an arrow
         ctx.strokeStyle = alpha(col, 0.6); ctx.lineWidth = 2;
         ctx.beginPath(); ctx.arc(x, y, dotR + 5, 0, Math.PI * 2); ctx.stroke();
@@ -2283,13 +2331,14 @@ window.AckMap = (() => {
         ctx.closePath(); ctx.fill();
       }
       if (!vague) {                                   // how sure: a ring you can read as "within this"
-        ctx.strokeStyle = alpha(col, 0.7); ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = alpha(col, clean() ? 0.4 : 0.7); ctx.lineWidth = clean() ? 1 : 1.5; ctx.setLineDash([5, 4]);
         ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2); ctx.stroke();
         ctx.setLineDash([]);
       }
       ctx.restore();
       const who = gone ? `moved here ${Math.round((t - p.seen) / 1000)} s ago` : many ? `person ${i + 1}` : 'someone here';
       const sp = still ? 'still' : p.speed > 0.25 ? (M.unit === 'ft' ? (p.speed / FT).toFixed(1) + ' ft/s' : p.speed.toFixed(1) + ' m/s') : 'moving';
+      if (clean()) { personLabels.push([x, y + Math.min(rr, 44) + 8, `${gone ? `${Math.round((t - p.seen) / 1000)} s ago` : many ? `Person ${i + 1}` : still ? 'Still' : 'Walking'} · ± ${fmtLen(e.r)}`, null, col, true]); return; }
       personLabels.push([x, y + Math.min(rr, 24) + 6, who, gone ? `within ${fmtLen(e.r)}` : `${vague ? 'roughly here' : 'within ' + fmtLen(e.r)} · ${sp}`, col, true]);
     });
   }
@@ -2345,23 +2394,26 @@ window.AckMap = (() => {
   // Labels make room for each other: one that would overlap a label already drawn
   // this frame moves down, up or aside (nearest free spot first)
   let labelBoxes = [], personLabels = [];
-  function labelSpot(x, y, w, h) {
+  function labelSpot(x, y, w, h, spare) {
     const inside = (lx, ly) => lx - w / 2 >= 2 && lx + w / 2 <= W - 2 && ly >= 2 && ly + h <= H - 2;
     const free = (lx, ly) => inside(lx, ly) && !labelBoxes.some((b) => lx - w / 2 < b.x1 && lx + w / 2 > b.x0 && ly < b.y1 && ly + h > b.y0);
     for (let ring = 0; ring <= 3; ring++)          // the spot asked for, then rings of spots further out
       for (const [dx, dy] of ring ? [[0, ring * (h + 2)], [0, -ring * (h + 2)], [ring * (w * 0.6 + 6), 0], [-ring * (w * 0.6 + 6), 0],
         [ring * (w * 0.6 + 6), ring * (h + 2)], [-ring * (w * 0.6 + 6), -ring * (h + 2)]] : [[0, 0]])
         if (free(x + dx, y + dy)) return [x + dx, y + dy];
+    if (spare) return null;                        // a name that would only cover another
     return [Math.min(W - w / 2 - 2, Math.max(w / 2 + 2, x)), Math.min(H - h - 2, Math.max(2, y))];   // crowded: at least on the map
   }
   // pill: a dark backing so the label reads over trails, clouds and pictures (people's labels)
-  function label(x, y, text, sub, color, pill = false) {
+  function label(x, y, text, sub, color, pill = false, spare = false) {
     ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
     let w = ctx.measureText(text).width;
     if (sub) { ctx.font = '11px ui-monospace, monospace'; w = Math.max(w, ctx.measureText(sub).width); ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif'; }
-    const h = sub ? 28 : 15;
-    [x, y] = labelSpot(x, y, w + 6, h);
-    labelBoxes.push({ x0: x - w / 2 - 3, x1: x + w / 2 + 3, y0: y, y1: y + h });
+    const h = sub ? 28 : 15, px = pill ? 7 : 3, py = pill ? 4 : 0;   // a pill's box is its backing, not only its text
+    const at = labelSpot(x, y - py, w + 2 * px, h + 2 * py, spare);
+    if (!at) return;
+    x = at[0]; y = at[1] + py;
+    labelBoxes.push({ x0: x - w / 2 - px, x1: x + w / 2 + px, y0: y - py, y1: y + h + py });
     if (pill) {
       ctx.save(); ctx.fillStyle = alpha(css('--bg') || '#000000', 0.78); ctx.strokeStyle = alpha(color, 0.55); ctx.lineWidth = 1;
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x - w / 2 - 6, y - 3, w + 12, h + 5, 6) : ctx.rect(x - w / 2 - 6, y - 3, w + 12, h + 5);
@@ -3502,6 +3554,8 @@ window.AckMap = (() => {
       };
       syncTrust();
     }
+    const detBtn = $('#map-detail');
+    if (detBtn) detBtn.onclick = () => { detail = !detail; detBtn.classList.toggle('on', detail); detBtn.setAttribute('aria-pressed', String(detail)); heatKey = ''; dirty = true; };
     $('#map-zone').onclick = () => setZoneDraw(!zoneDraw);
     if ($('#map-lock')) { $('#map-lock').onclick = () => setLocked(!locked); setLocked(locked); }
     $('#map-walkfit').onclick = async () => { $('#map-walkfit').disabled = true; try { await fitWalk(false); } finally { $('#map-walkfit').disabled = false; } };

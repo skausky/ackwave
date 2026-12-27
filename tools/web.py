@@ -1820,7 +1820,7 @@ class Dashboard:
             n = nodes.get(key)
             if not n:
                 return None
-            z = ((n.get('floor') or hub_fl) - hub_fl) * fh
+            z = ((n.get('floor') or (not n.get('placed') and (self.located.get(key) or {}).get('floor')) or hub_fl) - hub_fl) * fh
             if n.get('placed') or key.startswith('sat:'):
                 return [End(n['x'], n['y'], z, n.get('facing'))]
             wk = self.walk_spots.get(key)        # placed by your walk check (devfit.py)
@@ -3059,8 +3059,14 @@ class Dashboard:
                 if power:
                     p0, kw = power['p0'], dict(sigma_p=power['sigma'])
                 kw['near'] = list(anchors.values())
+            own = n.get('floor')
+            if own or key.startswith('sat:'):    # your floor, else the one it fits best (a board: the hub's until you say)
+                at_floor = lambda own=own, obs=obs, **k: localize.solve(obs, env, floor_h, hub_floor, floor=own, **k)
+            else:
+                at_floor = lambda obs=obs, was=(self.located.get(key) or {}).get('floor'), **k: \
+                    localize.solve_floor(obs, env, floor_h, hub_floor, now=was, **k)
             try:
-                got = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0,
+                got = at_floor(p0=p0,
                                      box=box, step=0.25 if box else 0.5, **kw)
                 outside = edge = False
                 if router and got and box and not hint and got.get('heard_by', 0) >= 2 and localize.on_edge(got, box):
@@ -3072,12 +3078,12 @@ class Dashboard:
                     # inside land on the edge. Only one far too loud for that distance is elsewhere:
                     # your own house's printer, on the same network
                     if got['P'] - (p0 if p0 is not None else -40.0) > self.LOUD_DB:
-                        got, outside = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, step=0.5), True
+                        got, outside = at_floor(p0=p0, step=0.5), True
                     else:
                         edge = localize.on_edge(got, box)
                 elif got and box and not hint:   # too few boards in there: loud enough to be elsewhere, or its middle
                     if got['P'] - (env['A'] if env else -40.0) > self.LOUD_DB:
-                        got, outside = localize.solve(obs, env, floor_h, hub_floor, floor=n.get('floor'), p0=p0, step=0.5), True
+                        got, outside = at_floor(p0=p0, step=0.5), True
                     else:
                         got = dict(localize.in_house(blind, key, area, inside), heard_by=got.get('heard_by', 0))
             except Exception as e:               # placement must never stop the dashboard

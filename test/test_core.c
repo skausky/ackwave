@@ -197,6 +197,33 @@ int main(void) {
     ack[0] = 0xC4; CHECK(!is_ack_to(ack, 10, ME));         // CTS, not ACK
     CHECK(!is_ack_to(NULL, 10, ME));
 
+    // Time of flight: another board's poke, then the device's ACK to it
+    {
+        static tof_t tf; static peer_list_t pl;
+        static const uint8_t PEER[6] = {0x24,0x0a,1,2,3,4}, DEV[6] = {0x10,2,3,4,5,6};
+        memset(&tf, 0, sizeof tf); memset(&pl, 0, sizeof pl);
+        uint8_t ta[6], nf[NULL_FRAME_LEN], ak[10] = {0xD4, 0, 0, 0};
+        poke_ta(PEER, 13, ta);
+        build_null_frame(nf, DEV, ta);
+        memcpy(ak + 4, ta, 6);
+        CHECK(!tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 1000, 0, -40));          // not a board we know
+        CHECK(tof_ack(&tf, ak, 10, 1060, 14400, -50, 240) == -1);
+        peer_note(&pl, PEER, AP1, 6, -40, 1);
+        CHECK(tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 0xFFFFFFF0u, 0xFFFFFF00u, -40));
+        CHECK(tof_ack(&tf, ak, 10, 0xFFFFFFF0u + 60, 0xFFFFFF00u + 14400, -50, 240) == 0);   // over the wrap
+        CHECK(tof_ack(&tf, ak, 10, 60, 14400, -50, 240) == -1);                 // one ACK a poke
+        CHECK(tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 5000, 0, -40));
+        CHECK(tof_ack(&tf, ak, 10, 5061, 90000, -50, 240) == 0);                // its callback came late: stamps count, cycles don't
+        CHECK(tf.l[0].n == 2 && tf.l[0].us == 121 && tf.l[0].us2 == 3600 + 3721 && tf.l[0].n_cyc == 1 && tf.l[0].cyc == 14400);
+        CHECK(memcmp(tf.l[0].peer, PEER, 6) == 0 && memcmp(tf.l[0].target, DEV, 6) == 0);
+        CHECK(tf.l[0].rssi_poke == -80 && tf.l[0].rssi_ack == -100);
+        tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
+        CHECK(!tof_poke(&tf, &pl, NULL, 60, 9020, 0, -40));                     // another frame in between
+        CHECK(tof_ack(&tf, ak, 10, 9060, 14400, -50, 240) == -1);
+        tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
+        CHECK(tof_ack(&tf, ak, 10, 9400, 96000, -50, 240) == -1);               // far too late
+    }
+
     // Made-up poke TA: never our MAC, unicast, one per node, reversible
     uint8_t ta0[6], ta1[6], ta7[6];
     poke_ta(ME, 0, ta0); poke_ta(ME, 1, ta1); poke_ta(ME, MAX_NODES - 1, ta7);

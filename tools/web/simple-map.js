@@ -50,13 +50,13 @@
     try { d = await (await ask(`api/hotspots?hours=${mode}`)).json(); } catch (e) { /* asked again in a minute */ }
     if (mine !== hotAsk) return;
     hot = d || { failed: true };
-    if (d && d.grid) paint(hotCv, d.grid.w, d.grid.h, d.grid.v, 99);
+    if (d && d.grid) paint(hotCv, d.grid.w, d.grid.h, d.grid.v, 99, 0.25);   // the core only, as on the Map page
     kick(); list();
   }
-  function paint(c, w, h, v, top) {
+  function paint(c, w, h, v, top, low = 0) {
     c.width = w; c.height = h;
     const x = c.getContext('2d'), im = x.createImageData(w, h);
-    for (let i = 0; i < w * h; i++) { const k = 4 * Math.min(255, Math.round(255 * v[i] / top)); im.data.set(LUT.subarray(k, k + 4), 4 * i); }
+    for (let i = 0; i < w * h; i++) { const k = 4 * Math.min(255, Math.round(255 * Math.max(0, v[i] / top - low) / (1 - low))); im.data.set(LUT.subarray(k, k + 4), 4 * i); }
     x.putImageData(im, 0, 0);
   }
 

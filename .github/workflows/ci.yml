@@ -39,6 +39,8 @@ jobs:
             defs: ""
           - name: probe + passive buzzer
             defs: "CSI_PROBE=1 BUZZER_GPIO=4"
+          - name: time of flight
+            defs: "CSI_TOF=1"
           - name: beacons only + active buzzer
             defs: "POKE_HZ=0 BUZZER_GPIO=4 BUZZER_ACTIVE=1"
     name: firmware (${{ matrix.variant.name }})
