@@ -17,6 +17,8 @@ The learned model stays out: in the 12-08 test it said 75-90 % empty with
 someone at the desk.
 """
 
+import math
+
 HOLD_S = 15 * 60        # after real movement: still here this long
 SMALL_K = 0.85          # a small movement: the board's level at 85 % of its threshold or more
 SMALL_RUN_S = 3.0       # ... for this long without a break (a blip is shorter)
@@ -74,6 +76,32 @@ class Presence:
         return dict(here=here, moving=bool(moving), why=why, since=self.since,
                     until=self.until if here else None,
                     moved_ago=None if self.last_move is None else now - self.last_move)
+
+
+class StillSpots:
+    """Where people stopped: each dot that ends, kept as long as the board nearest to it says someone
+    is here. Nothing measures a still person's place, so it is where they were last placed, no more.
+    Someone who starts to move again takes the nearest spot with them, so one person is never two dots."""
+
+    GONE_S = 3.0                    # a dot not seen this long has stopped (a short gap isn't that)
+    MAX = 4
+
+    def __init__(self):
+        self.live, self.spots = {}, []
+
+    def step(self, now, people, boards):
+        """people: [dict(id, x, y, r)] moving now; boards: {key: (x, y, here)}. The spots now."""
+        for p in people:
+            if p['id'] not in self.live and self.spots:
+                self.spots.remove(min(self.spots, key=lambda s: math.hypot(s['x'] - p['x'], s['y'] - p['y'])))
+            self.live[p['id']] = dict(x=p['x'], y=p['y'], r=p['r'], at=now)
+        for i in [i for i, v in self.live.items() if now - v['at'] > self.GONE_S]:
+            v = self.live.pop(i)
+            near = [(math.hypot(b[0] - v['x'], b[1] - v['y']), k) for k, b in boards.items()]
+            if near:
+                self.spots = (self.spots + [dict(x=v['x'], y=v['y'], r=v['r'], since=v['at'], board=min(near)[1])])[-self.MAX:]
+        self.spots = [s for s in self.spots if s['board'] in boards and boards[s['board']][2]]
+        return self.spots
 
 
 def describe(p, fmt_age=lambda s: f'{round(s / 60)} min'):

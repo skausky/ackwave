@@ -3,7 +3,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from presence import (BREATH_KEEP_S, HOLD_S, KEEP_MAX_S, SMALL_KEEP_S, Presence,  # noqa: E402
+from presence import (StillSpots, BREATH_KEEP_S, HOLD_S, KEEP_MAX_S, SMALL_KEEP_S, Presence,  # noqa: E402
                       describe)
 
 
@@ -71,6 +71,22 @@ def main():
     r = p.step(10 + HOLD_S - 5, False, device=True)
     assert r['here'] and 'device' in r['why'] and 'a device in use' in describe(r), r
     assert p.step(10 + HOLD_S + 60, False)['here'], 'kept past HOLD_S by the device'
+    # where they stopped: kept while the nearest board says someone is here, handed on when they move
+    s, b = StillSpots(), dict(a=(0, 0, True), b=(10, 0, True))
+    at = lambda i, x, y=0.0: dict(id=i, x=x, y=y, r=1.0)
+    assert s.step(0, [at(1, 1)], b) == [] and s.step(2, [], b) == [], 'moving, then a short gap: no still dot yet'
+    got = s.step(4, [], b)
+    assert [(q['x'], q['board'], q['since']) for q in got] == [(1, 'a', 0)], got
+    assert len(s.step(600, [], b)) == 1
+    assert s.step(601, [at(2, 1.5)], b) == [], 'up again: the same person, not a second one'
+    s.step(602, [at(2, 9)], b)
+    assert [q['x'] for q in s.step(606, [], b)] == [9]
+    s.step(700, [at(3, 1)], b)
+    assert s.step(704, [], b)[0]['x'] == 1 and len(s.spots) == 1, 'one mover, one dot: never two'
+    s.step(710, [at(4, 1), at(5, 9)], b)
+    assert sorted(q['x'] for q in s.step(714, [], b)) == [1, 9], 'two people, two dots'
+    assert [q['x'] for q in s.step(715, [], dict(b, a=(0, 0, False)))] == [9], 'nobody near that board any more'
+    assert s.step(716, [], {}) == []
     print('PRESENCE TESTS PASSED')
 
 

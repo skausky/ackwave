@@ -43,7 +43,7 @@ import busy
 from activity import BASE, LABELS, LITE_LABELS, Activities, label_info
 from analyze import MAX_APS, MotionDetector, open_port, parse_line
 from breathing import Breathing
-from presence import Presence, describe as presence_text
+from presence import Presence, StillSpots, describe as presence_text
 from timeline import Timeline
 from keys import SECRET_RE, Pairing, new_secret, read_secret, redact, write_secret
 from boards import HOUSE_RULES, HOUSE_TEXT, House, OtherBoard, SatLink, Travel, split_tag
@@ -427,6 +427,7 @@ class Dashboard:
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
         self.tof = None                          # time of flight, measuring or measured (tof.py; tof_start)
         self.tof_spots = self._tof_load()        # what it said, kept: dict(boards=where they were, spots={mac: spot})
+        self.still = StillSpots()                # where people stopped, for the maps
         self.presence = {}                       # board key -> Presence (movement, then small moves and breathing)
         self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
         self._heard_avg = {}                     # (target, observer) -> (smoothed dBm, when last heard)
@@ -1966,6 +1967,8 @@ class Dashboard:
             self.snaps.append(dict(t=round(now, 1), links=lv))   # someone moving: a moment to fit routers on
         ppl = [p for p in self.tracker.people if p.est]
         near = self.tracker.near['key'] if self.tracker.near else None
+        self.still.step(now, [c for c in self._contacts() if c['id'] >= 0 and not c.get('area')],
+                        {k: (*xy, k in self.presence and now < self.presence[k].until) for k, xy in pos.items()})
         far = self._far_spot() if ppl else None
         solo = self._solo_spot(ppl)                      # the heat map counts it as a wide guess, not as a spot
         self.hot.add(now, [(far['x'], far['y'], far['r'], True)] if far else [(*solo[0], math.hypot(SOLO_R, self.tracker.model_err), False)] if solo else
@@ -2967,6 +2970,7 @@ class Dashboard:
         still = {k: dict(level=b['level'], rate=b['rate'], name='Hub' if k == 'hub' else self.board_label(k[4:]))
                  for k, b in self.breath.items() if now - b['at'] <= 10 and b['level'] != 'none'}
         return dict(people=[p.view() for p in self.tracker.people if p.est], near=nk,
+                    still=[{k: r2(v) if isinstance(v, float) else v for k, v in s.items()} for s in self.still.spots],
                     your_side=now - (getattr(self.tracker, 'outside_at', None) or 0) < 4,
                     unclear=now - (getattr(self.tracker, 'unclear_at', None) or 0) < 4,
                     zones={k: v for k, v in self.zone_in.items()}, breathing=still,

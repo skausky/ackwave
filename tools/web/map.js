@@ -1400,6 +1400,7 @@ window.AckMap = (() => {
   const inZone = (z, m) => !!m && m.x >= z.x && m.x <= z.x + z.w && m.y >= z.y && m.y <= z.y + z.h;
   // The dot is the Pi's (track.py, all the time, every line, checked by itself: tools/selfcheck.py),
   // so the page shows what the house measures; the browser no longer tracks on its own.
+  let stillSpots = [];                              // where people stopped and probably still are (presence.py)
   let piPeople = null;                              // slow.tracked.people, once a second
   const GLOW_MS = 3000;
   const holdMs = () => (simple() ? 8000 : GLOW_MS);  // Home: a dot the Pi drops for a moment fades slowly (no blinking)                             // a dot no longer seen fades out over this, where it was last (like the boards: 3 s)
@@ -2257,6 +2258,23 @@ window.AckMap = (() => {
     ctx.restore();
     dirty = true;
   }
+  // Someone who stopped: a hollow dot where they were last placed, breathing slowly (nobody can measure where a
+  // still person is), fainter as the minutes pass
+  function drawStill(s, t) {
+    const x = X(s.x), y = Y(s.y), ago = Math.max(0, Date.now() - s.since * 1000), fade = Math.max(0.45, 1 - 0.55 * ago / STILL_MS);
+    const ph = reduced.matches ? 0.5 : 0.5 - 0.5 * Math.cos((t % 4000) / 4000 * 2 * Math.PI);
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = alpha(STILL_C, 0.12 + 0.12 * ph); ctx.beginPath(); ctx.arc(x, y, 15 + 5 * ph, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = css('--card2') || '#18202b'; ctx.strokeStyle = STILL_C; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    if (s.r <= RING_MAX) {
+      ctx.lineWidth = 1; ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.arc(x, y, Math.max(20, s.r * M.view.s), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+    }
+    ctx.restore();
+    if (!reduced.matches) dirty = true;
+    personLabels.push([x, y + 24, 'Probably still here', `stopped ${agoWords(ago)} · ± ${fmtLen(s.r)}`, STILL_C, true]);
+  }
   function drawTrack(t) {
     const g = track.grid;
     for (const gh of track.ghosts) {                 // trails of people no longer tracked, still fading out
@@ -2272,6 +2290,7 @@ window.AckMap = (() => {
       ctx.restore();
       dirty = true;
     }
+    for (const s of stillSpots) drawStill(s, t);
     if (!g || !track.people.length) return;
     const many = track.people.length > 1;
     track.people.forEach((p, i) => {
@@ -3700,6 +3719,7 @@ window.AckMap = (() => {
     update(slow, header, quick) {                // quick: a fast event (10/s) only moves the picture, the list waits for slow
       if (slow && slow.tracked && slow.tracked.model_err) modelErr = slow.tracked.model_err;
       if (slow && slow.tracked && Array.isArray(slow.tracked.people)) piPeople = slow.tracked.people;
+      if (slow && slow.tracked && Array.isArray(slow.tracked.still)) stillSpots = slow.tracked.still;
       if (slow && slow.wires) wireView = slow.wires;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());

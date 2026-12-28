@@ -21,6 +21,7 @@
   }
   const COL = { moving: '#ff5d55', still: '#b18cff', quiet: '#3ecf8e', empty: '#3ecf8e', weak: '#ffb547' };
   let m = null, at = 0, busy = false, cv = null, ctx = null, st = {}, wires = [], truth = null, V = null;
+  let still = [];                                     // where people stopped (presence.py)
   let people = [], peopleAt = 0, buf = null, bufAt = 0, raf = 0, mode = 'live', hot = null, hotAt = 0, hotAsk = 0;
   const trails = new Map(), pics = new Map(), off = document.createElement('canvas'), hotCv = document.createElement('canvas');
   let U = null;                                       // your own view: k (1 = the automatic frame) and its centre in metres
@@ -246,6 +247,11 @@
       label((s && s.name) || (k === 'hub' ? 'Hub' : p.name || ''), x + (left ? -13 : 13), y, { align: left ? 'right' : 'left' });
     }
     if (live) {
+      for (const p of still) {                           // stopped, probably still there: hollow, no heat (nothing measures them)
+        const x = X(p.x), y = Y(p.y);
+        ctx.strokeStyle = COL.still || '#5ec8ff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI); ctx.stroke();
+        label('Probably still here', x, y + 20, { align: 'center', size: 12, w: 500 });
+      }
       for (const [id, tr] of trails) {
         if (!placed.some((p) => p.id === id)) continue;
         for (let i = 1; i < tr.length; i++) {
@@ -354,7 +360,7 @@
     if (!cv) { words(); hands(canvas); } cv = canvas; ctx = ctx || cv.getContext('2d');
     load(); loadHot();
     st = Object.fromEntries(((slow.sensors && slow.sensors.now) || []).map((s) => [s.key, s]));
-    wires = (slow.wires && slow.wires.wires) || []; truth = slow.demo_people;
+    still = (slow.tracked && slow.tracked.still) || []; wires = (slow.wires && slow.wires.wires) || []; truth = slow.demo_people;
     if (!m || [...spots().keys()].filter(isBoard).length < 2) return false;
     kick(); list();
     return true;
