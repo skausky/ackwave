@@ -251,6 +251,14 @@ def report(got, rows, layout, hub=None):
     if r:
         out.append(f"the radio's 25 ns clock: one time scatters {r['fine_ns']} ns with it, {r['plain_ns']} ns without")
     if c is None:
+        per = {}
+        for (li, po, ta), e in got.items():
+            if {li, po, ta} <= set(at):
+                per.setdefault(ta, []).append(e['n'])
+        ns = [sorted(v)[-2] for v in per.values() if len(v) > 1]     # check() needs two pairs on one board
+        if ns:                                   # placed and poking each other: only time is missing
+            return out + [f'check: not enough answers yet: your boards have about {max(ns)} a pair, {MIN_N} needed. '
+                          'Let it run: it takes about 5 minutes or more'], {}
         return out + ['check: not possible yet: the boards must be placed on the map and poke each other '
                       f'(at least {MIN_N} answers a pair)'], {}
     out += [f"check: {r['key']}: its answers are {r['rms']} m from its spot on the map ({r['links']} pairs)" for r in c['rows']]

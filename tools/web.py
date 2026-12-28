@@ -4302,6 +4302,7 @@ class Dashboard:
         return self.dev_use
 
     TOF_EVERY_S = 60.0                           # its answer is worked out this often while it runs
+    TOF_FIRST_S = 150.0                          # nothing timed by then: something is wrong
 
     def tof_start(self, minutes):
         """Every board times the others' pokes for this many minutes (TOF,<min>; 0 = stop). (lock held)"""
@@ -4333,8 +4334,10 @@ class Dashboard:
             if t['found']:                       # its check held: these place what you haven't placed
                 self.tof_spots = dict(boards=self._tof_boards(self._layout()), spots={m: dict(g, at=round(now)) for m, g in t['found'].items()})
                 self._tof_save()
+        elif now - t['since'] < self.TOF_FIRST_S:    # the boards have only just been asked
+            lines = ['started: the first answers show in a minute or two' if now < t['until'] else 'stopped before anything was timed']
         else:
-            lines = ['nothing timed yet: the boards need the firmware from 2026-12-27']
+            lines = ['nothing timed: do the boards poke each other, and have the firmware from 2026-12-27 or later?']
         for m in {m for k in got for m in k}:
             nm = 'Hub' if m == me else self.board_label(m) if m in self.sats else self.cfg['router_names'].get(m)
             if nm:

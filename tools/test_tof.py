@@ -76,6 +76,8 @@ def main():
     assert check(join(logs(5, n=600)), at) is None
     assert parse(['TOF,x', 'TOF,1,2,3', 'TOFRAW,a,zz,zz', '', 'ME,aa', 'TOF,a,b,x,1,1,1,1,1,1,1'])[0] == {}
     assert 'not possible' in report(join(logs(5)), [], dict(nodes=[]))[0][-1]
+    short = report(join(logs(5, n=240)), [], MAP)[0][-1]
+    assert 'not enough answers yet' in short and '240 a pair' in short, short
     # the 25 ns count in the header: found, and what it gains; noise in its place is not taken for it
     r, rows, junk = np.random.default_rng(0), [], []
     head = lambda x, w: struct.pack('<6I', 7, 0, w, int(x) % 2 ** 32, 0, 3)

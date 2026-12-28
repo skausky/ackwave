@@ -322,6 +322,10 @@ def time_of_flight():
     assert d.command(dict(cmd='tof', minutes=30))[0]
     d.tick()
     assert 'TOF,30' in sent and f'SATCMD,{S1},TOF,30' in sent, sent
+    assert d.tof['lines'][0].startswith('started:'), 'just asked: no word about firmware'
+    d.tof['at'], d.tof['since'] = 0.0, time.time() - 200
+    d.tick()
+    assert 'firmware' in d.tof['lines'][0], d.tof['lines']
     d.tof['at'] = 0.0
     d.feed(line)
     d.tof['at'] = 0.0
