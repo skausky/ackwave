@@ -21,6 +21,10 @@
 #include "freertos/semphr.h"
 #define CSI_PKT_BUF 128          // = CSI_OUT_LEN: the queue holds only what is sent
 #include "csi_core.h"
+#include "ota_core.h"
+#include "esp_ota_ops.h"
+#include "esp_image_format.h"
+#include "mbedtls/ecdsa.h"
 
 // The network to watch is chosen at run time (`./csi network`: SCAN, then
 // USE,<name>) and saved on the board. main/my_network.h (git-ignored) may set
@@ -28,6 +32,9 @@
 // hardware settings. The board never joins the network: no password is needed.
 #if __has_include("my_network.h")
 #include "my_network.h"
+#endif
+#if __has_include("update_key.h")
+#include "update_key.h"            // whose updates this board takes (tools/sign_fw.py); none: USB only
 #endif
 #ifndef MY_SSID
 #define MY_SSID ""                // none: wait for USE,<name> from the PC
@@ -183,10 +190,16 @@ typedef struct {
 } ord_wait_t;
 static ord_wait_t ord_wait[MAX_PEERS];        // under ord_mux
 static portMUX_TYPE ord_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t ord_count;         // orders made this boot (with boot_id: the nonce)
+static uint32_t ord_count;         // orders and update chunks made this boot (with boot_id: the nonce; control task)
 static QueueHandle_t ord_tx_q;     // which ord_wait entry to send now (the Wi-Fi callback asks)
 static void nvs_put(const char *key, const void *v, size_t n);
 static bool nvs_take(const char *key, void *v, size_t n);
+// Updates (ota_core.h). As the hub: boards' asks wait in ota_ask_q for the control task.
+// As a board: the answers wait in ota_data_q, made when the window first opens.
+#define OTA_ASK_LEN (53 + 14 + CCM_TAG)
+typedef struct { uint8_t f[OTA_ASK_LEN]; int16_t len; } ota_ask_t;
+typedef struct { uint8_t f[OTA_FRAME_MAX]; int16_t len; } ota_frame_t;
+static QueueHandle_t ota_ask_q, ota_data_q;
 #define MACF "%02x:%02x:%02x:%02x:%02x:%02x"
 #define MACA(m) (m)[0], (m)[1], (m)[2], (m)[3], (m)[4], (m)[5]
 
@@ -772,10 +785,17 @@ static bool ext_on(void) {
     return u && (int32_t)(u - clock_ms()) > 0;
 }
 
+static volatile uint32_t ota_until_ms;       // the update window (three presses) is open until then; 0 = shut
+static volatile bool ota_busy;               // an update has the radio: no pokes, reports or channel changes
 static void led_update(bool searching) {
     static uint32_t shown = UINT32_MAX;      // last colour sent, 0x00RRGGBB
     if (!led_ok) return;
     uint32_t now = clock_ms(), pu = pres_until_ms;
+    if (ota_until_ms) {                      // whatever the LED is set to: someone is standing there
+        uint32_t w = now % (ota_busy ? 250 : 1000) < (ota_busy ? 125 : 500) ? 0x002830 : 0;   // cyan: slow = waiting, fast = updating
+        if (w != shown && led_rgb((uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w)) shown = w;
+        return;
+    }
     bool pres = pu && (int32_t)(pu - now) > 0;
     taskENTER_CRITICAL(&breath_mux);
     live_breath_t lb = led_breath;           // the float work outside the lock
@@ -1039,6 +1059,22 @@ static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
             return;
         }
     }
+    {
+        int fl = (int)pkt->rx_ctrl.sig_len - 4;    // an update: a board asks (hub), the hub answers (board)
+        if (ota_ask_q && fl <= OTA_ASK_LEN && ota_is(pkt->payload, fl, OTA_ASK_V, my_mac)) {
+            ota_ask_t a = { .len = (int16_t)fl };
+            memcpy(a.f, pkt->payload, (size_t)fl);
+            xQueueSend(ota_ask_q, &a, 0);
+            return;
+        }
+        if (ota_busy && ota_data_q && ota_is(pkt->payload, fl, OTA_DATA_V, my_mac)) {
+            static ota_frame_t d;                  // Wi-Fi task only
+            d.len = (int16_t)fl;
+            memcpy(d.f, pkt->payload, (size_t)fl);
+            xQueueSend(ota_data_q, &d, 0);
+            return;
+        }
+    }
     hello_t hl;
     if (parse_hello(pkt->payload, (int)pkt->rx_ctrl.sig_len - 4, &hl)) {
         const uint8_t *pmac = hl.mac;
@@ -1157,6 +1193,16 @@ static void csi_cb(void *ctx, wifi_csi_info_t *info) {
 }
 
 // ---------------- Tasks ----------------
+// The next number for a frame sealed with our key (reports, asks), and our report as it is now
+static void next_seq(sat_report_t *r) {
+    taskENTER_CRITICAL(&seen_mux);
+    bool wrap = ++my_rep.seq > HELLO_SEQ_MAX;
+    if (wrap) my_rep.seq = 1;
+    my_rep.up_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    *r = my_rep;
+    taskEXIT_CRITICAL(&seen_mux);
+    if (wrap) { boot_id++; nvs_put("boot", &boot_id, sizeof boot_id); }   // ~97 days at 2/s
+}
 #if POKE_HZ > 0
 // Polite Wi-Fi: Null frame to the AP at 6 Mbps; its OFDM ACK gives us CSI.
 // Two schedules on one 1 ms tick (poke_sched_step): APs get POKE_HZ/s whatever
@@ -1180,7 +1226,7 @@ static void poke_task(void *arg) {
         int devs = poke_sched_step(&sched, POKE_HZ, devhz_now());   // APs: POKE_HZ; devices: DEVHZ
         peer_cap_tick(&cap, peer_hz);
         if (devs < 0) continue;
-        if (scanning) continue;
+        if (scanning || ota_busy) continue;
         // Twice a second a device slot says hello to the other boards, on our
         // channel; between those, a report goes to the hub on its channel.
         // Both at a fixed rate (only once our router is found)
@@ -1195,13 +1241,7 @@ static void poke_task(void *arg) {
             next_report = tn + HELLO_EVERY_MS;
             if (!have_key || !have_hub || memcmp(hub_mac, my_mac, 6) == 0) continue;
             sat_report_t r;
-            taskENTER_CRITICAL(&seen_mux);
-            bool wrap = ++my_rep.seq > HELLO_SEQ_MAX;
-            if (wrap) my_rep.seq = 1;
-            my_rep.up_s = (uint32_t)(esp_timer_get_time() / 1000000);
-            r = my_rep;
-            taskEXIT_CRITICAL(&seen_mux);
-            if (wrap) { boot_id++; nvs_put("boot", &boot_id, sizeof boot_id); }   // ~97 days at 2/s
+            next_seq(&r);
             // our links' scores every time; who we hear (the survey) every 20th report (10 s)
             taskENTER_CRITICAL(&seen_mux);
             ext.n_links = my_links.n_links;
@@ -1749,12 +1789,21 @@ static void put_line(const char *line, int n) {
 }
 
 // Commands from the PC (never blocks, works with no PC attached)
+#ifdef UPDATE_KEY
+static void ota_self(void);
+#endif
+static volatile bool usb_line;                  // the PC or Pi has sent us a command since boot
 static void poll_cmds(void) {
     static cmd_rx_t rx;                    // an overlong line is dropped whole (csi_core.h)
     uint8_t c;
     while (usb_ok && usb_serial_jtag_read_bytes(&c, 1, 0) == 1) {
         const char *line = cmd_rx_feed(&rx, (char)c);
-        if (line) run_cmd(line);
+        if (!line) continue;
+        usb_line = true;
+#ifdef UPDATE_KEY
+        if (strncmp(line, "OTASELF", 7) == 0) { ota_self(); continue; }
+#endif
+        run_cmd(line);
     }
 }
 
@@ -1941,6 +1990,279 @@ static void order_take(const ord_rx_t *rx) {
     run_cmd(o.line);
 }
 
+// ---------------- Updates over the boards' own link (ota_core.h) ----------------
+// Our own image's tag, right behind it in flash. False: this build wasn't signed.
+static bool ota_own(ota_info_t *o) {
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    esp_image_metadata_t md;
+    uint8_t raw[OTA_TAG_LEN];
+    esp_partition_pos_t pos = { .offset = p->address, .size = p->size };
+    return esp_image_get_metadata(&pos, &md) == ESP_OK && md.image_len <= p->size - OTA_TAG_LEN &&
+           esp_partition_read(p, md.image_len, raw, sizeof raw) == ESP_OK &&
+           ota_parse_info(raw, sizeof raw, p->size, o) && o->size == md.image_len;
+}
+
+// Hub: a board's ask. Answered from our own flash; the board checks what it gets.
+static void ota_answer(ota_ask_t *a) {
+    static int own = -1;                        // our tag: -1 not looked yet, 0 none
+    static ota_info_t me;
+    static uint8_t chunk[OTA_CHUNK], f[OTA_FRAME_MAX];
+    ota_msg_t m;
+    xSemaphoreTake(key_lock, portMAX_DELAY);
+    int ki = peer_key_find(&pkeys, a->f + 40);
+    bool ok = ki >= 0 && ota_open(a->f, a->len, OTA_ASK_V, my_mac, aes_block, &peer_ctx[ki], &m) &&
+              replay_newer(m.boot, m.n, pkeys.k[ki].boot, pkeys.k[ki].seq);
+    if (ok) {
+        bool save = replay_save_due(pkeys.k[ki].boot, pkeys.k[ki].seq, m.boot, m.n);
+        pkeys.k[ki].boot = m.boot;
+        pkeys.k[ki].seq = m.n;
+        if (save) pkeys_save();
+    }
+    xSemaphoreGive(key_lock);
+    if (!ok) { n_badseal++; return; }
+    if (own < 0) own = ota_own(&me);
+    uint32_t off = m.a;
+    bool info = off == OTA_INFO_OFF;
+    if (!info && (!own || off >= me.size)) return;
+    if (info || off % (64 * OTA_CHUNK) == 0 || me.size - off <= OTA_BUF)
+        printf("OTASRV," MACF ",%" PRId32 ",%" PRIu32 "\n", MACA(m.from), info ? -1 : (int32_t)off, own ? me.size : 0);
+    for (int i = 0; i < (info ? 1 : OTA_BURST); i++) {
+        int len = info ? (own ? OTA_TAG_LEN : 0) : me.size - off < OTA_CHUNK ? (int)(me.size - off) : OTA_CHUNK;
+        if (!info && (len <= 0 || esp_partition_read(esp_ota_get_running_partition(), off, chunk, (size_t)len) != ESP_OK)) return;
+        ord_count = (ord_count + 1) & HELLO_SEQ_MAX;
+        if (!ord_count) return;                 // 16 million frames in one boot: no nonce twice, restart first
+        xSemaphoreTake(key_lock, portMAX_DELAY);
+        int n = ota_seal(f, OTA_DATA_V, my_mac, m.from, cur_ch, boot_id, ord_count, m.n, off, info ? me.raw : chunk, len,
+                         aes_block, &peer_ctx[ki]);
+        xSemaphoreGive(key_lock);
+        for (int t = 0; t < 20 && esp_wifi_80211_tx(WIFI_IF_STA, f, n, true) != ESP_OK; t++) vTaskDelay(pdMS_TO_TICKS(2));
+        off += (uint32_t)len;
+    }
+}
+
+#ifdef UPDATE_KEY
+static bool ota_signed(const ota_info_t *o) {   // by the owner's key
+    static const uint8_t pub[65] = UPDATE_KEY;
+    uint8_t h[32];
+    mbedtls_ecp_group g;
+    mbedtls_ecp_point q;
+    mbedtls_mpi r, s;
+    mbedtls_ecp_group_init(&g); mbedtls_ecp_point_init(&q);
+    mbedtls_mpi_init(&r); mbedtls_mpi_init(&s);
+    bool ok = mbedtls_sha256(o->raw, OTA_SIGNED, h, 0) == 0 &&
+              mbedtls_ecp_group_load(&g, MBEDTLS_ECP_DP_SECP256R1) == 0 &&
+              mbedtls_ecp_point_read_binary(&g, &q, pub, sizeof pub) == 0 && mbedtls_ecp_check_pubkey(&g, &q) == 0 &&
+              mbedtls_mpi_read_binary(&r, o->raw + OTA_SIGNED, 32) == 0 &&
+              mbedtls_mpi_read_binary(&s, o->raw + OTA_SIGNED + 32, 32) == 0 &&
+              mbedtls_ecdsa_verify(&g, h, sizeof h, &q, &r, &s) == 0;
+    mbedtls_mpi_free(&r); mbedtls_mpi_free(&s);
+    mbedtls_ecp_point_free(&q); mbedtls_ecp_group_free(&g);
+    return ok;
+}
+
+// The other slot being filled: begin, write, then finish (the SHA-256 the signature
+// vouches for, the tag behind the image, and that slot starts next, on trial)
+typedef struct { const esp_partition_t *p; esp_ota_handle_t h; mbedtls_sha256_context sha; bool open; } ota_wr_t;
+static void ota_drop(ota_wr_t *w) {
+    if (!w->open) return;
+    esp_ota_abort(w->h);
+    mbedtls_sha256_free(&w->sha);
+    w->open = false;
+}
+static bool ota_begin(ota_wr_t *w) {
+    w->p = esp_ota_get_next_update_partition(NULL);
+    if (!w->p || esp_ota_begin(w->p, OTA_WITH_SEQUENTIAL_WRITES, &w->h) != ESP_OK) return false;
+    mbedtls_sha256_init(&w->sha);
+    mbedtls_sha256_starts(&w->sha, 0);
+    return w->open = true;
+}
+static bool ota_write(ota_wr_t *w, const uint8_t *b, int n) {
+    mbedtls_sha256_update(&w->sha, b, (size_t)n);
+    return esp_ota_write(w->h, b, (size_t)n) == ESP_OK;
+}
+static bool ota_finish(ota_wr_t *w, const ota_info_t *o) {
+    uint8_t h[32];
+    mbedtls_sha256_finish(&w->sha, h);
+    if (memcmp(h, o->sha, 32) != 0 || esp_ota_write(w->h, o->raw, OTA_TAG_LEN) != ESP_OK) { ota_drop(w); return false; }
+    mbedtls_sha256_free(&w->sha);
+    w->open = false;
+    return esp_ota_end(w->h) == ESP_OK && esp_ota_set_boot_partition(w->p) == ESP_OK;
+}
+
+// One ask, and its answer into rx (or, for OTA_INFO_OFF, into o). True when all of it came.
+static bool ota_ask(uint32_t off, int ch, ota_rx_t *rx, ota_info_t *o, bool *none) {
+    static uint8_t f[OTA_FRAME_MAX];
+    static ota_frame_t d;                       // ota_task only
+    sat_report_t r;
+    next_seq(&r);
+    xSemaphoreTake(key_lock, portMAX_DELAY);
+    int n = ota_seal(f, OTA_ASK_V, my_mac, hub_mac, ch, boot_id, r.seq, off, 0, NULL, 0, aes_block, &key_ctx);
+    xSemaphoreGive(key_lock);
+    xQueueReset(ota_data_q);
+    rx->ask = r.seq;
+    rx->have = 0;
+    esp_wifi_80211_tx(WIFI_IF_STA, f, n, true);
+    uint32_t t0 = now_ms();
+    while (now_ms() - t0 < 200) {               // the hub looks every 50 ms
+        if (xQueueReceive(ota_data_q, &d, pdMS_TO_TICKS(20)) != pdTRUE) continue;
+        ota_msg_t m;
+        xSemaphoreTake(key_lock, portMAX_DELAY);
+        bool ok = ota_open(d.f, d.len, OTA_DATA_V, my_mac, aes_block, &key_ctx, &m);
+        xSemaphoreGive(key_lock);
+        if (!ok || memcmp(m.from, hub_mac, 6) != 0) { n_badseal++; continue; }
+        if (off != OTA_INFO_OFF) { if (ota_take(rx, &m)) return true; continue; }
+        if (m.a != rx->ask || m.b != OTA_INFO_OFF) continue;
+        const esp_partition_t *p = esp_ota_get_next_update_partition(NULL);
+        *none = !(p && ota_parse_info(m.data, m.len, p->size, o));
+        return !*none;
+    }
+    return false;
+}
+
+// The update itself. 1: done, restart; 0: nothing for us; -1: the hub didn't answer or it broke off
+static int ota_get(ota_rx_t *rx) {
+    static ota_info_t o, me;
+    static ota_wr_t w;
+    bool none = false, got = false;
+    int ch = hubl.ch >= 1 && hubl.ch <= MAX_CH ? hubl.ch : cur_ch;
+    for (int i = 0; i < 3 * (MAX_CH + 1) && !got && !none; i++) {   // where the hub was last, then every channel
+        if (i >= 3) ch = i / 3;
+        if (i % 3 == 0) esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
+        got = ota_ask(OTA_INFO_OFF, ch, rx, &o, &none);
+    }
+    if (none) { printf("OTA,none\n"); return 0; }
+    if (!got) { printf("OTA,no-hub\n"); return -1; }
+    if (!ota_signed(&o)) { printf("OTA,refused,not-signed\n"); return 0; }
+    if (ota_own(&me) && o.num <= me.num) { printf("OTA,newest,%s\n", me.ver); return 0; }
+    printf("OTA,begin,%s,%" PRIu32 "\n", o.ver, o.size);
+    if (!ota_begin(&w)) { printf("OTA,error,flash\n"); return 0; }
+    rx->size = o.size;
+    rx->got = 0;
+    for (int miss = 0; rx->got < o.size;) {
+        if (!ota_ask(rx->got, ch, rx, NULL, NULL)) {
+            if (++miss >= 50) { ota_drop(&w); printf("OTA,lost,%" PRIu32 "\n", rx->got); return -1; }
+            continue;
+        }
+        miss = 0;
+        if (!ota_write(&w, rx->buf, rx->have)) { ota_drop(&w); printf("OTA,error,flash\n"); return 0; }
+        rx->got += (uint32_t)rx->have;
+    }
+    if (!ota_finish(&w, &o)) { printf("OTA,refused,damaged\n"); return -1; }
+    printf("OTA,done,%s\n", o.ver);
+    return 1;
+}
+
+static void ota_task(void *arg) {
+    ota_rx_t *rx = arg;
+    for (;;) {
+        while (!ota_until_ms) vTaskDelay(pdMS_TO_TICKS(100));
+        ota_busy = true;
+        vTaskDelay(pdMS_TO_TICKS(100));         // a report on its way finishes
+        xSemaphoreTake(ch_lock, portMAX_DELAY); // nobody changes the channel meanwhile
+        int r = ota_get(rx);
+        if (r <= 0) esp_wifi_set_channel(cur_ch, WIFI_SECOND_CHAN_NONE);
+        xSemaphoreGive(ch_lock);
+        if (r > 0) {
+            buzzer_play(&TUNE_READY);
+            vTaskDelay(pdMS_TO_TICKS(600));
+            esp_restart();
+        }
+        last_seen_ms = now_ms();
+        ota_busy = false;
+        if (r < 0 && (int32_t)(ota_until_ms - now_ms()) > 0) {   // again soon, sensing meanwhile
+            vTaskDelay(pdMS_TO_TICKS(5000));
+            if ((int32_t)(ota_until_ms - now_ms()) > 0) continue;
+        }
+        ota_until_ms = 0;
+        printf("OTA,closed\n");
+        buzzer_play(&TUNE_TICK);
+    }
+}
+
+// The hub's trial of everything but the radio (USB only): its own image, checked and
+// copied to the other slot, which starts on trial
+static void ota_self_run(void) {
+    static ota_info_t me;
+    static ota_wr_t w;
+    static uint8_t b[OTA_CHUNK];
+    if (!ota_own(&me)) { printf("OTA,error,this-build-has-no-tag\n"); return; }
+    if (!ota_signed(&me)) { printf("OTA,refused,not-signed\n"); return; }
+    ota_info_t bad = me;
+    bad.raw[12] ^= 1;                           // a changed number: the signature must not hold
+    if (ota_signed(&bad)) { printf("OTA,error,took-a-forged-tag\n"); return; }
+    const esp_partition_t *p = esp_ota_get_running_partition();
+    if (!ota_begin(&w)) { printf("OTA,error,flash\n"); return; }
+    for (uint32_t at = 0; at < me.size;) {
+        int n = me.size - at < sizeof b ? (int)(me.size - at) : (int)sizeof b;
+        if (esp_partition_read(p, at, b, (size_t)n) != ESP_OK || !ota_write(&w, b, n)) { ota_drop(&w); printf("OTA,error,flash\n"); return; }
+        at += (uint32_t)n;
+        if (at % (32 * OTA_CHUNK) == 0) vTaskDelay(1);
+    }
+    if (!ota_finish(&w, &me)) { printf("OTA,refused,damaged\n"); return; }
+    printf("OTA,done,%s\n", me.ver);
+    fflush(stdout);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+}
+static void ota_self_task(void *arg) {           // its own task: a signature needs more stack than ours has
+    ota_self_run();
+    vTaskDelete(NULL);
+}
+static void ota_self(void) {
+    if (xTaskCreate(ota_self_task, "ota_self", 8192, NULL, 4, NULL) != pdPASS) printf("OTA,error,no-memory\n");
+}
+#endif
+
+static void ota_window(void) {                  // three presses (control task)
+#ifdef UPDATE_KEY
+    static ota_rx_t *rx;
+    if (!have_key || !have_hub || memcmp(hub_mac, my_mac, 6) == 0) {   // the hub itself updates over USB
+        printf("OTA,error,no-hub-set\n");
+        return;
+    }
+    if (!rx) {                                  // the first time: nothing is set aside for it until then
+        rx = malloc(sizeof *rx);
+        if (!ota_data_q) ota_data_q = xQueueCreate(OTA_BURST + 1, sizeof(ota_frame_t));
+        if (!rx || !ota_data_q || xTaskCreate(ota_task, "ota", 8192, rx, 5, NULL) != pdPASS) {
+            free(rx);
+            rx = NULL;
+            printf("OTA,error,no-memory\n");
+            return;
+        }
+    }
+    ota_until_ms = (now_ms() + OTA_WINDOW_MS) | 1;
+    printf("OTA,open\n");
+    buzzer_play(&TUNE_READY);
+#else
+    printf("OTA,off\n");                        // built without a key: USB only
+#endif
+}
+
+// A new firmware on trial stays once it does its job: a board whose hub answers
+// its reports, a hub (or a board on its own) that hears its PC. Else the old one returns.
+static void ota_trial(void) {
+    static int st = -1;                         // -1 not looked, 0 no trial
+    if (st < 0) {
+        esp_ota_img_states_t s;
+        st = esp_ota_get_state_partition(esp_ota_get_running_partition(), &s) == ESP_OK && s == ESP_OTA_IMG_PENDING_VERIFY;
+        const esp_partition_t *p = esp_ota_get_running_partition(), *bad = esp_ota_get_last_invalid_partition();
+        printf("SLOT,%s,%s%s\n", p->label, st ? "trial" : "kept", bad ? ",undone" : "");
+    }
+    if (!st) return;
+    uint32_t up = (uint32_t)(esp_timer_get_time() / 1000);
+    bool sat = have_hub && memcmp(hub_mac, my_mac, 6) != 0;
+    if (up > 30000 && (sat ? n_rep_ack >= 5 : usb_line)) {
+        st = 0;
+        printf("SLOT,%s\n", esp_ota_mark_app_valid_cancel_rollback() == ESP_OK ? "kept" : "error");
+    } else if (up > OTA_TRIAL_MS) {
+        printf("SLOT,undo\n");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        esp_ota_mark_app_invalid_rollback_and_reboot();
+        st = 0;                                 // no old one to go back to
+    }
+}
+
 static void control_task(void *arg) {
     int printed = 0;
     bool need_scan = true;                 // find the AP immediately at boot
@@ -1986,6 +2308,9 @@ static void control_task(void *arg) {
         sat_cmd_check(NULL, NULL);             // orders nobody confirmed: given up
         ord_rx_t orx;
         while (ord_q && xQueueReceive(ord_q, &orx, 0) == pdTRUE) order_take(&orx);
+        ota_ask_t oa;
+        while (ota_ask_q && xQueueReceive(ota_ask_q, &oa, 0) == pdTRUE) ota_answer(&oa);
+        ota_trial();
         led_update(!my_ssid[0] && !aps.n); // no network chosen yet: yellow
         out_update();
 
@@ -2002,11 +2327,14 @@ static void control_task(void *arg) {
             cal_request = 1;
             buzzer_auto(&TUNE_TICK);
             printf("BUTTON,recalibrate\n");
+            static ota_btn_t ob;           // three in a row: look for an update
+            if (ota_press(&ob, now_ms())) ota_window();
         } else if (act == BTN_LONG) {
             settings_reset();
         }
 #endif
 
+        if (ota_busy) continue;            // the radio is the update's: no scans or channel changes
         uint32_t now = now_ms();
         if (deadline_passed(now, next_stats)) {
             next_stats = now + STATS_MS;
@@ -2415,6 +2743,7 @@ void app_main(void) {
     sat_q = xQueueCreate(16, sizeof(sat_rx_t));      // NULL: no SAT lines, sensing goes on
     ord_q = xQueueCreate(2, sizeof(ord_rx_t));       // NULL: no orders taken, sensing goes on
     ord_tx_q = xQueueCreate(8, sizeof(int));
+    ota_ask_q = xQueueCreate(4, sizeof(ota_ask_t));  // NULL: no updates handed out
     xTaskCreate(print_task, "csi_print", 4608, NULL, 5, NULL);
 #if CSI_PROBE
     probe_q = xQueueCreate(64, sizeof(probe_rec_t));

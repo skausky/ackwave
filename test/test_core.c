@@ -3,6 +3,7 @@
 //      -Imain test/test_core.c -o test_core && ./test_core)
 #include <stdlib.h>
 #include "csi_core.h"
+#include "ota_core.h"
 #include "aes128.h"
 
 static int passes = 0, fails = 0;
@@ -196,6 +197,67 @@ int main(void) {
     CHECK(!is_ack_to(ack, 10, AP1));                       // someone else's
     ack[0] = 0xC4; CHECK(!is_ack_to(ack, 10, ME));         // CTS, not ACK
     CHECK(!is_ack_to(NULL, 10, ME));
+
+    // Updates over the air: a whole image through a link that loses, repeats and delays frames
+    {
+        static uint8_t img[70000 + 333], got[sizeof img], f[OTA_FRAME_MAX], g[OTA_FRAME_MAX], old[OTA_FRAME_MAX];
+        static ota_rx_t rx;
+        const uint8_t H[6] = {0x24,0x0a,9,9,9,1}, B[6] = {0x24,0x0a,9,9,9,2}, C[6] = {0x24,0x0a,9,9,9,3};
+        uint8_t kb[16] = {7}, kc[16] = {8};
+        aes128_t ak, ck; aes128_init(&ak, kb); aes128_init(&ck, kc);
+        uint32_t rnd = 12345;
+        for (size_t i = 0; i < sizeof img; i++) { rnd = rnd * 1103515245u + 12345u; img[i] = (uint8_t)(rnd >> 16); }
+        ota_msg_t m;
+        int n = ota_seal(f, OTA_ASK_V, B, H, 6, 5, 77, 4096, 0, NULL, 0, aes128_block, &ak);
+        hello_t hh;
+        CHECK(!parse_hello(f, n, &hh) && !is_order_to(f, n, H));                 // neither a hello nor an order
+        memcpy(g, f, sizeof g);
+        CHECK(ota_is(f, n, OTA_ASK_V, H) && !ota_is(f, n, OTA_DATA_V, H) && !ota_is(f, n, OTA_ASK_V, C));
+        CHECK(ota_open(g, n, OTA_ASK_V, H, aes128_block, &ak, &m) && m.a == 4096 && m.n == 77 && m.boot == 5 && m.len == 0 && memcmp(m.from, B, 6) == 0);
+        memcpy(g, f, sizeof g); CHECK(!ota_open(g, n, OTA_ASK_V, H, aes128_block, &ck, &m));      // another key
+        for (int i = 24; i < n; i += 5) { memcpy(g, f, sizeof g); g[i] ^= 1; CHECK(!ota_open(g, n, OTA_ASK_V, H, aes128_block, &ak, &m)); }
+        memcpy(g, f, sizeof g); memcpy(g + 4, C, 6); CHECK(!ota_open(g, n, OTA_ASK_V, C, aes128_block, &ak, &m));   // readdressed
+        CHECK(ota_seal(f, OTA_DATA_V, H, B, 6, 1, 1, 0, 0, img, OTA_CHUNK + 1, aes128_block, &ak) == 0);
+        rx.size = sizeof img; rx.got = 0;
+        uint32_t ask = 100, cnt = 0; int asks = 0, stale = 0, oldn = 0;
+        while (rx.got < rx.size && asks < 2000) {
+            asks++; rx.ask = ++ask; rx.have = 0;
+            bool whole = false;
+            uint32_t off = rx.got;
+            for (int i = 0; i < OTA_BURST && off < rx.size && !whole; i++) {
+                int len = rx.size - off < OTA_CHUNK ? (int)(rx.size - off) : OTA_CHUNK;
+                n = ota_seal(f, OTA_DATA_V, H, B, 6, 1, ++cnt, ask, off, img + off, len, aes128_block, &ak);
+                off += (uint32_t)len;
+                rnd = rnd * 1103515245u + 12345u;
+                if (oldn) {                                                          // a recording of an earlier answer
+                    memcpy(g, old, sizeof g);
+                    if (ota_open(g, oldn, OTA_DATA_V, B, aes128_block, &ak, &m) && m.a != rx.ask) { int h = rx.have; CHECK(!ota_take(&rx, &m) && rx.have == h); stale++; }
+                }
+                if ((rnd >> 16) % 5 == 0) { memcpy(old, f, sizeof old); oldn = n; continue; }   // lost
+                CHECK(ota_open(f, n, OTA_DATA_V, B, aes128_block, &ak, &m));
+                whole = ota_take(&rx, &m);
+                if (!whole) CHECK(!ota_take(&rx, &m));                               // the same one twice
+            }
+            if (!whole) continue;
+            memcpy(got + rx.got, rx.buf, (size_t)rx.have);
+            rx.got += (uint32_t)rx.have;
+        }
+        CHECK(rx.got == sizeof img && memcmp(img, got, sizeof img) == 0 && asks < 200 && stale > 20);
+        // the tag: sizes that don't fit, no number, another magic
+        uint8_t tg[OTA_TAG_LEN] = "ACKWOTA1"; ota_info_t oi;
+        ota_put32(tg + 8, 800000); ota_put32(tg + 12, 5); memcpy(tg + 48, "1a8fd01d", 8);
+        CHECK(ota_parse_info(tg, OTA_TAG_LEN, 0x1F0000, &oi) && oi.size == 800000 && oi.num == 5 && strcmp(oi.ver, "1a8fd01d") == 0);
+        CHECK(!ota_parse_info(tg, OTA_TAG_LEN - 1, 0x1F0000, &oi) && !ota_parse_info(tg, OTA_TAG_LEN, 800000, &oi) && !ota_parse_info(tg, OTA_TAG_LEN, 0, &oi));
+        ota_put32(tg + 8, 0xFFFFFFF0u); CHECK(!ota_parse_info(tg, OTA_TAG_LEN, 0x1F0000, &oi));
+        ota_put32(tg + 8, 800000); ota_put32(tg + 12, 0); CHECK(!ota_parse_info(tg, OTA_TAG_LEN, 0x1F0000, &oi));
+        ota_put32(tg + 12, 5); tg[0] = 'B'; CHECK(!ota_parse_info(tg, OTA_TAG_LEN, 0x1F0000, &oi));
+        // three presses in 3 s, not two, not three slow ones; and over the clock's wrap
+        ota_btn_t ob; memset(&ob, 0, sizeof ob);
+        CHECK(!ota_press(&ob, 1000) && !ota_press(&ob, 1500) && ota_press(&ob, 2000));
+        CHECK(!ota_press(&ob, 2500) && !ota_press(&ob, 5000) && !ota_press(&ob, 7600) && ota_press(&ob, 7900));
+        CHECK(!ota_press(&ob, 0xFFFFFF00u) && !ota_press(&ob, 100) && ota_press(&ob, 600));
+        CHECK(!order_allowed("OTASELF"));                                             // never from the air
+    }
 
     // Time of flight: another board's poke, then the device's ACK to it
     {

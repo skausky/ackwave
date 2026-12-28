@@ -19,6 +19,7 @@ Most ESP32 CSI motion sensors, such as [ESPectre](https://github.com/francescopa
 - **Switch routers without reflashing.** The board scans for networks and you pick one in the GUI. The choice is saved on the board.
 - **A lab GUI.** Live scores against the thresholds, a Doppler view, a breathing-rate estimate, link health, and logs of every session for later analysis. The C detector and a Python twin are tested to give the same answers.
 - **Several boards, still on no network.** Boards find and poke each other (links across rooms) and send their verdicts, sealed with a key per board, to one hub board on USB, whatever channel each one watches ([below](#several-boards-and-home-assistant)).
+- **Updates over the air, still on no network.** Press a satellite's BOOT button three times and it fetches the hub's firmware over the boards' own sealed link. It takes only an image signed with your key (which stays on your PC) and newer than its own, and if the new one crashes or can't reach the hub, the old one comes back ([below](#updating-the-satellites)).
 - **Activity recognition per board** (experimental): empty, still, moving out of the box (a starter set from ESPectre's public dataset), then whatever you teach it by example: walking, sitting, lying, getting up, your own.
 - **A Home Assistant add-on.** The dashboard in HA's sidebar, behind HA's login, with the hub on the Pi's USB.
 
@@ -298,6 +299,23 @@ High and loud = something is happening, soft and falling = settling down, low = 
 | soft rising pair (doo-dee) | found the router again | Serial output just goes nowhere.
 
 If the LED stays dark, your board has it on another pin: build with `CSI_DEFS="LED_GPIO=38"` (ESP32-S3-DevKitC-1 v1.1).
+
+
+### Updating the satellites
+
+Once, before the first build: `python3 tools/sign_fw.py --new-key`. It makes your update key in
+`~/.local/share/ackwave/` (keep a copy somewhere safe, off the Pi and out of git) and
+`main/update_key.h`, its public half, which goes into the build. Flash every board over USB once with
+that build (4 MB of flash or more: there are two firmware slots; saved settings are kept).
+
+After that: build, `python3 tools/sign_fw.py`, flash the hub over USB (`addon/firmware.sh` signs by itself), then
+press the BOOT button of each satellite three times within 3 seconds, where it stands. Its LED blinks cyan
+slowly while it looks for the hub, fast while it updates (under a minute), then it restarts. The window
+shuts after 5 minutes; without the presses a board never takes firmware from the air. The hub can hand
+out only what it runs; the board checks the signature (ECDSA P-256) before it writes anything and the
+SHA-256 at the end, and refuses an older image. The new firmware is on trial until the hub has answered its reports;
+otherwise the old one returns within 5 minutes. Built without a key, a board updates over USB only.
+Details: `main/ota_core.h`.
 
 ### Buzzer (optional)
 

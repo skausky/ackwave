@@ -38,3 +38,6 @@ main/my_network.h
 
 # papers and notes: other people's work, kept here only
 /research/
+
+# The public half of your update key (tools/sign_fw.py)
+main/update_key.h

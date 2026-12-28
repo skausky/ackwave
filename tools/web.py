@@ -384,6 +384,7 @@ class Dashboard:
         self.sat_cfg = {}                # MAC -> what the board itself says it is set to, and what its slots poke (SATC)
         self.hub_pol = None              # the hub's own poke policy as it says (POLICY lines; newer firmware)
         self.sat_stats = {}              # MAC -> its counters per second (SATS, every 10 s; newer firmware)
+        self.ota_asked = {}              # MAC -> when it last looked for an update
         self.builds = {}                 # 'hub' / MAC -> dict(ver, when): the firmware each board says it runs (BUILD / SATB)
         self.link_cmp = {}               # 'hub' / MAC -> {links on?: deque of samples}: router ACK/s and counters
         self._cfg_fix_at = {}            # (board, kind) -> when a setting the board doesn't show was sent again
@@ -1444,6 +1445,34 @@ class Dashboard:
                             reports_cfg=bool(self.sat_cfg.get(mac) and now - self.sat_cfg[mac]['at'] < 60)))
         return out
 
+    OTA_SAYS = {'refused': 'an update was refused', 'error': 'an update failed', 'done': 'the new firmware is in: it restarts, on trial'}
+
+    def _ota_line(self, p):
+        """OTASRV,<board>,<at or -1>,<size>: a board fetches the hub's firmware (it had its button
+        pressed three times). SLOT / OTA: how the hub's own new firmware does."""
+        if p[0] == 'OTASRV':
+            if len(p) != 4 or not MAC_RE.fullmatch(p[1]):
+                return
+            try:
+                at, size = int(p[2]), int(p[3])
+            except ValueError:
+                return
+            mac = p[1].lower()
+            name, key = self.board_label(mac), 'sat:' + mac
+            if at < 0:                           # it only looks (again and again if it can't hear the answer)
+                if time.time() - self.ota_asked.get(mac, 0) > 60:
+                    self._event('health', f'{name}: looking for an update' + ('' if size else " (the hub's firmware isn't signed: nothing to give)"), key)
+                self.ota_asked[mac] = time.time()
+            elif at == 0:
+                self._event('health', f'{name}: fetching the new firmware over the air', key, important=True)
+            elif size - at <= 4096:
+                self._event('health', f'{name}: has the new firmware; it checks it and restarts, on trial', key, important=True)
+        elif p[0] == 'SLOT' and p[1:]:
+            if p[1] == 'undo' or 'undone' in p[2:]:
+                self._event('health', 'Hub: the new firmware did not do its job; the old one is back' if p[1] != 'undo' else 'Hub: the new firmware goes: the old one returns', important=True)
+        elif len(p) > 1 and p[1] in self.OTA_SAYS:
+            self._event('health', f'Hub: {self.OTA_SAYS[p[1]]}' + (f" ({', '.join(p[2:])[:60]})" if p[2:] else ''), important=True)
+
     def _build_view(self, key):
         """The firmware a board runs, and whether it differs from the hub's (None: it doesn't say: older)."""
         b = self.builds.get(key)
@@ -1656,6 +1685,8 @@ class Dashboard:
                 return
             if line.startswith('SATCMD,'):
                 self._satcmd_line(line.strip())
+            elif line.startswith(('OTASRV,', 'SLOT,', 'OTA,')):    # updates over the boards' own link
+                self._ota_line(line.strip().split(','))
             elif line.startswith(('ML,', 'FEAT,')):        # a board's learned model: its verdict, its features
                 self._ml_line(line.strip())
             elif line.startswith('MLW,'):

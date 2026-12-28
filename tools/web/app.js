@@ -660,7 +660,7 @@ function buildLine(b) {
   const f = b.build;
   if (!f) return el('div', { className: 'muted small', textContent: 'firmware: not reported (older firmware: reflash it over USB)' });
   return el('div', { className: 'small' + (f.differs ? ' warn' : ' muted'), title: 'git describe at build time (-dirty: built with uncommitted changes), and when it was compiled',
-    textContent: `firmware ${f.ver} · compiled ${f.when}${f.differs ? ` · differs from the hub's (${f.hub}): reflash one of them` : ''}` });
+    textContent: `firmware ${f.ver} · compiled ${f.when}${f.differs ? ` · differs from the hub's (${f.hub}). To update it over the air, press its BOOT button 3 times` : ''}` });
 }
 // A board's counters per second (its STATS, or SATS from its reports), and the same
 // with links between boards off vs on (kept on the Pi, last 10 min of each)

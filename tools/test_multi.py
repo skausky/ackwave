@@ -288,6 +288,23 @@ def quick_end_and_auto_links():
     assert not d._peer_on(), "by hand: off stays off"
 
 
+def updates():
+    """A board fetching the hub's firmware, and the hub's own trial: said once each, junk ignored."""
+    from web import Dashboard
+    S1 = mac(0xc4, 0x9e, 0x7e, 1, 1, 1)
+    d = Dashboard(State(60), send=lambda c: None)
+    d.feed(f'ME,{FIRST}\n')
+    n = len(d.events)
+    for ln in (f'OTASRV,{S1},-1,800000', f'OTASRV,{S1},-1,800000', f'OTASRV,{S1},0,800000', f'OTASRV,{S1},65536,800000',
+               f'OTASRV,{S1},798720,800000', 'SLOT,ota_0,kept', 'SLOT,ota_0,trial', 'SLOT,kept', 'SLOT,undo', 'SLOT,ota_1,kept,undone',
+               'OTA,refused,not-signed', 'OTASRV,x,0,1', f'OTASRV,{S1},zz,1', 'OTASRV', 'SLOT', 'OTA', 'OTA,closed'):
+        d.feed(ln + '\n')
+    got = [e['text'] for e in list(d.events)[n:] if 'firmware' in e['text'] or 'update' in e['text']]
+    assert len(got) == 6 and 'looking for an update' in got[0] and 'fetching' in got[1] and 'on trial' in got[2], got
+    assert 'old one returns' in got[3] and 'old one is back' in got[4] and got[5] == 'Hub: an update was refused (not-signed)', got
+    assert not any(S1 in t for t in got), got
+
+
 def time_of_flight():
     """Settings, Measure distances: every board gets TOF,<min>; their totals are worked out and kept, names not MACs."""
     import tempfile
@@ -1113,6 +1130,7 @@ if __name__ == '__main__':
     sat_links()
     quick_end_and_auto_links()
     presence_leds()
+    updates()
     time_of_flight()
     pi_places_radios()
     devices_in_use()

@@ -1036,6 +1036,8 @@ static inline int poke_ta_node(const uint8_t me[6], const uint8_t *dmac) {
 static const uint8_t HELLO_MAGIC[8] = { 127, 0x02, 0xAC, 0x57, 'A', 'C', 'K', 'W' };  // vendor action, made-up local OUI
 #define HELLO_VERSION 5
 #define ORDER_VERSION 0x41      // byte 32 of the hub's orders (below): never a hello's version
+#define OTA_ASK_V  0x42          // ... of a board asking for an update, and of the answer (ota_core.h)
+#define OTA_DATA_V 0x43
 #define HELLO_SEQ_MAX 0xFFFFFFu // 24 bits; then the boot counter goes up, so a nonce is never reused
 #define REPORT_LEN   10         // sealed: flags, k_short, k_long, acks, rssi, n_dev, up_s
 #define HELLO_AAD_LEN 29        // bytes 24..52 (magic .. seq, with the sender's MAC), checked by the tag
@@ -1297,7 +1299,7 @@ static inline int build_report(uint8_t out[REPORT_MAX_LEN], const uint8_t me[6],
 static inline bool parse_hello(const uint8_t *f, int len, hello_t *h) {
     if (!f || len < HELLO_V1_LEN || f[0] != 0xD0 ||
         memcmp(f + 24, HELLO_MAGIC, sizeof HELLO_MAGIC) != 0 || f[32] < 1 || (f[10] & 0x01) ||
-        f[32] == ORDER_VERSION)                          // the hub's order to a board: not a hello
+        f[32] == ORDER_VERSION || f[32] == OTA_ASK_V || f[32] == OTA_DATA_V)   // an order or an update: not a hello
         return false;
     memset(h, 0, sizeof *h);
     memcpy(h->mac, f + 10, 6);

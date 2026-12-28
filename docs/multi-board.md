@@ -436,11 +436,7 @@ router glitch makes no motion period anywhere.
 
 - **New board wizard:** plug it in → it's found, flashed, paired, named,
   placed on the map; one screen.
-- **Satellite updates over the air, through the hub.** Firmware in sealed,
-  numbered chunks, the image signed (Ed25519, the private key only on the PC,
-  the board checks before it switches), the old image kept to fall back to.
-  Then no board ever needs a cable again. Large and security-critical: after
-  everything above works.
+- **Satellite updates over the air, through the hub:** built 2026-12-27 (`main/ota_core.h`, README "Updating the satellites").
 - **The 5 GHz boards (C5, Christmas):** the same protocol, a link between
   bands' boards through the hub.
 

@@ -26,7 +26,10 @@ elif [ -f "$FW/FLASH_ME" ] && [ -f "$FW/flash_args" ]; then
     HUBPORT=${PORTS%% *}
     BUILD=$(head -c 40 "$FW/BUILD" 2>/dev/null | tr -cd 'A-Za-z0-9._+-')
     echo "Flashing new firmware (build ${BUILD:-unknown}) on $HUBPORT ..."
-    if (cd "$FW" && python3 -m esptool --chip esp32s3 -p "$HUBPORT" -b 460800 \
+    # two slots need 4 MB: a smaller board keeps what it has
+    SIZE=$(python3 -m esptool --chip esp32s3 -p "$HUBPORT" flash_id 2>/dev/null | sed -n 's/^Detected flash size: \([0-9]*\)MB.*/\1/p')
+    echo "Flash memory: ${SIZE:-unknown} MB"
+    if [ "${SIZE:-0}" -ge 4 ] && (cd "$FW" && python3 -m esptool --chip esp32s3 -p "$HUBPORT" -b 460800 \
             --before default_reset --after hard_reset write_flash "@flash_args"); then
         mv "$FW/FLASH_ME" "$FW/flashed-$(date +%Y%m%d-%H%M%S)"
         echo "Firmware flashed: build ${BUILD:-unknown} (the hub says it too: BUILD,<build>,<compiled> in its log)."

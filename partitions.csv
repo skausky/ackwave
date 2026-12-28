@@ -1,0 +1,7 @@
+# Two slots, so an update never touches the firmware that runs (needs 4 MB; the boards have 8).
+# nvs stays where the single-app table had it: settings, keys and names survive the change.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+otadata,  data, ota,     0xf000,   0x2000
+ota_0,    app,  ota_0,   0x20000,  0x1F0000
+ota_1,    app,  ota_1,   0x210000, 0x1F0000
