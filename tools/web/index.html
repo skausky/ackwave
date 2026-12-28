@@ -22,10 +22,11 @@
     <span id="badge-sub" class="muted">waiting for data…</span>
   </div>
   <div class="top-right">
-    <span id="link" class="pill" title="Link that decides motion"><i></i><b>link</b><span></span></span>
+    <button type="button" id="link" class="pill" aria-expanded="false" aria-controls="link-list" title="Every board's link to its router. Tap for each board"><i></i><b>link</b><span></span></button>
     <span id="net" class="pill net" title="Network the board watches"></span>
     <button id="btn-help" class="icon" title="Help (?)" aria-label="Help">?</button>
   </div>
+  <div id="link-list" class="link-list" hidden></div>
 </header>
 
 <nav class="nav" id="nav" aria-label="Pages">
@@ -193,7 +194,7 @@
           <div class="stat"><b id="home-blips">–</b><span>brief blips</span></div>
         </div>
         <div class="hero-row bottom">
-          <span class="health" id="home-link" title="Link health"><i></i><span></span></span>
+          <span class="health" id="home-link" title="Every board's link to its router"><i></i><span></span></span>
           <button id="btn-cal" class="primary" title="Measure the quiet level again (step away for 5 s)">Recalibrate</button>
         </div>
       </article>

@@ -37,6 +37,14 @@ button[disabled] { opacity: .45; cursor: not-allowed; }
   background: var(--card); border: 1px solid var(--line); font-size: 12.5px; white-space: nowrap; }
 .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .pill b { font-weight: 600; }
+button.pill { font: inherit; font-size: 13px; color: inherit; cursor: pointer; }
+body.simple .link-list { display: none; }
+.link-list { position: absolute; top: calc(100% + 6px); right: 16px; z-index: 60; min-width: 270px; max-width: 92vw; padding: 8px 12px;
+  background: linear-gradient(var(--card), var(--card)), var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.ll-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13px; }
+.ll-row i { width: 8px; height: 8px; border-radius: 50%; background: #3ecf8e; flex: none; }
+.ll-row i.weak { background: #f0a83a; } .ll-row i.poor, .ll-row i.gone { background: #ff5d55; } .ll-row i.unpaired { background: var(--muted); }
+.ll-row span { margin-left: auto; color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: pre; }
 .pill span { color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .pill.net { max-width: 220px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .pill.net:empty { display: none; }

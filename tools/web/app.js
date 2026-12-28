@@ -306,17 +306,38 @@ function allBoardsBadge() {
   document.title = `${moving.length ? 'Moving: ' + sub : 'Still'} · ackwave`;
   return true;
 }
+// Each board's own link to its router, not the hub's alone: h.link is only the hub's (the pill
+// once said GOOD while another board's link was weak). One board: as before.
+function boardLinks(link, hub, boards) {
+  const row = (name, q, detail) => ({ name, q, detail });
+  const rows = [row((hub && hub.name) || 'Hub', { GOOD: 'good', WEAK: 'weak' }[link.word] || 'poor', link.detail)];
+  for (const b of boards || []) {
+    const gone = b.state === 'gone' || b.state === 'quiet', unpaired = b.state === 'unpaired';
+    rows.push(row(b.name, gone ? 'gone' : unpaired ? 'unpaired' : b.weak ? 'weak' : 'good',
+      gone ? 'not reporting' : unpaired ? 'not paired' : `${b.acks}/s  ${b.router_rssi} dBm`));
+  }
+  if (rows.length < 2) return { rows, word: `link ${link.word}`, detail: link.detail, color: link.color };
+  const bad = (q) => rows.filter((r) => r.q === q), names = (l) => l.map((r) => r.name).join(', ');
+  const say = [['gone', 'not reporting'], ['unpaired', 'not paired'], ['poor', 'no good signal'], ['weak', 'weak']]
+    .filter(([q]) => bad(q).length).map(([q, w]) => `${names(bad(q))} ${w}`);
+  const ok = bad('good').length;
+  return { rows, word: ok === rows.length ? `${ok} of ${ok} links good` : `${ok} of ${rows.length} good`, detail: say.join(' · '),
+    color: bad('gone').length || bad('poor').length ? '#ff5d55' : ok === rows.length ? '#3ecf8e' : '#f0a83a' };
+}
 function renderHeader(h) {
   setBadge(h.badge);
   allBoardsBadge();
   renderMeter(h.activity);
   const lk = $('#link');
-  lk.querySelector('i').style.background = h.link.color;
-  lk.querySelector('b').textContent = `link ${h.link.word}`;
-  lk.querySelector('span').textContent = h.link.detail;
+  const links = boardLinks(h.link, slow && slow.hub_board, slow && slow.boards);
+  lk.querySelector('i').style.background = links.color;
+  lk.querySelector('b').textContent = links.word;
+  lk.querySelector('span').textContent = links.detail;
+  $('#link-list').replaceChildren(...links.rows.map((r) => el('div', { className: 'll-row' }, el('i', { className: r.q }),
+    el('b', { textContent: r.name }), el('span', { textContent: `${r.q === 'gone' || r.q === 'unpaired' ? '' : r.q + ' · '}${r.detail}` }))));
   const hl = $('#home-link');
-  hl.querySelector('i').style.background = h.link.color;
-  hl.querySelector('span').textContent = `${{ GOOD: 'Signal good', WEAK: 'Signal weak', POOR: 'Signal poor' }[h.link.word] || h.link.word} · ${h.link.detail}`;
+  hl.querySelector('i').style.background = links.color;
+  hl.querySelector('span').textContent = links.rows.length > 1 ? [links.word, links.detail].filter(Boolean).join(' · ') : `${{ GOOD: 'Signal good', WEAK: 'Signal weak', POOR: 'Signal poor' }[h.link.word] || h.link.word} · ${h.link.detail}`;
   for (const [k, id] of [['breathing', '#tile-breathing'], ['doppler', '#tile-doppler'], ['quiet', '#tile-quiet']]) {
     if (window.Graphs && !window.Graphs.isHub()) break;      // another board is picked: graphs.js writes its own
     const t = h.tiles[k], e = $(id);
@@ -2738,6 +2759,13 @@ for (const b of $('#led-mode').children) b.onclick = () => setLed({ mode: b.data
 for (const b of $('#led-pattern').children) b.onclick = () => setLed({ pattern: b.dataset.p });
 $('#led-bright').oninput = () => { $('#led-bright').dataset.drag = '1'; showLedValues(); };
 $('#led-bright').onchange = () => { delete $('#led-bright').dataset.drag; setLed({}); };
+{
+  const b = $('#link'), box = $('#link-list');
+  const show = (on) => { box.hidden = !on; b.setAttribute('aria-expanded', String(on)); };
+  b.onclick = (e) => { e.stopPropagation(); show(box.hidden); };
+  document.addEventListener('click', (e) => { if (!box.hidden && !box.contains(e.target)) show(false); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
+}
 $('#led-color').oninput = showLedValues;
 $('#led-color').onchange = () => setLed({});
 $('#led-default').onclick = () => cmd({ cmd: 'led', mode: 'default' });

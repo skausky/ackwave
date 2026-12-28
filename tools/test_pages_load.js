@@ -34,6 +34,18 @@ if (typeof ctx.Insights !== 'object') { console.error('insights.js loaded but se
 if (typeof ctx.LinkGrid !== 'object') { console.error('links.js loaded but set no LinkGrid'); process.exit(1); }
 if (typeof ctx.StatsLive !== 'object') { console.error('stats-live.js loaded but set no StatsLive'); process.exit(1); }
 if (typeof ctx.Graphs !== 'object' || typeof ctx.Graphs.open !== 'function') { console.error('graphs.js loaded but set no Graphs'); process.exit(1); }
+// The top bar's link status covers every board, not the hub alone
+{
+  const say = (boards, word = 'GOOD') => { ctx.__b = boards; ctx.__l = { word, color: '#111111', detail: 'R 86/s' };
+    return JSON.parse(vm.runInContext('JSON.stringify(boardLinks(__l, { name: "Hub" }, __b))', ctx)); };
+  const ok = { name: 'A', state: 'still', weak: false, acks: 70, router_rssi: -60 };
+  const t = [[[], 'GOOD', 'link GOOD', 'R 86/s', '#111111'], [[ok], 'GOOD', '2 of 2 links good', '', '#3ecf8e'],
+    [[ok, { ...ok, name: 'B', weak: true }], 'GOOD', '2 of 3 good', 'B weak', '#f0a83a'], [[ok, { ...ok, name: 'B', state: 'gone' }], 'GOOD', '2 of 3 good', 'B not reporting', '#ff5d55'],
+    [[{ ...ok, state: 'quiet', acks: 0 }], 'GOOD', '1 of 2 good', 'A not reporting', '#ff5d55'],
+    [[ok], 'WEAK', '1 of 2 good', 'Hub weak', '#f0a83a'], [[ok], 'NO SIGNAL', '1 of 2 good', 'Hub no good signal', '#ff5d55']];
+  for (const [b, w, word, detail, color] of t) { const g = say(b, w);
+    if (g.word !== word || g.detail !== detail || g.color !== color) { console.error('the link status is wrong:', g, 'wanted', word, detail, color); process.exit(1); } }
+}
 // With a payload from the dashboard (test_multi.py passes one): Home renders it without an error
 if (process.argv[2]) {
   ctx.__slow = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
