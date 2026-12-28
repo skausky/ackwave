@@ -3,8 +3,9 @@
 
     python3 tof.py LOG [LOG ...] --map sessions/map.json [--hub MAC]
 
-LOG: what a board built with CSI_TOF=1 printed over USB (one log per listening board).
-It hears another board's poke and then the device's ACK. The time between them is
+LOG: what the hub printed after TOF,<minutes> was sent to it and the other boards (the
+dashboard's Settings, "Measure distances", does this and shows the answer by itself).
+Each board hears another board's poke and then the device's ACK. The time between them is
 
     fixed parts  +  (poker to device + device to listener - poker to listener) / c
 
@@ -39,10 +40,42 @@ CUT = 6.0                        # the likely spots: misfit within this of the b
 STEP = 0.25
 
 
+class Totals:
+    """The boards' TOFS lines: running totals per (listener, poker, target). A board that starts
+    again counts from zero: what it had before is kept and added to."""
+
+    def __init__(self):
+        self.now, self.before = {}, {}
+
+    def feed(self, line):
+        f = line.strip().split(',')
+        if f[0] != 'TOFS' or len(f) != 9 or not all(len(m) == 17 for m in f[1:4]):
+            return False
+        try:
+            n, us, us2, _rp, ra = (int(v) for v in f[4:])
+        except ValueError:                       # a line cut in half
+            return False
+        if not n or us < 0 or us2 < 0 or not 20 <= us / n <= 200 or us2 / n < (us / n) ** 2 * 0.999:
+            return False                         # not what a board counts
+        k, e = tuple(m.lower() for m in f[1:4]), dict(n=n, us=us, us2=us2, rssi=n * ra)
+        old = self.now.get(k)
+        if old and n < old['n']:
+            b = self.before.setdefault(k, dict.fromkeys(old, 0))
+            for q in b:
+                b[q] += old[q]
+        self.now[k] = e
+        return True
+
+    def got(self):
+        return {k: {q: v + self.before.get(k, {}).get(q, 0) for q, v in e.items()} for k, e in self.now.items()}
+
+
 def parse(lines, listener=None):
     """{(listener, poker, target): dict(n, us, us2, rssi)} summed, and [(target, poke bytes, ack bytes)]."""
-    got, raw = {}, []
+    got, raw, tot = {}, [], Totals()
     for ln in lines:
+        if tot.feed(ln):
+            continue
         f = ln.strip().split(',')
         try:
             if f[0] == 'ME' and len(f) == 2:
@@ -60,6 +93,10 @@ def parse(lines, listener=None):
                     raw.append((f[1].lower(), a, b))
         except ValueError:                       # a line cut in half
             continue
+    for k, t in tot.got().items():
+        e = got.setdefault(k, dict.fromkeys(t, 0))
+        for q in t:
+            e[q] += t[q]
     return got, raw
 
 
@@ -213,7 +250,7 @@ def main():
     with open(a.map) as f:
         layout = json.load(f)
     if not got:
-        sys.exit('No TOF lines: is the board built with CSI_TOF=1, and are other boards poking?')
+        sys.exit('No TOF lines: was TOF,<minutes> sent to the boards, and do they poke each other?')
     print('\n'.join(report(got, rows, layout, a.hub)[0]))
 
 

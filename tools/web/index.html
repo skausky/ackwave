@@ -727,6 +727,12 @@
       <div id="lt-body"><p class="muted small">Loading…</p></div>
       <details class="how"><summary>How this works</summary><p><b>Motion</b> is the board's own verdict, so it lights even with the Pi off. <b>Presence</b> means someone is here but not moving: the Pi decides it from the last movement (15 min), kept up to an hour by small movements or breathing, and tells each board you switch it on for. If the Pi stops, the presence light goes out within 3 minutes. Motion, a device's motion, calibrating and looking for the router all show over presence. Both are saved on the board. Presence needs the firmware from 2026-12-13 on the hub and on that board.</p></details>
     </article>
+    <article class="card" id="tof-card">
+      <div class="card-head"><h2>Measure distances <span class="muted small">experiment: how long radio takes between your boards and devices</span></h2></div>
+      <div class="dlg-tools gap"><button type="button" id="tof-go">Measure for 30 minutes</button><span class="muted small" id="tof-state"></span></div>
+      <pre class="small" id="tof-out" hidden></pre>
+      <details class="how"><summary>How this works</summary><p>Each board listens to another board's poke and the answer to it, and times the gap. Radio covers 1 ft in about a nanosecond, so thousands of answers are averaged. First it checks itself: the distances between your boards are known from the map. Only if those come out right (within 2 m) does it say where devices are. Nothing on the map changes, and motion sensing goes on. Needs the firmware from 2026-12-27 on every board.</p></details>
+    </article>
     <h2 class="group-h">Boards and network<span>how the boards work together</span></h2>
     <section class="card" id="house-card" hidden>
       <div class="card-head"><h2>Your boards</h2><span id="house-state" class="muted small"></span></div>
@@ -872,6 +878,7 @@
 <script src="stats-live.js"></script>
 <script src="buzzer.js"></script>
 <script src="lights.js"></script>
+<script src="tof.js"></script>
 <script src="graphs.js"></script>
 <script src="insights.js"></script>
 <script src="links.js"></script>

@@ -1532,7 +1532,7 @@ function renderSlow() {
   else if (page === 'map') { window.AckMap.update(slow, fast && fast.header); renderSelfCheck(); renderPlaceCheck('#map-place'); }
   else if (page === 'debug') renderRaw();
   else if (page === 'activity') { renderActBoards(); renderActNow(); renderTeach(); renderActCal(); }
-  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); if (window.Buzzer) window.Buzzer.settings(); if (window.Lights) window.Lights.settings(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
+  else if (page === 'settings') { if (window.Overview) window.Overview.rules(); if (window.Buzzer) window.Buzzer.settings(); if (window.Lights) window.Lights.settings(); if (window.Tof) window.Tof.settings(); renderTz(); renderHouse(); renderNet(); renderSound(); renderSens(); renderThresholds(); renderLed(); }
   if (page !== 'links') syncLinkFocus();
 }
 

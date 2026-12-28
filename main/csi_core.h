@@ -1070,7 +1070,7 @@ typedef struct {
 //  - links (every report): each link's target, and its short and long scores
 //    relative to the board's quiet level (x20, so 20 = at the quiet level)
 //  - survey (every 10 s): who the board hears and how strongly (the map lays itself out)
-enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7, TLV_BUILD = 8 };
+enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7, TLV_BUILD = 8, TLV_TOF = 9 };
 enum { RL_ACK = 1, RL_AP = 2, RL_DEVICE = 4 };           // link flags
 enum { RS_ROUTER = 0, RS_BOARD = 1, RS_DEVICE = 2 };     // survey kinds
 #define REP_LINKS_MAX 20         // MAX_APS + MAX_DEVS
@@ -1115,8 +1115,15 @@ static inline int build_clean(char *dst, const uint8_t *src, int n, int cap) {
     return k;
 }
 
+// Time of flight (TLV_TOF, while TOF runs; never with the survey or the config: size): what this
+// board timed on two of its pairs, totals since it began, so a lost report loses nothing
+#define REP_TOF_MAX 2
+#define REP_TOF_LEN 34
+typedef struct { uint8_t peer[6], target[6]; uint32_t n; uint64_t us, us2; int8_t rssi_poke, rssi_ack; } rep_tof_t;
+
 typedef struct {
-    int n_links, n_seen;
+    int n_links, n_seen, n_tof;
+    rep_tof_t tof[REP_TOF_MAX];
     rep_link_t link[REP_LINKS_MAX];
     rep_seen_t seen[REP_SEEN_MAX];
     bool has_order;             // the newest order from the hub this board carried out (TLV_ORDER)
@@ -1244,6 +1251,19 @@ static inline int build_report(uint8_t out[REPORT_MAX_LEN], const uint8_t me[6],
         m[n++] = 0;
         memcpy(m + n, x->when, (size_t)wl); n += wl;
     }
+    if (x && x->n_tof > 0 && x->n_seen == 0 && !x->has_cfg) {
+        int k = x->n_tof < REP_TOF_MAX ? x->n_tof : REP_TOF_MAX;
+        m[n++] = TLV_TOF; m[n++] = (uint8_t)(REP_TOF_LEN * k);
+        for (int i = 0; i < k; i++) {
+            const rep_tof_t *e = &x->tof[i];
+            memcpy(m + n, e->peer, 6); n += 6;
+            memcpy(m + n, e->target, 6); n += 6;
+            for (int b = 0; b < 4; b++) m[n++] = (uint8_t)(e->n >> (8 * b));
+            for (int b = 0; b < 8; b++) m[n++] = (uint8_t)(e->us >> (8 * b));
+            for (int b = 0; b < 8; b++) m[n++] = (uint8_t)(e->us2 >> (8 * b));
+            m[n++] = (uint8_t)e->rssi_poke; m[n++] = (uint8_t)e->rssi_ack;
+        }
+    }
     if (x && x->n_seen > 0) {
         int k = x->n_seen < REP_SEEN_MAX ? x->n_seen : REP_SEEN_MAX;
         m[n++] = TLV_SURVEY; m[n++] = (uint8_t)(8 * k);
@@ -1296,7 +1316,7 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
     r->rssi = (int8_t)m[4]; r->n_dev = m[5];
     r->up_s = (uint32_t)m[6] | (uint32_t)m[7] << 8 | (uint32_t)m[8] << 16 | (uint32_t)m[9] << 24;
     if (x) {
-        x->n_links = x->n_seen = 0;
+        x->n_links = x->n_seen = x->n_tof = 0;
         x->has_order = false;
         x->has_breath = false;
         x->has_ml = false;
@@ -1355,6 +1375,16 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
                 build_clean(x->ver, v, z, sizeof x->ver);
                 build_clean(x->when, v + z + 1 < v + tl ? v + z + 1 : v + tl, z + 1 < tl ? tl - z - 1 : 0, sizeof x->when);
             }
+            else if (tag == TLV_TOF)
+                for (int k = 0; k + REP_TOF_LEN <= tl && x->n_tof < REP_TOF_MAX; k += REP_TOF_LEN) {
+                    rep_tof_t *e = &x->tof[x->n_tof++];
+                    const uint8_t *w = v + k;
+                    memcpy(e->peer, w, 6); memcpy(e->target, w + 6, 6);
+                    e->n = 0; e->us = e->us2 = 0;
+                    for (int b = 0; b < 4; b++) e->n |= (uint32_t)w[12 + b] << (8 * b);
+                    for (int b = 0; b < 8; b++) { e->us |= (uint64_t)w[16 + b] << (8 * b); e->us2 |= (uint64_t)w[24 + b] << (8 * b); }
+                    e->rssi_poke = (int8_t)w[32]; e->rssi_ack = (int8_t)w[33];
+                }
             else if (tag == TLV_SURVEY)
                 for (int k = 0; k + 8 <= tl && x->n_seen < REP_SEEN_MAX; k += 8) {
                     rep_seen_t *e = &x->seen[x->n_seen++];
@@ -1446,7 +1476,7 @@ static inline bool order_open(const uint8_t *f, int len, const uint8_t me[6], ae
 // (it changes nothing: the order is saved as done before it restarts, so it runs
 // once). Never keys, the hub or a settings reset: those need its USB cable.
 static inline bool order_allowed(const char *line) {
-    static const char *const ok[] = { "USE,", "USE_DEFAULT", "APS,", "APS", "CAL", "SENS", "SOUND", "LEDSET", "LEDPRES", "PRES,", "BEEP", "GLIDE", "OUT", "MLW", "POKE,", "UNPOKE,", "DEVHZ", "POLICY", "RESTART" };
+    static const char *const ok[] = { "USE,", "USE_DEFAULT", "APS,", "APS", "CAL", "SENS", "SOUND", "LEDSET", "LEDPRES", "PRES,", "BEEP", "GLIDE", "OUT", "MLW", "POKE,", "UNPOKE,", "DEVHZ", "POLICY", "RESTART", "TOF," };
     for (size_t i = 0; i < sizeof ok / sizeof ok[0]; i++) {
         size_t k = strlen(ok[i]);
         if (strncmp(line, ok[i], k) == 0 && (ok[i][k - 1] == ',' || line[k] == '\0' || line[k] == ',')) return true;
@@ -1684,13 +1714,14 @@ static inline bool is_ack_to(const uint8_t *f, int len, const uint8_t me[6]) {
     return f && len >= 10 && f[0] == 0xD4 && memcmp(f + 4, me, 6) == 0;
 }
 
-// ---------------- Time of flight, listening (CSI_TOF; docs/localization.md) ----------------
+// ---------------- Time of flight, listening (TOF,<min>; docs/localization.md) ----------------
 // Another board pokes a device; this one hears the poke and then the device's ACK. The time
 // between them, on this board's own clock, is fixed parts (the frames, the device's turnaround)
 // plus (poker to device + device to here - poker to here) / c. The radio stamps whole
 // microseconds (300 m), but its clock and the poker's drift past each other, so over thousands
 // of pokes the average of (stamp of ACK - stamp of poke) settles on the true time to ~1 ns.
-#define TOF_MAX      24
+#define TOF_MAX      64                       // pairs (poker, target) one board times
+#define TOF_MIN_MAX  720                      // TOF,<minutes>: at most this long
 #define TOF_MIN_US   20                       // an ACK nearer or later than this to the poke isn't its answer
 #define TOF_MAX_US   200
 typedef struct {
@@ -1708,6 +1739,30 @@ typedef struct {
     int      rssi;
     tof_link_t l[TOF_MAX];
 } tof_t;
+
+// TOF,<minutes>: time the other boards' pokes for that long, 0 = stop; -1 if not one
+static inline int parse_tof(const char *line) {
+    if (!line || strncmp(line, "TOF,", 4) != 0) return -1;
+    const char *s = line + 4;
+    int v = 0, digits = 0;
+    while (*s >= '0' && *s <= '9' && digits < 4) { v = v * 10 + (*s++ - '0'); digits++; }
+    if (!digits || (*s != '\0' && *s != '\r' && *s != '\n') || v > TOF_MIN_MAX) return -1;
+    return v;
+}
+
+// The next pairs for a report, taking turns; how many
+static inline int tof_take(const tof_t *t, int *next, rep_tof_t *out, int max) {
+    int k = 0;
+    for (int i = 0; i < TOF_MAX && k < max; i++) {
+        const tof_link_t *e = &t->l[*next = (*next + 1) % TOF_MAX];
+        if (!e->used || !e->n) continue;
+        memcpy(out[k].peer, e->peer, 6); memcpy(out[k].target, e->target, 6);
+        out[k].n = e->n; out[k].us = e->us; out[k].us2 = e->us2;
+        out[k].rssi_poke = (int8_t)(e->rssi_poke / (int32_t)e->n);
+        out[k++].rssi_ack = (int8_t)(e->rssi_ack / (int32_t)e->n);
+    }
+    return k;
+}
 
 // A frame that isn't an ACK. True if it is a peer's poke (its real MAC in the pending entry).
 static inline bool tof_poke(tof_t *t, const peer_list_t *peers, const uint8_t *f, int len,

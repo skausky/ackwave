@@ -14,7 +14,7 @@ const ctx = { console, setTimeout: () => 0, clearTimeout: () => {}, setInterval:
   addEventListener: () => {}, alert: () => {}, confirm: () => false, prompt: () => null };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js', 'lights.js', 'graphs.js', 'insights.js', 'links.js']) {
+for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js', 'lights.js', 'tof.js', 'graphs.js', 'insights.js', 'links.js']) {
   try { vm.runInContext(fs.readFileSync(path.join(__dirname, 'web', f), 'utf8'), ctx, { filename: f }); }
   catch (e) {
     if (e instanceof ReferenceError || e instanceof SyntaxError || /before initialization/.test(e.message)) {

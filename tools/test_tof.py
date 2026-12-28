@@ -7,7 +7,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from tof import C, check, links, parse, raw, report, spots  # noqa: E402
+from tof import C, Totals, check, links, parse, raw, report, spots  # noqa: E402
 
 M = {'hub': '24:0a:00:00:00:01', 'a': '24:0a:00:00:00:02', 'b': '24:0a:00:00:00:03', 'c': '24:0a:00:00:00:04'}
 AT = {'hub': (0.0, 0.0, 0.0), 'a': (-3.1, 0.4, 3.0), 'b': (-5.4, -2.6, 3.0), 'c': (0.5, -4.2, 3.0)}
@@ -85,6 +85,19 @@ def main():
     f = raw(rows)
     assert len(f) == 1 and f[0]['word'] == 3 and abs(f[0]['per_us'] - 640) < 8 and f[0]['scatter_ns'] < 10, f
     assert raw([(t, a[:12], b[:12]) for t, a, b in rows]) == []
+    # totals over the air: the newest line counts, a restarted board adds on, nonsense is refused
+    A, B, T = M['a'], M['b'], PLUG
+    ln = lambda n, mean=75: f'TOFS,{A},{B},{T},{n},{n * mean},{n * mean * mean},-50,-60'
+    g = parse([ln(1000), ln(6000), ln(100), ln(400)])[0]
+    assert g[(A, B, T)] == dict(n=6400, us=6400 * 75, us2=6400 * 75 * 75, rssi=-60 * 6400), g
+    assert parse([ln(0), ln(100, 5), ln(100, 900), f'TOFS,{A},{B},{T},10', f'TOFS,{A},{B},x,10,750,56250,-1,-1',
+                  f'TOFS,{A},{B},{T},10,750,1,-1,-1'])[0] == {}
+    tot = Totals()                               # a whole run over the air gives what USB logs give
+    for lines in logs(1, wall=0.0):
+        li = lines[0].split(',')[1]
+        for k, e in parse(lines)[0].items():
+            assert tot.feed(f"TOFS,{li},{k[1]},{k[2]},{e['n']},{e['us']},{e['us2']},-50,-60")
+    assert report(tot.got(), [], MAP) == report(join(logs(1, wall=0.0)), [], MAP)
     print('TOF TESTS PASSED')
 
 

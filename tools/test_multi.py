@@ -288,6 +288,37 @@ def quick_end_and_auto_links():
     assert not d._peer_on(), "by hand: off stays off"
 
 
+def time_of_flight():
+    """Settings, Measure distances: every board gets TOF,<min>; their totals are worked out and kept, names not MACs."""
+    import tempfile
+    from web import Dashboard
+    S1, T = mac(0xc4, 0x9e, 0x7e, 1, 1, 1), mac(0x10, 0, 0, 0, 0, 9)
+    sent, where = [], tempfile.mkdtemp()
+    d = Dashboard(State(60), send=sent.append, settings=os.path.join(where, 'dashboard.json'))
+    line = f'TOFS,{S1},{FIRST},{T},6000,450000,33750000,-50,-60\n'
+    d.feed(f'ME,{FIRST}\n')
+    d.feed(f'SAT,{S1},-40,1,2,20,15,96,-57,2,60,{mac(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf1)},6\n')
+    d.feed(line)
+    assert d.tof is None and d._tof_view() is None, 'not asked for: not kept'
+    for bad in (None, -1, 721, True, '30'):
+        assert not d.command(dict(cmd='tof', minutes=bad))[0]
+    assert d.command(dict(cmd='tof', minutes=30))[0]
+    d.tick()
+    assert 'TOF,30' in sent and f'SATCMD,{S1},TOF,30' in sent, sent
+    d.tof['at'] = 0.0
+    d.feed(line)
+    d.tof['at'] = 0.0
+    d.tick()
+    d.feed(line)                                 # worked out as the lines come in, the lock held
+    v = d._tof_view()
+    assert v['lines'][0] == '1 listening, 1 poking, 1 poked, 6000 answers timed', v
+    assert not any(FIRST in ln or S1 in ln for ln in v['lines'])
+    assert open(os.path.join(where, 'tof.log')).read().startswith(f'TOFS,{S1},{FIRST},{T},6000,')
+    tot = d.tof['tot']
+    assert d.command(dict(cmd='tof', minutes=60))[0] and d.tof['tot'] is tot, 'longer: it goes on'
+    assert d.command(dict(cmd='tof', minutes=0))[0] and d.tof['until'] <= time.time()
+
+
 def presence_leds():
     """Presence on a board's LED: LEDPRES is saved per board and sent through the hub;
     PRES,<secs> goes when someone is here and each minute while it lasts, PRES,0 when
@@ -1069,6 +1100,7 @@ if __name__ == '__main__':
     sat_links()
     quick_end_and_auto_links()
     presence_leds()
+    time_of_flight()
     pi_places_radios()
     devices_in_use()
     follow_network()

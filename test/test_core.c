@@ -222,6 +222,15 @@ int main(void) {
         CHECK(tof_ack(&tf, ak, 10, 9060, 14400, -50, 240) == -1);
         tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
         CHECK(tof_ack(&tf, ak, 10, 9400, 96000, -50, 240) == -1);               // far too late
+        CHECK(parse_tof("TOF,30\r\n") == 30 && parse_tof("TOF,0") == 0 && parse_tof("TOF,720") == 720);
+        CHECK(parse_tof("TOF,721") == -1 && parse_tof("TOF,") == -1 && parse_tof("TOF,3x") == -1 && parse_tof("TOF") == -1 && parse_tof("TOFS,1") == -1);
+        CHECK(order_allowed("TOF,30") && !order_allowed("TOFS,1"));
+        // two pairs take turns in the reports, totals and all
+        tf.l[5] = tf.l[0]; tf.l[5].target[5] = 9; tf.l[5].us2 = 0x123456789ABCDEull;
+        int nx = 0; rep_tof_t tk[REP_TOF_MAX];
+        CHECK(tof_take(&tf, &nx, tk, 1) == 1 && tk[0].target[5] == 9 && nx == 5);
+        CHECK(tof_take(&tf, &nx, tk, 1) == 1 && memcmp(tk[0].target, DEV, 6) == 0 && nx == 0);
+        CHECK(tof_take(&tf, &nx, tk, 2) == 2 && tk[0].rssi_poke == -40 && tk[0].rssi_ack == -50);
     }
 
     // Made-up poke TA: never our MAC, unicast, one per node, reversible
@@ -1540,6 +1549,25 @@ int main(void) {
             CHECK(y.cfg.pol == (POL_DEVICES | CFG_HW | CFG_SLOTS) && (CFG_SLOTS & (POL_DEVICES | POL_BOARDS | CFG_HW | CFG_BUZZER)) == 0 && !(y.cfg.pol & CFG_BUZZER) && !(y.cfg.pol & POL_BOARDS) &&   // says: no buzzer
                   (CFG_HW & (POL_DEVICES | POL_BOARDS)) == 0 && (CFG_BUZZER & (POL_DEVICES | POL_BOARDS)) == 0 && y.cfg.sens == 160 && y.cfg.devhz == 200 && y.cfg.snd_hz == 2700 &&
                   y.cfg.led_rgb == 0x12ab34 && y.cfg.out_secs == 300 && y.cfg.n_slots == MAX_DEVS && y.cfg.slot[MAX_DEVS - 1][5] == 0x40 + MAX_DEVS - 1);
+            {   // time of flight: with everything a plain report has, and it fits; never with the config
+                static rep_extra_t t9, y9;
+                t9 = x; t9.has_cfg = t9.has_stats = t9.has_build = false; t9.n_seen = 0; t9.n_links = REP_LINKS_MAX;
+                t9.has_order = t9.has_ml = t9.has_breath = true;
+                t9.n_tof = 2;
+                for (int i = 0; i < 2; i++) {
+                    rep_tof_t *e = &t9.tof[i];
+                    memset(e, 0x10 + i, sizeof *e);
+                    e->n = 4000000000u; e->us = 0x0102030405060708ull; e->us2 = 0xF1F2F3F4F5F6F7F8ull; e->rssi_poke = -40; e->rssi_ack = -90;
+                }
+                n = build_report(h, B1, HUBM, AP1, 6, &rp, &t9, 47, aes128_block, &ak);
+                CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y9) && y9.n_tof == 2 && y9.n_links == REP_LINKS_MAX);
+                CHECK(memcmp(y9.tof[1].peer, t9.tof[1].peer, 6) == 0 && memcmp(y9.tof[1].target, t9.tof[1].target, 6) == 0 &&
+                      y9.tof[1].n == t9.tof[1].n && y9.tof[1].us == t9.tof[1].us && y9.tof[1].us2 == t9.tof[1].us2 &&
+                      y9.tof[1].rssi_poke == -40 && y9.tof[1].rssi_ack == -90);
+                t9.has_cfg = true;
+                n = build_report(h, B1, HUBM, AP1, 6, &rp, &t9, 47, aes128_block, &ak);
+                CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y9) && y9.has_cfg && y9.n_tof == 0);
+            }
             x.has_stats = true;                  // its counters ride with the config, and it all still fits
             x.st = (rep_stats_t){ 300, 280, 4100, 7, 60, 1, 20 };
             n = build_report(h, B1, HUBM, AP1, 6, &rp, &x, 46, aes128_block, &ak);

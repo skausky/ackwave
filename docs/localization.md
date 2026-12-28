@@ -108,6 +108,84 @@ Each poker-listener pair puts a device on an ellipse with the two boards at its 
 device's own turnaround (about 10 us) is the same in every pair and is solved for. `tools/tof.py`
 does it, and places nothing unless the boards' answers to each other fit where they are.
 
+**Try it**: Settings, Measure distances, 30 minutes (every board with the firmware from 2026-12-27; or
+`TOF,30` to each board over USB). Every board listens at once, each from its own spot. The satellites
+send their totals to the hub in their reports. The card first says how well the boards' own answers fit
+their spots on the map. Under 2 m: worth using for placement. It also says whether the hub's radio header hides
+a finer clock (one was found on the ESP32-C3: Tschirschnitz et al., WiSec 2026). The totals are kept in
+`tof.log` next to map.json: `python3 tools/tof.py tof.log --map map.json --hub <the hub's MAC>` works them out again.
+
+Simulated only, four boards 10 m from a 9 x 7 m house: about 0.6-0.8 m (median) at 40 taps.
+
+# Placing radios: what works now, and the next rungs
+
+Polite WiFi (Abedi and Abari, Waterloo, HotNets 2020) showed that every Wi-Fi
+device ACKs a frame addressed to it, from anyone. ackwave uses that for its
+steady CSI stream. Wi-Peep (Abedi and Vasisht, MobiCom 2022) used the same ACKs
+to *locate* devices: a drone flies around a building, times each ACK's round
+trip, and finds every device to about a metre.
+
+ackwave has no drone, but it has something Wi-Peep didn't: several boards that
+stay put, at spots you know. That swaps one moving sensor for fixed anchors.
+
+## Rung 1: signal strength, fitted to this house (built)
+
+`tools/localize.py`, run on the Pi every 30 s (`Dashboard._locate_step`):
+
+1. **This house's fading.** The placed boards hear each other at known
+   distances. A least-squares fit of `dBm = A - 10 n log10(d) - lf * floors`
+   over those pairs gives `n` (how fast signal fades here, 2 in the open, 3 to
+   4 through walls), `lf` (what a floor costs, when pairs cross floors) and
+   `A`. The pairs' leftover scatter (rms) is how much to trust one reading.
+2. **Each radio's spot.** For every router, device and unplaced board, every
+   cell of a 25 cm grid is scored by how well "it is here" explains each
+   board's smoothed level. Its transmit power is unknown, so it is solved per
+   cell with a soft prior. The best cell wins; the error radius is the spread
+   of the cells that fit almost as well *in the region joined to it*.
+3. **The area you drew.** Signal strength can't tell a loud radio far away
+   from a quiet one nearby. The area you drew around the house rules out the
+   far answer for the routers and devices your boards link to. Without it,
+   a second spot that fits nearly as well is named, not blurred into one circle.
+4. **The check.** Every placed board (and any router you placed at its real
+   spot) is located from the *other* boards as if its spot were unknown. The
+   distance to its real spot is the error, shown on Home ("placement ±…") and
+   drawn on the Map under Accuracy, with each board's residual in dB.
+
+What to expect indoors: 1.5 to 3 m with four boards around the target, worse
+outside them or with boards in a line (the page says which).
+
+Nothing here changes a motion verdict: it only places things on the map.
+
+## Rung 2: FTM (802.11mc round-trip time)
+
+The ESP32-S3 and C5 support Fine Timing Measurement as initiator and
+responder. Between two boards that gives about 1 to 2 m without any signal
+model, so it could:
+
+- **measure the boards' own distances** and check (or set) where you placed
+  them, the anchors everything else depends on;
+- range to a router that answers FTM (some mesh systems do; most consumer
+  routers don't).
+
+It doesn't work on an ordinary phone or plug, which never answer FTM
+requests from a stranger. Cost: an FTM session takes the radio off its
+channel for tens of milliseconds, so it would run rarely (when a board starts
+or is moved), never during sensing.
+
+## Rung 3: time of flight, one board listening (built, not yet proven on the boards)
+
+Earlier versions of this page ruled this out because the radio stamps frames in whole
+microseconds, 300 m of light. That was wrong. Both frames of a poke and its ACK can be
+stamped by one *listening* board, so no clocks need synchronising, and the poker's and the
+listener's crystals drift past each other, so the rounding averages out: about 0.41 us /
+sqrt(pokes), under half a metre of path in 10 minutes at 100 pokes/s. PeepLoc (Sie et al.,
+2025, arXiv 2506.18317) places access points this way with a pair of ESP32-S3s, one poking
+and one listening, to about 1.4 m.
+
+Each poker-listener pair puts a device on an ellipse with the two boards at its ends; the
+device's own turnaround (about 10 us) is the same in every pair and is solved for. `tools/tof.py`
+does it, and places nothing unless the boards' answers to each other fit where they are.
+
 **Try it** (one satellite on USB, nothing else reflashed; the others' ordinary pokes are what it times):
 
 1. Leave the satellite at its spot on the map, with a laptop on its USB port.
@@ -124,7 +202,7 @@ does it, and places nothing unless the boards' answers to each other fit where t
 Simulated only, four boards, three listening: 0.7 m (median) for a plug outside the ring of
 boards, where signal strength gave 1.9 m. Real walls delay the signal, always longer, never shorter.
 
-Not known until step 3: whether the S3 stamps both frames at the same point, and whether a weak
+Not known until the check has run on real boards: whether the S3 stamps both frames at the same point, and whether a weak
 signal shifts the stamp.
 
 ## What would help most now

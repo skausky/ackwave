@@ -47,9 +47,6 @@
 #ifndef CSI_PROBE
 #define CSI_PROBE      0         // 1 = log every CSI/ACK callback (hardware bring-up)
 #endif
-#ifndef CSI_TOF
-#define CSI_TOF        0         // experiment: 1 = time other boards' pokes and their ACKs (tools/tof.py)
-#endif
 #ifndef BOARD_HT_POKE
 #define BOARD_HT_POKE  0         // experiment: pokes to another board go at HT MCS0, so that board
 #endif                           // can measure HT CSI from the poke itself (see probe_report.py)
@@ -251,7 +248,9 @@ static void print_peerkeys(void) {
 
 // A board's links (SATL,<board>,<target>:<flags>:<ks>:<kl>,...) and, every
 // 10 s, who it hears (SURV,<board>,<mac>:<kind>:<rssi>,...); hub only
+static void print_tofs(const uint8_t *who, const rep_tof_t *e);
 static void print_extra(const uint8_t *who, const rep_extra_t *x) {
+    for (int i = 0; i < x->n_tof; i++) print_tofs(who, &x->tof[i]);   // what it timed (TOF)
     static char line[24 + REP_SEEN_MAX * 28];
     if (x->has_ml) {                     // its learned model's last second (ML and FEAT lines, as a board prints its own)
         printf("ML," MACF ",%u,%d,%d,%d\n", MACA(who), x->ml_motion,
@@ -870,43 +869,78 @@ static void probe_task(void *arg) {
 #endif
 
 // ---------------- Time of flight, listening (tools/tof.py) ----------------
-// TOF,<poker>,<target>,<n>,<sum us>,<sum us^2>,<n cyc>,<sum cycles>,<cycles/us>,<rssi poke>,<rssi ack>
-// every 10 s per pair, and now and then TOFRAW,<target>,<poke's radio header>,<its ACK's> in hex:
-// the header's reserved words may hold a finer clock (it does on the ESP32-C3).
-#if CSI_TOF
+// TOF,<minutes> starts it, TOF,0 stops it; never saved, off after a restart. Then every 10 s, per pair:
+// TOFS,<listener>,<poker>,<target>,<n>,<sum us>,<sum us^2>,<rssi poke>,<rssi ack>, totals since it began.
+// A satellite sends the same in its reports and the hub prints them. On USB also, now and then,
+// TOFRAW,<target>,<poke's radio header>,<its ACK's> in hex: the header's reserved words may hold
+// a finer clock (it does on the ESP32-C3).
 #define TOF_CYC_US  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
+#define TOF_TAIL_MS 120000                        // reported this long after it ends: the last totals get through
 typedef struct { uint8_t target[6]; wifi_pkt_rx_ctrl_t poke, ack; } tof_raw_t;
-static tof_t tof;
-static portMUX_TYPE tof_mux = portMUX_INITIALIZER_UNLOCKED;
+static tof_t tof;                                 // under tof_mux
+static portMUX_TYPE tof_mux = portMUX_INITIALIZER_UNLOCKED;   // taken inside seen_mux, never around it
 static wifi_pkt_rx_ctrl_t tof_poke_ctrl;          // Wi-Fi task only
 static QueueHandle_t tof_q;
+static volatile bool tof_on, tof_tell;            // timing now; still reporting
+static volatile uint32_t tof_end_ms;
+
+static void print_tofs(const uint8_t *who, const rep_tof_t *e) {
+    printf("TOFS," MACF "," MACF "," MACF ",%" PRIu32 ",%" PRIu64 ",%" PRIu64 ",%d,%d\n", MACA(who), MACA(e->peer),
+           MACA(e->target), e->n, e->us, e->us2, e->rssi_poke, e->rssi_ack);
+}
 
 static void tof_task(void *arg) {
-    static tof_link_t copy[TOF_MAX];
     static tof_raw_t r;
     uint32_t last = now_ms();
     for (;;) {
         if (xQueueReceive(tof_q, &r, pdMS_TO_TICKS(500))) {
             const uint8_t *a = (const uint8_t *)&r.poke, *b = (const uint8_t *)&r.ack;
-            printf("TOFRAW," MACF ",", MACA(r.target));
-            for (size_t i = 0; i < sizeof r.poke; i++) printf("%02x", a[i]);
-            printf(",");
-            for (size_t i = 0; i < sizeof r.ack; i++) printf("%02x", b[i]);
-            printf("\n");
+            static char hex[4 * sizeof(wifi_pkt_rx_ctrl_t) + 2];   // one printf: no other line lands inside
+            int k = 0;
+            for (size_t i = 0; i < sizeof r.poke; i++) k += sprintf(hex + k, "%02x", a[i]);
+            hex[k++] = ',';
+            for (size_t i = 0; i < sizeof r.ack; i++) k += sprintf(hex + k, "%02x", b[i]);
+            printf("TOFRAW," MACF ",%s\n", MACA(r.target), hex);
         }
-        if (now_ms() - last < 10000) continue;
-        last = now_ms();
-        taskENTER_CRITICAL(&tof_mux);
-        memcpy(copy, tof.l, sizeof copy);
-        memset(tof.l, 0, sizeof tof.l);
-        taskEXIT_CRITICAL(&tof_mux);
+        uint32_t now = now_ms();
+        if (tof_on && (int32_t)(now - tof_end_ms) >= 0) { tof_on = false; printf("TOF,off\n"); }
+        if (tof_tell && !tof_on && (int32_t)(now - tof_end_ms) >= TOF_TAIL_MS) tof_tell = false;
+        if (!tof_tell || now - last < 10000) continue;
+        last = now;
         for (int i = 0; i < TOF_MAX; i++) {
-            const tof_link_t *e = &copy[i];
-            if (!e->used || !e->n) continue;
-            printf("TOF," MACF "," MACF ",%" PRIu32 ",%" PRIu64 ",%" PRIu64 ",%" PRIu32 ",%" PRIu64 ",%d,%d,%d\n",
-                   MACA(e->peer), MACA(e->target), e->n, e->us, e->us2, e->n_cyc, e->cyc, TOF_CYC_US,
-                   (int)(e->rssi_poke / (int32_t)e->n), (int)(e->rssi_ack / (int32_t)e->n));
+            int at = i - 1;                       // this one, if it is used
+            rep_tof_t e;
+            taskENTER_CRITICAL(&tof_mux);
+            bool got = tof.l[i].used && tof_take(&tof, &at, &e, 1) && at == i;
+            taskEXIT_CRITICAL(&tof_mux);
+            if (got) print_tofs(my_mac, &e);
         }
+    }
+}
+
+static void tof_cmd(int minutes) {                // control task
+    uint32_t now = now_ms();
+    if (minutes > 0) {
+        if (!tof_q) {                             // the first time: nothing is set aside for it until then
+            tof_q = xQueueCreate(4, sizeof(tof_raw_t));
+            if (!tof_q || xTaskCreate(tof_task, "tof", 4096, NULL, 3, NULL) != pdPASS) {
+                if (tof_q) { vQueueDelete(tof_q); tof_q = NULL; }
+                printf("TOF,error,no-memory\n");
+                return;
+            }
+        }
+        if (!tof_on) {                            // a new run counts from zero; a longer one goes on
+            taskENTER_CRITICAL(&tof_mux);
+            memset(&tof, 0, sizeof tof);
+            taskEXIT_CRITICAL(&tof_mux);
+        }
+        tof_end_ms = now + (uint32_t)minutes * 60000u;
+        tof_tell = tof_on = true;
+        printf("TOF,on,%d\n", minutes);
+    } else {
+        if (tof_on) tof_end_ms = now;
+        tof_on = false;
+        printf("TOF,off\n");
     }
 }
 
@@ -929,15 +963,11 @@ static void tof_frame(const wifi_promiscuous_pkt_t *pkt, wifi_promiscuous_pkt_ty
     taskEXIT_CRITICAL(&seen_mux);
     if (mine) tof_poke_ctrl = pkt->rx_ctrl;
 }
-#endif
 
 // ---------------- Wi-Fi callbacks (run in the Wi-Fi task) ----------------
 // Beacon sniffer: learns BSSIDs by SSID, tracks real channel, catches CSA
 static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
-#if CSI_TOF
-    uint32_t cyc = esp_cpu_get_cycle_count();      // first thing: as close to the frame as code gets
-    if (tof_q) tof_frame(buf, type, cyc);
-#endif
+    if (tof_on) tof_frame(buf, type, esp_cpu_get_cycle_count());
     const wifi_promiscuous_pkt_t *pkt = buf;
     if (type == WIFI_PKT_CTRL && is_ack_to(pkt->payload, (int)pkt->rx_ctrl.sig_len - 4, rep_ta))
         rep_acked = 1;                                 // the hub got our report
@@ -1186,6 +1216,13 @@ static void poke_task(void *arg) {
                 for (int k = 0; k < MAX_DEVS; k++)
                     if (node_active(&nodes, DEV_NODE(k))) memcpy(c->slot[c->n_slots++], nodes.mac[DEV_NODE(k)], 6);
             }
+            ext.n_tof = 0;
+            if (tof_tell && !ext.has_cfg && n_reports % 20 != 0) {   // not with the config or the survey: size
+                static int tof_next;
+                taskENTER_CRITICAL(&tof_mux);
+                ext.n_tof = tof_take(&tof, &tof_next, ext.tof, REP_TOF_MAX);
+                taskEXIT_CRITICAL(&tof_mux);
+            }
             if (n_reports++ % 20 == 0) {
                 for (int i = 0; i < node_count(&nodes) && ext.n_seen < REP_SEEN_MAX; i++)
                     if (gate.rssi_x16[i]) {
@@ -1396,7 +1433,7 @@ static void run_cmd(const char *line) {
     ap_list_t new_aps;
     led_cfg_t new_led;
     led_pres_t new_pres;
-    int presc, pres_s;
+    int presc, pres_s, tof_min;
     if (glide_ms > 0) {
         tune_t t = {{{(uint16_t)hz, (uint16_t)glide_ms, (uint16_t)hz2}}, (uint8_t)vol};
         buzzer_play(&t);
@@ -1489,6 +1526,8 @@ static void run_cmd(const char *line) {
         if (presc != LED_QUERY && !led_pres_save(presc == LED_SET ? &led_pres : NULL))
             printf("LEDPRES,error,not-saved\n");
         print_led_pres();
+    } else if ((tof_min = parse_tof(line)) >= 0) {
+        tof_cmd(tof_min);
     } else if ((pres_s = parse_pres(line)) >= 0) {
         pres_until_ms = pres_s ? (clock_ms() + (uint32_t)pres_s * 1000u) | 1 : 0;
     } else if ((mlc = parse_mlw(line, &mla, &mlb, mlv, &mln)) != MLW_BAD) {
@@ -2360,11 +2399,6 @@ void app_main(void) {
     probe_q = xQueueCreate(64, sizeof(probe_rec_t));
     configASSERT(probe_q);
     xTaskCreate(probe_task, "csi_probe", 3072, NULL, 4, NULL);
-#endif
-#if CSI_TOF
-    tof_q = xQueueCreate(4, sizeof(tof_raw_t));
-    configASSERT(tof_q);
-    xTaskCreate(tof_task, "csi_tof", 4096, NULL, 3, NULL);
 #endif
 
     ESP_ERROR_CHECK(esp_netif_init());

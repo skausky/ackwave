@@ -63,6 +63,7 @@ from selflearn import SelfLearn
 import autofit
 import localize
 import poscal
+import tof
 import devfit
 import linkpick
 import wires
@@ -423,6 +424,7 @@ class Dashboard:
         self.wire_ok = {}                        # the hub's link src -> its motion confirmed by the slow window
         self.bstates = {}                        # board key -> its one state for the page and the alerts
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
+        self.tof = None                          # time of flight, measuring or measured (tof.py; tof_start)
         self.presence = {}                       # board key -> Presence (movement, then small moves and breathing)
         self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
         self._heard_avg = {}                     # (target, observer) -> (smoothed dBm, when last heard)
@@ -1657,6 +1659,12 @@ class Dashboard:
                 self._ml_line(line.strip())
             elif line.startswith('MLW,'):
                 self._mlw_line(line.strip())
+            elif line.startswith(('TOFS,', 'TOFRAW,')):  # time of flight: a board's totals, a radio header
+                if self.tof:
+                    if line.startswith('TOFS,'):
+                        self.tof['tot'].feed(line)
+                    else:
+                        self.tof['raw'].append(line.strip())
             elif line.startswith('BREATH,'):             # a board's breathing reading (its router link)
                 p = line.strip().split(',')
                 if len(p) == 6 and MAC_RE.fullmatch(p[1]) and p[2] in ('none', 'possible', 'clear'):
@@ -3969,6 +3977,10 @@ class Dashboard:
             self._graphs_err = repr(e)
         if self.send:
             self._pres_led_step(time.time())
+        try:
+            self._tof_step(time.time())
+        except Exception as e:                           # an experiment must never stop the alerts
+            print(f'time of flight: {e!r}', file=sys.stderr)
         self._wires_log(self.wv, time.time())
         for kind, e in self.sensorlog.update(self.bstates, time.time()):
             if kind == 'close' and (e['state'] in ('moving', 'gone') or e['t1'] - e['t0'] >= 60):
@@ -4251,6 +4263,55 @@ class Dashboard:
         for d in [d for d, e in self.dev_use.items() if now - e['last'] > self.DEV_USE_HOLD_S]:
             del self.dev_use[d]
         return self.dev_use
+
+    TOF_EVERY_S = 60.0                           # its answer is worked out this often while it runs
+
+    def tof_start(self, minutes):
+        """Every board times the others' pokes for this many minutes (TOF,<min>; 0 = stop). It only
+        measures: the map stays as it is. (lock held)"""
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= 720:
+            return False, 'bad length'
+        if not self.send:
+            return False, 'measuring distances needs the boards'
+        now = time.time()
+        if minutes and not (self.tof and now < self.tof['until']):
+            self.tof = dict(tot=tof.Totals(), raw=deque(maxlen=300), since=now, until=now, at=0.0, lines=[], found={})
+        if self.tof:
+            self.tof['until'] = now + 60 * minutes
+        self.s.outbox.append(f'TOF,{minutes}')
+        for mac in self.sats:
+            self._sat_send(mac, f'TOF,{minutes}', 'measuring distances')
+        return True, f'Measuring distances for {minutes} minutes' if minutes else 'Measuring distances: stopped'
+
+    def _tof_step(self, now):
+        """The answer so far, once a minute until 3 minutes after the end (the last totals come in
+        then). (lock held)"""
+        t = self.tof
+        if not t or now - t['at'] < self.TOF_EVERY_S or t['at'] > t['until'] + 180:
+            return
+        t['at'] = now
+        got, raw = t['tot'].got(), tof.parse(t['raw'])[1]
+        me = (self.s.me or '').lower()
+        if got:
+            lines, t['found'] = tof.report(got, raw, self._layout(), hub=me)
+        else:
+            lines = ['nothing timed yet: the boards need the firmware from 2026-12-27']
+        for m in {m for k in got for m in k}:
+            nm = 'Hub' if m == me else self.board_label(m) if m in self.sats else self.cfg['router_names'].get(m)
+            if nm:
+                lines = [ln.replace(m, nm) for ln in lines]
+        t['lines'] = lines
+        if self.settings_path:                   # kept for a closer look (tof.py reads the same lines)
+            p = os.path.join(os.path.dirname(self.settings_path), 'tof.log')
+            with open(p + '.part', 'w') as f:
+                for (li, po, ta), e in sorted(got.items()):
+                    f.write(f"TOFS,{li},{po},{ta},{e['n']},{e['us']},{e['us2']},0,{round(e['rssi'] / e['n'])}\n")
+                f.writelines(r + '\n' for r in t['raw'])
+            os.replace(p + '.part', p)
+
+    def _tof_view(self):
+        t = self.tof
+        return t and dict(since=r2(t['since']), until=r2(t['until']), lines=t['lines'])
 
     def _pres_leds(self):
         """The boards whose LED shows presence: {key: True}. The hub from what it reports
@@ -4910,6 +4971,8 @@ class Dashboard:
                 self.s.outbox.append(got)
                 self._pres_sent.pop('hub', None)
                 msg = f"Hub: presence on its LED {'off' if got == 'LEDPRES,off' else 'on'}"
+            elif what == 'tof':
+                return self.tof_start(c.get('minutes'))
             elif what == 'act_prior':
                 on = c.get('on')
                 if c.get('rebuild'):
@@ -5248,7 +5311,7 @@ class Dashboard:
                        demo_people=list(self.demo_people.values()) if self.demo else None, events=list(self.events)[-80:],
                        board_settings=self._board_settings(), primary=self.primary or self.s.me,
                        pairing=self.pair.status(self.pair.me == self.cfg['hub'], self._hub_boards()),
-                       settings=self.cfg, peer_on=self._peer_on(), map_tracks=self.map_tracks(), sound=s.sound, sens=s.sens, led=s.led, ledpres=s.ledpres, ledpres_refused='hub' in self._pres_refused, gates=self._gates(),
+                       settings=self.cfg, peer_on=self._peer_on(), map_tracks=self.map_tracks(), sound=s.sound, sens=s.sens, led=s.led, ledpres=s.ledpres, ledpres_refused='hub' in self._pres_refused, tof=self._tof_view(), gates=self._gates(),
                        thresholds=self._thresholds(), today=self._today_totals(),
                        radio=self._radio(), channel=s.channel[0] if s.channel else None,
                        act=self._activity_slow(abo))
