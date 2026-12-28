@@ -448,7 +448,7 @@ def main():
         assert st == 403, "picture without the dashboard header refused"
         ok, msg = dash.plan_save('p3', b'\xff\xd8\xff' + b'\0' * (12 * 1024 * 1024))
         assert not ok and 'too big' in msg
-        layer = {'id': 'p1', 'name': 'satellite', 'x': -20, 'y': -15.5, 'w': 60, 'rot': 0.1, 'opacity': 0.8, 'north': True, 'credit': 'Imagery by someone'}
+        layer = {'id': 'p1', 'name': 'satellite', 'x': -20, 'y': -15.5, 'w': 60, 'rot': 0.1, 'opacity': 0.8, 'north': True, 'scaled': True, 'credit': 'Imagery by someone'}
         st, body = request(port, 'POST', '/api/map', json.dumps(dict(got, plans=[layer], edits=['plans'])), hdr)
         assert st == 200, body
         st, body = request(port, 'GET', '/api/map', headers={'X-Ackwave': '1'})

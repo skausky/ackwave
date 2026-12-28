@@ -2888,7 +2888,7 @@ window.AckMap = (() => {
   const sections = () => ({
     zones: (M.zones || []).map(zoneSer),
     track_off: [...M.trackOff].sort(),
-    plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.credit ? { credit: p.credit } : {}) })),
+    plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.scaled ? { scaled: true } : {}), ...(p.credit ? { credit: p.credit } : {}) })),
     unit: M.unit, env: M.env, hub: [M.hubFloor, M.floorH, typeof M.hubFacing === 'number' ? M.hubFacing : null],
     view: M.view && viewByUser ? { x: M.view.x, y: M.view.y, s: M.view.s, w: Math.round(W), h: Math.round(H) } : null,
   });
@@ -2901,7 +2901,7 @@ window.AckMap = (() => {
     base.secs = {
       zones: JSON.stringify((m.zones || []).map(zoneSer)),
       track_off: JSON.stringify([...(m.track_off || [])].sort()),
-      plans: JSON.stringify((m.plans || []).map((p) => ({ id: p.id, name: String(p.name || p.id).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot || 0, opacity: p.opacity === undefined ? 1 : p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.credit ? { credit: p.credit } : {}) }))),
+      plans: JSON.stringify((m.plans || []).map((p) => ({ id: p.id, name: String(p.name || p.id).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot || 0, opacity: p.opacity === undefined ? 1 : p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.scaled ? { scaled: true } : {}), ...(p.credit ? { credit: p.credit } : {}) }))),
       unit: JSON.stringify(m.unit || M.unit), env: JSON.stringify(m.env || M.env),
       hub: JSON.stringify([m.hub_floor || 1, m.floor_h || 3.0, typeof m.hub_facing === 'number' ? m.hub_facing : null]),
       view: JSON.stringify(m.view || null),
@@ -3058,7 +3058,7 @@ window.AckMap = (() => {
     tool = t; handKey = null;                        // one thing at a time
     const p = t && plan(t.id), nm = p ? `“${p.name}”` : '';
     hint(!t ? '' : t.kind === 'move' ? `Drag to slide ${nm}. Tap Done when it lines up.`
-      : t.kind === 'scale' ? (t.pts.length ? 'Now tap the second point.' : `Scale ${nm}: tap a point on it whose distance to another you know (a wall, a fence, the house).`)
+      : t.kind === 'scale' ? (t.pts.length ? 'Now tap the other end.' : `Size of ${nm}: tap one end of a length you know. Best: the scale bar or a wall with its length printed on the plan. A photo: a wall or fence you measured.`)
         : ['Align: tap a house corner on the plan.', 'Tap a second corner on the plan, far from the first.',
           'Now tap where the first corner is on the map below.', 'And where the second corner is.'][t.pts.length]);
     dirty = true;
@@ -3068,35 +3068,45 @@ window.AckMap = (() => {
     const p = plan(tool.id);
     if (!p || !p.img) { setTool(null); return; }
     tool.pts.push([wx, wy]);
+    const tool0 = tool;
     if (tool.kind === 'scale' && tool.pts.length === 2) {
       const [[ax, ay], [bx, by]] = tool.pts, now = Math.hypot(bx - ax, by - ay);
       const unit = M.unit === 'ft' ? 'feet' : 'metres';
-      const got = prompt(`The real distance between those two points, in ${unit}:`, '');
-      const real = parseFloat(got) * (M.unit === 'ft' ? FT : 1);
-      if (now > 0 && real > 0 && Number.isFinite(real)) {
+      const got = prompt(`How long is it really? Type it as it is printed: 6.57 m, 10 ft 6 in, 10'6" (a number alone means ${unit}).`, '');
+      const real = window.AckPlan.parseLen(got, M.unit);
+      if (got && !real) alert(`“${got}” isn't a length I can read. Try 6.57 m or 10 ft 6 in.`);
+      if (now > 0 && real) {
         const k = real / now;                       // grow or shrink around the first point
-        p.x = ax + (p.x - ax) * k; p.y = ay + (p.y - ay) * k; p.w *= k;
+        // what you placed on it stays on the same spot of the picture (the hub is the map's middle: it can't move)
+        const on = p.north ? [] : window.AckPlan.onPicture(p, [...M.nodes.values()].filter((n) => n.placed && n !== HUB));
+        const take = Math.abs(k - 1) > 0.01 && on.length
+          && confirm(`The picture gets ${Math.abs(k - 1) * 100 < 1 ? 'a little' : `${Math.round(Math.abs(k - 1) * 100)} %`} ${k < 1 ? 'smaller' : 'bigger'}. ${on.length} thing${on.length > 1 ? 's' : ''} you placed stand${on.length > 1 ? '' : 's'} on it. Keep them on the same spots of the picture? (Cancel: they stay where they are.)`);
+        const o = take ? [0, 0] : [ax, ay];         // with them: around the hub, so it keeps its spot too
+        p.x = o[0] + (p.x - o[0]) * k; p.y = o[1] + (p.y - o[1]) * k; p.w *= k;
+        if (take) for (const n of on) { n.x *= k; n.y *= k; }
+        p.scaled = true;
         fit();                                        // show all of it at its real size
         scheduleSave();
       }
       setTool(null);
+      if (now > 0 && real && tool0.next === 'align') setTool({ kind: 'align', id: p.id, pts: [] });
       return;
     }
     if (tool.kind === 'align' && tool.pts.length === 4) {
       // two corners in the picture's pixels, and where they belong on the map
       const a1 = toPlan(p, ...tool.pts[0]), a2 = toPlan(p, ...tool.pts[1]);
       const [d1, d2] = [tool.pts[2], tool.pts[3]];
-      const la = Math.hypot(a2[0] - a1[0], a2[1] - a1[1]), ld = Math.hypot(d2[0] - d1[0], d2[1] - d1[1]);
-      if (la > 1 && ld > 0.05) {
-        const mpp = ld / la;
-        const rot = Math.atan2(d2[1] - d1[1], d2[0] - d1[0]) - Math.atan2(a2[1] - a1[1], a2[0] - a1[0]);
-        const c = Math.cos(rot), s = Math.sin(rot);
-        p.rot = Math.atan2(s, c); p.w = mpp * p.iw;
-        p.x = d1[0] - (a1[0] * c - a1[1] * s) * mpp;
-        p.y = d1[1] - (a1[0] * s + a1[1] * c) * mpp;
+      const r = window.AckPlan.align(a1, a2, d1, d2, p.w / p.iw, !!p.scaled);
+      if (r) {
+        p.rot = r.rot; p.x = r.x; p.y = r.y; p.w = r.mpp * p.iw;
         scheduleSave();
       }
       setTool(null);
+      if (r && p.scaled && Math.abs(r.off) > 0.03) {
+        hint(`Lined up, its real size kept. On the map below those corners are ${Math.round(Math.abs(r.off) * 100)} % ${r.off > 0 ? 'further apart: normal for a roof, it sticks out past the walls' : 'closer together: check the size of one of the two'}.`);
+      } else if (r && !p.scaled) {
+        hint(`Lined up, but its size came from those taps (a roof is bigger than its walls). Set its real size?`, 'Set its size', () => setTool({ kind: 'scale', id: p.id, pts: [] }));
+      }
       return;
     }
     setTool(tool);                                   // the next step's hint
@@ -3469,7 +3479,7 @@ window.AckMap = (() => {
     else if (p.img) { p.x = M.view.x - w / 2; p.y = M.view.y - (w * p.ih / p.iw) / 2; }
     scheduleSave();
     if (place) { dirty = true; renderLayers(); return; }   // already to scale, north up: drag it to line up
-    setTool({ kind: M.plans.length === 1 ? 'scale' : 'align', id, pts: [] });
+    setTool({ kind: 'scale', id, pts: [], next: M.plans.length === 1 ? null : 'align' });   // its size first, then where it goes
   }
   async function removePicture(p) {
     if (!confirm(`Remove the picture “${p.name}”?`)) return;
@@ -3504,12 +3514,14 @@ window.AckMap = (() => {
       return el('li', {},
         el('span', { className: 'lname', textContent: `${i + 1}. ${p.name}`,
           title: p.missing ? 'the picture file is missing on the PC' : `${fmtLen(p.w)} wide` }),
+        p.scaled || p.north || p.missing ? null : el('span', { className: 'warn small', textContent: 'size not checked: tap Size',
+          title: 'Distances on the map are only as right as this picture. Tap Size, then both ends of a length printed on it.' }),
         el('label', {}, show, 'show'),
         el('label', {}, 'see-through', op),
         el('label', {}, 'turn', rot),
         btn('move', 'Move', 'drag the picture'),
-        btn('scale', 'Scale', 'tap two points, then type the real distance'),
-        btn('align', 'Align', 'tap two corners on this picture, then the same two on the map'),
+        btn('scale', 'Size', 'tap both ends of a length you know, then type it'),
+        btn('align', 'Line up', 'tap two corners on this picture, then the same two on the map; a size you set stays'),
         el('button', { type: 'button', className: 'ghost', textContent: 'Remove', onclick: () => removePicture(p) }));
     }));
   }

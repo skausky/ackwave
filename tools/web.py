@@ -6410,6 +6410,8 @@ def clean_map(m):
                 c['name'] = _text(p['name'])
             if p.get('north') is True:            # its top edge looks north: the radar's north arrow
                 c['north'] = True
+            if p.get('scaled') is True:           # its real size was set: lining it up keeps it
+                c['scaled'] = True
             if p.get('credit'):                   # whose picture it is: always shown with it
                 c['credit'] = _text(p['credit'], 120)
             out['plans'].append(c)
