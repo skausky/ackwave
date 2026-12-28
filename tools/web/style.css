@@ -1940,3 +1940,11 @@ label.bz-row > span { min-width: 0; padding-top: 1px; }
 
 .act-with { display: grid; gap: 6px; margin-top: 12px; }
 #act-with button.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
+
+/* The Map page inside the simple app (index.html?embed=map): the map and its tools, nothing around them */
+.embed-map header.top, .embed-map #nav, .embed-map #diag-tabs, .embed-map .page-head, .embed-map .map-grid > :not(.map-card), .embed-map .map-howto, .embed-map .map-check, .embed-map .map-card h2 { display: none !important; }
+.embed-map body { display: block; padding: 0; }
+.embed-map main { display: block; padding: 0; margin: 0; max-width: none; }
+.embed-map .map-grid { display: block; }
+.embed-map .map-grid > .map-card { position: static; margin: 0; border: 0; border-radius: 0; padding: 8px; min-height: 100vh; }
+.embed-map .map-grid > .map-card .map-stage { height: calc(100vh - 150px); min-height: 280px; max-height: none; }

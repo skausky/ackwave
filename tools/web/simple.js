@@ -205,6 +205,7 @@
     const ms = slow.map_state || {};
     $('#map-house').textContent = ms.house ? 'House' : 'Draw the house'; $('#map-house').hidden = false;
     if (window.SimpleMap) $('#map-box').hidden = !window.SimpleMap.render($('#map'), slow);
+    fullMap();
     const top = all.slice(0, 5);
     if (changed('latest', [top.map((e) => [e.key, e.t0, e.live || Math.round(e.t1), e.live && whereNow(e.key, e.name)]), slow.clock12])) {
       $('#latest').replaceChildren(...(top.length ? top.map(evRow) : [el('p', { className: 'empty', textContent: 'No movement yet today.' })]));
@@ -365,6 +366,7 @@
   }
   function renderSetup() {
     if (!slow) return;
+    renderTof();
     const boards = [];
     if (slow.hub_board && slow.hub_board.mac) boards.push(['hub', slow.hub_board.nick || slow.hub_board.name || 'Hub', true]);
     for (const b of slow.boards || []) boards.push([`sat:${b.mac}`, b.nick || b.name, false]);
@@ -399,6 +401,33 @@
   $('#map-photo').onclick = () => window.SimplePhoto.open();
   $('#wifi-scan').onclick = () => cmd({ cmd: 'scan' });
 
+  // ---------- which map ----------
+  // Full map: the console's Map page itself (index.html?embed=map), buttons and all. Radar: the heat map.
+  // It is a second open page to the Pi, so it is only there while it is looked at.
+  let mapKind = 'full';
+  try { mapKind = localStorage.getItem('ackwave.map') === 'radar' ? 'radar' : 'full'; } catch (e) { /* private mode */ }
+  function fullMap() {
+    const box = $('#map-full'), on = mapKind === 'full', want = on && curView() === 'now' && !document.hidden && !$('#map-box').hidden;
+    $('#map-box').classList.toggle('full', on);
+    box.hidden = !on;
+    if (want && !box.firstChild) box.append(el('iframe', { src: 'index.html?embed=map#/map', title: 'Map' }));
+    else if (!want && box.firstChild) box.replaceChildren();
+  }
+  function setMapKind(v) {
+    mapKind = v;
+    try { localStorage.setItem('ackwave.map', v); } catch (e) { /* private mode */ }
+    fullMap();
+    if (window.SimpleMap) window.SimpleMap.redraw();
+  }
+  function renderTof() {
+    const t = slow.tof, left = t ? Math.ceil(t.until - Date.now() / 1000) : 0, on = left > 0;
+    if (!changed('tof', [on, Math.ceil(left / 60), t && t.lines])) return;
+    $('#tof-box').replaceChildren(
+      el('p', { className: 'note', textContent: 'An experiment: times radio between your boards and devices to place them on the map. It checks itself on your boards first, and never moves what you placed.' }),
+      el('div', { className: 'btns', style: 'margin-top:12px' }, el('button', { type: 'button', className: on ? 'btn ghost' : 'btn', textContent: on ? `Stop (${Math.ceil(left / 60)} min left)` : 'Measure for 30 minutes', onclick: () => cmd({ cmd: 'tof', minutes: on ? 0 : 30 }) })),
+      ...(t && t.lines && t.lines.length ? [el('pre', { className: 'tof-out', textContent: t.lines.join('\n') })] : []));
+  }
+
   // ---------- screens ----------
   const VIEWS = ['now', 'history', 'alerts', 'teach', 'setup'];
   function curView() { const v = (location.hash || '#now').slice(1); return v === 'today' ? 'history' : VIEWS.includes(v) ? v : 'now'; }
@@ -407,6 +436,7 @@
     for (const s of VIEWS) $(`#v-${s}`).hidden = s !== v;
     for (const a of document.querySelectorAll('.tabs a')) if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     window.scrollTo(0, 0);
+    fullMap();
     if (v === 'setup' && !scanned && slow && slow.network && !(slow.network.nets || []).length && slow.network.state === 'idle') { scanned = true; cmd({ cmd: 'scan' }, 'silent'); }
     render();
   }
@@ -422,11 +452,12 @@
   window.AckSimple = { whereNow, whereThen };           // for tests
   window.addEventListener('hashchange', view);
   window.addEventListener('DOMContentLoaded', () => {
+    $('#map-kind').append(chips([['full', 'Full map'], ['radar', 'Radar']], mapKind, setMapKind, 'Which map'));
     $('#heat-mode').append(chips([['live', 'Live'], ['today', 'Today'], ['168', '7 days']], window.SimpleMap.mode, (v) => window.SimpleMap.setMode(v), 'Heat map'));
     connect(); loadDay(0); view();
     const h = async () => { const g = await get('api/visits?hours=1'); if (g) health = g.health || null; };
     h(); setInterval(h, 60000);
     setInterval(() => { conn(); loadDay(0); }, 3000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - seenAt > 5000) connect(); });   // a phone waking up: at once, not at the browser's next try
+    document.addEventListener('visibilitychange', () => { fullMap(); if (!document.hidden && Date.now() - seenAt > 5000) connect(); });   // a phone waking up: at once, not at the browser's next try
   });
 })();

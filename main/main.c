@@ -17,7 +17,6 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #include "mbedtls/aes.h"
 #include "esp_app_desc.h"
-#include "esp_cpu.h"
 #include "mbedtls/sha256.h"
 #include "freertos/semphr.h"
 #define CSI_PKT_BUF 128          // = CSI_OUT_LEN: the queue holds only what is sent
@@ -249,8 +248,10 @@ static void print_peerkeys(void) {
 // A board's links (SATL,<board>,<target>:<flags>:<ks>:<kl>,...) and, every
 // 10 s, who it hears (SURV,<board>,<mac>:<kind>:<rssi>,...); hub only
 static void print_tofs(const uint8_t *who, const rep_tof_t *e);
+static void print_tofh(const uint8_t *who, const rep_tofh_t *e);
 static void print_extra(const uint8_t *who, const rep_extra_t *x) {
     for (int i = 0; i < x->n_tof; i++) print_tofs(who, &x->tof[i]);   // what it timed (TOF)
+    if (x->has_tofh) print_tofh(who, &x->tofh);
     static char line[24 + REP_SEEN_MAX * 28];
     if (x->has_ml) {                     // its learned model's last second (ML and FEAT lines, as a board prints its own)
         printf("ML," MACF ",%u,%d,%d,%d\n", MACA(who), x->ml_motion,
@@ -870,11 +871,11 @@ static void probe_task(void *arg) {
 
 // ---------------- Time of flight, listening (tools/tof.py) ----------------
 // TOF,<minutes> starts it, TOF,0 stops it; never saved, off after a restart. Then every 10 s, per pair:
-// TOFS,<listener>,<poker>,<target>,<n>,<sum us>,<sum us^2>,<rssi poke>,<rssi ack>, totals since it began.
-// A satellite sends the same in its reports and the hub prints them. On USB also, now and then,
+// TOFT,<listener>,<poker>,<target>,<n>,<sum>,<sum^2>,<rssi poke>,<rssi ack>, totals since it began, in
+// ticks of 25 ns (csi_core.h), and every minute the spread, TOFH,<listener>,<poker>,<target>,<base>,<c>:<c>...
+// (counts per tick from base on). A satellite sends the same in its reports and the hub prints them. On USB also, now and then,
 // TOFRAW,<target>,<poke's radio header>,<its ACK's> in hex: the header's reserved words may hold
-// a finer clock (it does on the ESP32-C3).
-#define TOF_CYC_US  CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ
+// more than the 25 ns clock found there.
 #define TOF_TAIL_MS 120000                        // reported this long after it ends: the last totals get through
 typedef struct { uint8_t target[6]; wifi_pkt_rx_ctrl_t poke, ack; } tof_raw_t;
 static tof_t tof;                                 // under tof_mux
@@ -885,9 +886,16 @@ static volatile bool tof_on, tof_tell;            // timing now; still reporting
 static volatile uint32_t tof_end_ms;
 
 static void print_tofs(const uint8_t *who, const rep_tof_t *e) {
-    printf("TOFS," MACF "," MACF "," MACF ",%" PRIu32 ",%" PRIu64 ",%" PRIu64 ",%d,%d\n", MACA(who), MACA(e->peer),
-           MACA(e->target), e->n, e->us, e->us2, e->rssi_poke, e->rssi_ack);
+    printf("TOFT," MACF "," MACF "," MACF ",%" PRIu32 ",%" PRIu64 ",%" PRIu64 ",%d,%d\n", MACA(who), MACA(e->peer),
+           MACA(e->target), e->n, e->sum, e->sum2, e->rssi_poke, e->rssi_ack);
 }
+static void print_tofh(const uint8_t *who, const rep_tofh_t *e) {
+    char s[REP_TOFH_BINS * 6 + 1];
+    int k = 0;
+    for (int b = 0; b < REP_TOFH_BINS; b++) k += snprintf(s + k, sizeof s - (size_t)k, b ? ":%u" : "%u", e->bin[b]);
+    printf("TOFH," MACF "," MACF "," MACF ",%u,%s\n", MACA(who), MACA(e->peer), MACA(e->target), e->base, s);
+}
+static uint32_t rx_word2(const wifi_pkt_rx_ctrl_t *c) { uint32_t w; memcpy(&w, (const uint8_t *)c + 8, 4); return w; }
 
 static void tof_task(void *arg) {
     static tof_raw_t r;
@@ -914,6 +922,16 @@ static void tof_task(void *arg) {
             bool got = tof.l[i].used && tof_take(&tof, &at, &e, 1) && at == i;
             taskEXIT_CRITICAL(&tof_mux);
             if (got) print_tofs(my_mac, &e);
+        }
+        static int turn;
+        if (++turn % 6) continue;                 // the spreads: once a minute
+        for (int i = 0; i < 2 * TOF_MAX; i++) {
+            int at = i - 1;
+            static rep_tofh_t h;
+            taskENTER_CRITICAL(&tof_mux);
+            bool got = tof_take_bins(&tof, &at, &h) && at == i;
+            taskEXIT_CRITICAL(&tof_mux);
+            if (got) print_tofh(my_mac, &h);
         }
     }
 }
@@ -944,12 +962,13 @@ static void tof_cmd(int minutes) {                // control task
     }
 }
 
-static void tof_frame(const wifi_promiscuous_pkt_t *pkt, wifi_promiscuous_pkt_type_t type, uint32_t cyc) {
+static void tof_frame(const wifi_promiscuous_pkt_t *pkt, wifi_promiscuous_pkt_type_t type) {
+    int fine = tof_fine(rx_word2(&pkt->rx_ctrl));
     int len = (int)pkt->rx_ctrl.sig_len - 4;
     if (type == WIFI_PKT_CTRL && len >= 10 && pkt->payload[0] == 0xD4) {
         static uint32_t nth;
         taskENTER_CRITICAL(&tof_mux);
-        int k = tof_ack(&tof, pkt->payload, len, pkt->rx_ctrl.timestamp, cyc, pkt->rx_ctrl.rssi, TOF_CYC_US);
+        int k = tof_ack(&tof, pkt->payload, len, pkt->rx_ctrl.timestamp, fine, pkt->rx_ctrl.rssi);
         tof_raw_t r = { .poke = tof_poke_ctrl, .ack = pkt->rx_ctrl };
         if (k >= 0) memcpy(r.target, tof.l[k].target, 6);
         taskEXIT_CRITICAL(&tof_mux);
@@ -958,7 +977,7 @@ static void tof_frame(const wifi_promiscuous_pkt_t *pkt, wifi_promiscuous_pkt_ty
     }
     taskENTER_CRITICAL(&seen_mux);               // peers
     taskENTER_CRITICAL(&tof_mux);
-    bool mine = tof_poke(&tof, &peers, type == WIFI_PKT_DATA ? pkt->payload : NULL, len, pkt->rx_ctrl.timestamp, cyc, pkt->rx_ctrl.rssi);
+    bool mine = tof_poke(&tof, &peers, type == WIFI_PKT_DATA ? pkt->payload : NULL, len, pkt->rx_ctrl.timestamp, fine, pkt->rx_ctrl.rssi);
     taskEXIT_CRITICAL(&tof_mux);
     taskEXIT_CRITICAL(&seen_mux);
     if (mine) tof_poke_ctrl = pkt->rx_ctrl;
@@ -967,7 +986,7 @@ static void tof_frame(const wifi_promiscuous_pkt_t *pkt, wifi_promiscuous_pkt_ty
 // ---------------- Wi-Fi callbacks (run in the Wi-Fi task) ----------------
 // Beacon sniffer: learns BSSIDs by SSID, tracks real channel, catches CSA
 static void promisc_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
-    if (tof_on) tof_frame(buf, type, esp_cpu_get_cycle_count());
+    if (tof_on) tof_frame(buf, type);
     const wifi_promiscuous_pkt_t *pkt = buf;
     if (type == WIFI_PKT_CTRL && is_ack_to(pkt->payload, (int)pkt->rx_ctrl.sig_len - 4, rep_ta))
         rep_acked = 1;                                 // the hub got our report
@@ -1217,10 +1236,12 @@ static void poke_task(void *arg) {
                     if (node_active(&nodes, DEV_NODE(k))) memcpy(c->slot[c->n_slots++], nodes.mac[DEV_NODE(k)], 6);
             }
             ext.n_tof = 0;
+            ext.has_tofh = false;
             if (tof_tell && !ext.has_cfg && n_reports % 20 != 0) {   // not with the config or the survey: size
-                static int tof_next;
+                static int tof_next, bin_next;
                 taskENTER_CRITICAL(&tof_mux);
-                ext.n_tof = tof_take(&tof, &tof_next, ext.tof, REP_TOF_MAX);
+                if (n_reports % 2) ext.has_tofh = tof_take_bins(&tof, &bin_next, &ext.tofh);   // the spread and the totals by turns
+                else ext.n_tof = tof_take(&tof, &tof_next, ext.tof, REP_TOF_MAX);
                 taskEXIT_CRITICAL(&tof_mux);
             }
             if (n_reports++ % 20 == 0) {

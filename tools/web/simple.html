@@ -33,9 +33,10 @@
     <p id="now-warn" class="warn-box" hidden></p>
     <div class="cols">
       <figure class="map-box" id="map-box" hidden>
-        <div class="map-top"><div id="heat-mode"></div><button type="button" class="chip" id="map-big" aria-pressed="false">Expand</button></div>
+        <div class="map-top"><div id="map-kind"></div><div id="heat-mode"></div><button type="button" class="chip" id="map-big" aria-pressed="false">Expand</button></div>
         <div class="map-in"><canvas id="map" role="img" aria-label="Radar"></canvas>
           <div class="map-zoom" role="group" aria-label="Zoom"><button type="button" id="map-in" aria-label="Zoom in">+</button><button type="button" id="map-out" aria-label="Zoom out">&minus;</button><button type="button" id="map-fit" disabled>Fit</button></div></div>
+        <div id="map-full" class="map-full" hidden></div>
         <div class="heat-key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span><button type="button" class="btn text" id="map-house" hidden>House</button><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></div>
         <ul id="radar-list" class="radar-list"></ul>
       </figure>
@@ -94,6 +95,8 @@
     <ul id="board-list" class="list"></ul>
     <h2 class="sec">Walk check</h2>
     <div class="card" id="walk-box"></div>
+    <h2 class="sec">Measure distances</h2>
+    <div class="card" id="tof-box"></div>
     <h2 class="sec">Wi-Fi</h2>
     <div class="card">
       <div class="row wrap"><div class="grow"><h3 id="wifi-now"></h3><p class="note">The boards only listen. They never join it or need its password.</p></div>

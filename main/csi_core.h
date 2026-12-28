@@ -1070,7 +1070,7 @@ typedef struct {
 //  - links (every report): each link's target, and its short and long scores
 //    relative to the board's quiet level (x20, so 20 = at the quiet level)
 //  - survey (every 10 s): who the board hears and how strongly (the map lays itself out)
-enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7, TLV_BUILD = 8, TLV_TOF = 9 };
+enum { TLV_LINKS = 1, TLV_SURVEY = 2, TLV_ORDER = 3, TLV_BREATH = 4, TLV_ML = 5, TLV_CONFIG = 6, TLV_STATS = 7, TLV_BUILD = 8, TLV_TOF = 9, TLV_TOFH = 10 };
 enum { RL_ACK = 1, RL_AP = 2, RL_DEVICE = 4 };           // link flags
 enum { RS_ROUTER = 0, RS_BOARD = 1, RS_DEVICE = 2 };     // survey kinds
 #define REP_LINKS_MAX 20         // MAX_APS + MAX_DEVS
@@ -1119,11 +1119,17 @@ static inline int build_clean(char *dst, const uint8_t *src, int n, int cap) {
 // board timed on two of its pairs, totals since it began, so a lost report loses nothing
 #define REP_TOF_MAX 2
 #define REP_TOF_LEN 34
-typedef struct { uint8_t peer[6], target[6]; uint32_t n; uint64_t us, us2; int8_t rssi_poke, rssi_ack; } rep_tof_t;
+typedef struct { uint8_t peer[6], target[6]; uint32_t n; uint64_t sum, sum2; int8_t rssi_poke, rssi_ack; } rep_tof_t;
+// ... and in turn, half of one pair's spread (TLV_TOFH): counts per tick from base on
+#define REP_TOFH_BINS 48
+#define REP_TOFH_LEN  (14 + 2 * REP_TOFH_BINS)
+typedef struct { uint8_t peer[6], target[6]; uint16_t base, bin[REP_TOFH_BINS]; } rep_tofh_t;
 
 typedef struct {
     int n_links, n_seen, n_tof;
     rep_tof_t tof[REP_TOF_MAX];
+    bool has_tofh;              // never in one report with n_tof
+    rep_tofh_t tofh;
     rep_link_t link[REP_LINKS_MAX];
     rep_seen_t seen[REP_SEEN_MAX];
     bool has_order;             // the newest order from the hub this board carried out (TLV_ORDER)
@@ -1259,10 +1265,17 @@ static inline int build_report(uint8_t out[REPORT_MAX_LEN], const uint8_t me[6],
             memcpy(m + n, e->peer, 6); n += 6;
             memcpy(m + n, e->target, 6); n += 6;
             for (int b = 0; b < 4; b++) m[n++] = (uint8_t)(e->n >> (8 * b));
-            for (int b = 0; b < 8; b++) m[n++] = (uint8_t)(e->us >> (8 * b));
-            for (int b = 0; b < 8; b++) m[n++] = (uint8_t)(e->us2 >> (8 * b));
+            for (int b = 0; b < 8; b++) m[n++] = (uint8_t)(e->sum >> (8 * b));
+            for (int b = 0; b < 8; b++) m[n++] = (uint8_t)(e->sum2 >> (8 * b));
             m[n++] = (uint8_t)e->rssi_poke; m[n++] = (uint8_t)e->rssi_ack;
         }
+    }
+    if (x && x->has_tofh && x->n_tof == 0 && x->n_seen == 0 && !x->has_cfg) {
+        m[n++] = TLV_TOFH; m[n++] = REP_TOFH_LEN;
+        memcpy(m + n, x->tofh.peer, 6); n += 6;
+        memcpy(m + n, x->tofh.target, 6); n += 6;
+        m[n++] = (uint8_t)x->tofh.base; m[n++] = (uint8_t)(x->tofh.base >> 8);
+        for (int b = 0; b < REP_TOFH_BINS; b++) { m[n++] = (uint8_t)x->tofh.bin[b]; m[n++] = (uint8_t)(x->tofh.bin[b] >> 8); }
     }
     if (x && x->n_seen > 0) {
         int k = x->n_seen < REP_SEEN_MAX ? x->n_seen : REP_SEEN_MAX;
@@ -1317,7 +1330,7 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
     r->up_s = (uint32_t)m[6] | (uint32_t)m[7] << 8 | (uint32_t)m[8] << 16 | (uint32_t)m[9] << 24;
     if (x) {
         x->n_links = x->n_seen = x->n_tof = 0;
-        x->has_order = false;
+        x->has_order = x->has_tofh = false;
         x->has_breath = false;
         x->has_ml = false;
         x->has_cfg = false;
@@ -1380,11 +1393,17 @@ static inline bool hello_open(const uint8_t *f, int len, aes_block_fn enc, void 
                     rep_tof_t *e = &x->tof[x->n_tof++];
                     const uint8_t *w = v + k;
                     memcpy(e->peer, w, 6); memcpy(e->target, w + 6, 6);
-                    e->n = 0; e->us = e->us2 = 0;
+                    e->n = 0; e->sum = e->sum2 = 0;
                     for (int b = 0; b < 4; b++) e->n |= (uint32_t)w[12 + b] << (8 * b);
-                    for (int b = 0; b < 8; b++) { e->us |= (uint64_t)w[16 + b] << (8 * b); e->us2 |= (uint64_t)w[24 + b] << (8 * b); }
+                    for (int b = 0; b < 8; b++) { e->sum |= (uint64_t)w[16 + b] << (8 * b); e->sum2 |= (uint64_t)w[24 + b] << (8 * b); }
                     e->rssi_poke = (int8_t)w[32]; e->rssi_ack = (int8_t)w[33];
                 }
+            else if (tag == TLV_TOFH && tl >= REP_TOFH_LEN) {
+                x->has_tofh = true;
+                memcpy(x->tofh.peer, v, 6); memcpy(x->tofh.target, v + 6, 6);
+                x->tofh.base = (uint16_t)(v[12] | v[13] << 8);
+                for (int b = 0; b < REP_TOFH_BINS; b++) x->tofh.bin[b] = (uint16_t)(v[14 + 2 * b] | v[15 + 2 * b] << 8);
+            }
             else if (tag == TLV_SURVEY)
                 for (int k = 0; k + 8 <= tl && x->n_seen < REP_SEEN_MAX; k += 8) {
                     rep_seen_t *e = &x->seen[x->n_seen++];
@@ -1717,28 +1736,41 @@ static inline bool is_ack_to(const uint8_t *f, int len, const uint8_t me[6]) {
 // ---------------- Time of flight, listening (TOF,<min>; docs/localization.md) ----------------
 // Another board pokes a device; this one hears the poke and then the device's ACK. The time
 // between them, on this board's own clock, is fixed parts (the frames, the device's turnaround)
-// plus (poker to device + device to here - poker to here) / c. The radio stamps whole
-// microseconds (300 m), but its clock and the poker's drift past each other, so over thousands
-// of pokes the average of (stamp of ACK - stamp of poke) settles on the true time to ~1 ns.
-#define TOF_MAX      64                       // pairs (poker, target) one board times
+// plus (poker to device + device to here - poker to here) / c.
+// The documented stamp counts whole microseconds (300 m). The S3's radio header also holds the
+// part below: bits 25..30 of its third word count 0..39 in each one, 40 MHz, 25 ns (found here on
+// 2026-12-27: over 600 pokes it runs evenly 0..39 and explains 2/3 of the stamp's jitter; the
+// ESP32-C3 has one too, Tschirschnitz et al., WiSec 2026). Everything below is in those ticks.
+// A weak poke is sometimes stamped late, a tail that pulls an average: each pair's whole
+// spread is kept (TOF_BINS), so how to read it is the Pi's choice.
+#define TOF_TICKS    40                       // a microsecond
+#define TOF_MAX      40                       // pairs (poker, target) one board times
+#define TOF_BINS     96                       // one tick each, around the pair's first answer
 #define TOF_MIN_MAX  720                      // TOF,<minutes>: at most this long
 #define TOF_MIN_US   20                       // an ACK nearer or later than this to the poke isn't its answer
 #define TOF_MAX_US   200
 typedef struct {
     uint8_t  peer[6], target[6];              // who poked, whom
     uint32_t n;
-    uint64_t us, us2, cyc;                    // sums of the difference (us), its square, and in CPU cycles
-    uint32_t n_cyc;
+    uint64_t sum, sum2;                       // of the difference (ticks), and its square
     int32_t  rssi_poke, rssi_ack;             // sums
+    uint16_t base;                            // the first bin's ticks
+    uint16_t bin[TOF_BINS];                   // full at 65535: that pair stops counting there
     bool     used;
 } tof_link_t;
 typedef struct {
     bool     open;                            // a poke heard, its ACK awaited
     uint8_t  peer[6], ta[6], ra[6];
-    uint32_t ts, cyc;
-    int      rssi;
+    uint32_t ts;
+    int      fine, rssi;
     tof_link_t l[TOF_MAX];
 } tof_t;
+
+// The ticks below the microsecond, from the header's third word; -1: not that clock
+static inline int tof_fine(uint32_t word2) {
+    int f = (int)(word2 >> 25 & 63);
+    return f < TOF_TICKS ? f : -1;
+}
 
 // TOF,<minutes>: time the other boards' pokes for that long, 0 = stop; -1 if not one
 static inline int parse_tof(const char *line) {
@@ -1757,35 +1789,53 @@ static inline int tof_take(const tof_t *t, int *next, rep_tof_t *out, int max) {
         const tof_link_t *e = &t->l[*next = (*next + 1) % TOF_MAX];
         if (!e->used || !e->n) continue;
         memcpy(out[k].peer, e->peer, 6); memcpy(out[k].target, e->target, 6);
-        out[k].n = e->n; out[k].us = e->us; out[k].us2 = e->us2;
+        out[k].n = e->n; out[k].sum = e->sum; out[k].sum2 = e->sum2;
         out[k].rssi_poke = (int8_t)(e->rssi_poke / (int32_t)e->n);
         out[k++].rssi_ack = (int8_t)(e->rssi_ack / (int32_t)e->n);
     }
     return k;
 }
 
+// The next part of a pair's spread that isn't all zeros, taking turns. at: pair * 2 + half
+static inline bool tof_take_bins(const tof_t *t, int *at, rep_tofh_t *o) {
+    for (int i = 0; i < 2 * TOF_MAX; i++) {
+        *at = (*at + 1) % (2 * TOF_MAX);
+        const tof_link_t *e = &t->l[*at / 2];
+        int from = *at % 2 * REP_TOFH_BINS;
+        bool any = false;
+        for (int b = 0; b < REP_TOFH_BINS && e->used; b++) any |= e->bin[from + b] != 0;
+        if (!any) continue;
+        memcpy(o->peer, e->peer, 6); memcpy(o->target, e->target, 6);
+        o->base = (uint16_t)(e->base + from);
+        memcpy(o->bin, e->bin + from, sizeof o->bin);
+        return true;
+    }
+    return false;
+}
+
 // A frame that isn't an ACK. True if it is a peer's poke (its real MAC in the pending entry).
 static inline bool tof_poke(tof_t *t, const peer_list_t *peers, const uint8_t *f, int len,
-                            uint32_t ts, uint32_t cyc, int rssi) {
+                            uint32_t ts, int fine, int rssi) {
     t->open = false;                          // whatever came between: the next ACK isn't the poke's
-    if (!f || len != 24 || (f[0] & 0xFC) != 0x48) return false;   // a null frame
+    if (!f || fine < 0 || len != 24 || (f[0] & 0xFC) != 0x48) return false;   // a null frame
     for (int i = 0; i < MAX_PEERS; i++) {
         if (!peers->p[i].used || poke_ta_node(peers->p[i].mac, f + 10) < 0) continue;
         memcpy(t->peer, peers->p[i].mac, 6);
         memcpy(t->ra, f + 4, 6);
         memcpy(t->ta, f + 10, 6);
-        t->ts = ts; t->cyc = cyc; t->rssi = rssi;
+        t->ts = ts; t->fine = fine; t->rssi = rssi;
         return t->open = true;
     }
     return false;
 }
 
 // An ACK. Returns the link it was counted on, or -1 (not the answer to the poke just heard).
-static inline int tof_ack(tof_t *t, const uint8_t *f, int len, uint32_t ts, uint32_t cyc, int rssi, uint32_t cyc_per_us) {
+static inline int tof_ack(tof_t *t, const uint8_t *f, int len, uint32_t ts, int fine, int rssi) {
     if (!t->open || !is_ack_to(f, len, t->ta)) return -1;
     t->open = false;
-    uint32_t d = ts - t->ts, dc = cyc - t->cyc;
-    if (d < TOF_MIN_US || d > TOF_MAX_US) return -1;
+    uint32_t us = ts - t->ts;
+    if (fine < 0 || us < TOF_MIN_US || us > TOF_MAX_US) return -1;
+    uint32_t d = (uint32_t)((int)us * TOF_TICKS + fine - t->fine);
     int k = -1;
     for (int i = 0; i < TOF_MAX && k < 0; i++)
         if (t->l[i].used && memcmp(t->l[i].peer, t->peer, 6) == 0 && memcmp(t->l[i].target, t->ra, 6) == 0) k = i;
@@ -1795,14 +1845,19 @@ static inline int tof_ack(tof_t *t, const uint8_t *f, int len, uint32_t ts, uint
             memset(&t->l[i], 0, sizeof t->l[i]);
             memcpy(t->l[i].peer, t->peer, 6);
             memcpy(t->l[i].target, t->ra, 6);
+            t->l[i].base = (uint16_t)(d - TOF_BINS / 2);
             t->l[i].used = true;
         }
     if (k < 0) return -1;
     tof_link_t *e = &t->l[k];
+    int32_t b = (int32_t)d - e->base;
+    if (b >= 0 && b < TOF_BINS) {
+        if (e->bin[b] == 65535) return -1;
+        e->bin[b]++;
+    }
     e->n++;
-    e->us += d;
-    e->us2 += (uint64_t)d * d;
-    if (dc / cyc_per_us + 10 >= d && dc / cyc_per_us <= d + 10) { e->cyc += dc; e->n_cyc++; }   // a late callback: left out
+    e->sum += d;
+    e->sum2 += (uint64_t)d * d;
     e->rssi_poke += t->rssi;
     e->rssi_ack += rssi;
     return k;

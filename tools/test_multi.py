@@ -295,7 +295,7 @@ def time_of_flight():
     S1, T = mac(0xc4, 0x9e, 0x7e, 1, 1, 1), mac(0x10, 0, 0, 0, 0, 9)
     sent, where = [], tempfile.mkdtemp()
     d = Dashboard(State(60), send=sent.append, settings=os.path.join(where, 'dashboard.json'))
-    line = f'TOFS,{S1},{FIRST},{T},6000,450000,33750000,-50,-60\n'
+    line = f'TOFT,{S1},{FIRST},{T},6000,18000000,54000000000,-50,-60\n'
     d.feed(f'ME,{FIRST}\n')
     d.feed(f'SAT,{S1},-40,1,2,20,15,96,-57,2,60,{mac(0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf1)},6\n')
     d.feed(line)
@@ -313,10 +313,23 @@ def time_of_flight():
     v = d._tof_view()
     assert v['lines'][0] == '1 listening, 1 poking, 1 poked, 6000 answers timed', v
     assert not any(FIRST in ln or S1 in ln for ln in v['lines'])
-    assert open(os.path.join(where, 'tof.log')).read().startswith(f'TOFS,{S1},{FIRST},{T},6000,')
+    assert open(os.path.join(where, 'tof.log')).read().startswith(f'TOFT,{S1},{FIRST},{T},6000,')
     tot = d.tof['tot']
     assert d.command(dict(cmd='tof', minutes=60))[0] and d.tof['tot'] is tot, 'longer: it goes on'
     assert d.command(dict(cmd='tof', minutes=0))[0] and d.tof['until'] <= time.time()
+    # its spots go into the automatic placement: surer than signal strength, never over yours, none after a board moved
+    lay = dict(nodes=[dict(key='sat:' + S1, x=1, y=1, floor=2, placed=True), dict(key=T, x=0, y=0)])
+    d.tof_spots = dict(boards=d._tof_boards(lay), spots={T: dict(x=-5.6, y=0.1, err_m=0.8, floor=2, at=1)})
+    d._tof_save()
+    assert d._tof_load() == d.tof_spots
+    place = lambda lay, was=None: (lambda o: (d._tof_place(o, lay, 0), o.get(T))[1])({T: was} if was else {})
+    rough = dict(x=-4.6, y=0.8, err_m=8.1)
+    assert place(lay, rough)['x'] == -5.6 and place(lay)['floor'] == 2
+    assert place(lay, dict(rough, err_m=0.5))['x'] == -4.6
+    node = lambda **k: dict(lay, nodes=[lay['nodes'][0], dict(lay['nodes'][1], **k)])
+    assert place(node(placed=True)) is None and place(node(floor=1)) is None and place(node(hint=[3, 3, 2])) is None
+    assert place(node(hint=[-5, 0, 2]))['tof'] is True
+    assert place(dict(lay, nodes=[dict(lay['nodes'][0], x=2), lay['nodes'][1]])) is None
 
 
 def presence_leds():

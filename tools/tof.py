@@ -13,16 +13,17 @@ The fixed parts (the frames, the device's own turnaround, about 10 us) are the s
 poker and listener, so they are solved for. Each poker-listener pair then puts the device on an
 ellipse, and the ellipses cross at it. No walking, and how loud the device is doesn't matter.
 
-The radio stamps whole microseconds, 300 m of light. That is no obstacle: the poker's clock and
-the listener's drift past each other, so the average over N pokes is right to about
-0.41 us / sqrt(N): 60 000 pokes (10 minutes at 100/s), half a metre of path or less.
+The radio's documented stamp counts whole microseconds, 300 m of light. Its header also holds a 40 MHz
+count (25 ns, 7.5 m; found on the S3 here, 2026-12-27), and the clocks drift past each other, so the
+average over N pokes settles far below that: an ESP device answers on its own 1 us beat (0.29 us
+of scatter), a router within 0.1 us.
 
 Whether the S3's stamp is that clean is what the check is for: your boards poke each other too,
 and their spots are known. Nothing is told about a device unless the boards' own answers fit
 their spots (check). Reads files only; nothing here changes the map.
 
-TOFRAW lines carry the radio's whole header: raw() looks in its reserved words for a clock that
-runs faster than the microsecond one (Tschirschnitz et al., WiSec 2026, found one on the C3).
+TOFRAW lines carry the radio's whole header: raw() checks on them that the 25 ns count is there and
+how much sharper it makes the times (Tschirschnitz et al., WiSec 2026, found one on the C3).
 """
 import argparse
 import json
@@ -32,6 +33,7 @@ import sys
 import numpy as np
 
 C = 299.792458                   # m per us
+TICKS = 40                       # the radio header's finer clock (csi_core.h tof_fine): 40 a us, 25 ns
 MIN_N = 5000                     # pokes on a pair before it counts
 SYS_M = 1.0                      # m of path: walls and the radio itself, beyond the average's own scatter
 GOOD_M = 2.0                     # the boards' own answers must fit their spots this well
@@ -41,23 +43,39 @@ STEP = 0.25
 
 
 class Totals:
-    """The boards' TOFS lines: running totals per (listener, poker, target). A board that starts
-    again counts from zero: what it had before is kept and added to."""
+    """The boards' TOFT lines: running totals per (listener, poker, target) in ticks of 25 ns, and
+    TOFH lines: the whole spread, counts per tick. A board that starts again counts from zero:
+    what it had before is kept and added to."""
 
     def __init__(self):
-        self.now, self.before = {}, {}
+        self.now, self.before, self.bins, self.old_bins = {}, {}, {}, {}
 
     def feed(self, line):
         f = line.strip().split(',')
-        if f[0] != 'TOFS' or len(f) != 9 or not all(len(m) == 17 for m in f[1:4]):
+        if f[0] not in ('TOFT', 'TOFH') or not all(len(m) == 17 for m in f[1:4]):
             return False
+        k = tuple(m.lower() for m in f[1:4])
         try:
-            n, us, us2, _rp, ra = (int(v) for v in f[4:])
-        except ValueError:                       # a line cut in half
+            if f[0] == 'TOFH':
+                base, c = int(f[4]), [int(v) for v in f[5].split(':')]
+                if len(f) != 6 or len(c) != 48 or not 0 <= base < 65536 or not all(0 <= v < 65536 for v in c):
+                    return False
+                was = self.bins.setdefault(k, {})
+                if sum(c) < sum(was.get(base + i, 0) for i in range(48)):    # it started again
+                    o = self.old_bins.setdefault(k, {})
+                    for q, v in was.items():
+                        o[q] = o.get(q, 0) + v
+                    was.clear()
+                was.update((base + i, v) for i, v in enumerate(c))
+                return True
+            if len(f) != 9:
+                return False
+            n, s, s2, _rp, ra = (int(v) for v in f[4:])
+        except (ValueError, IndexError):         # a line cut in half
             return False
-        if not n or us < 0 or us2 < 0 or not 20 <= us / n <= 200 or us2 / n < (us / n) ** 2 * 0.999:
+        if not n or s < 0 or s2 < 0 or not 20 <= s / n / TICKS <= 200 or s2 / n < (s / n) ** 2 * 0.999:
             return False                         # not what a board counts
-        k, e = tuple(m.lower() for m in f[1:4]), dict(n=n, us=us, us2=us2, rssi=n * ra)
+        e = dict(n=n, us=s / TICKS, us2=s2 / TICKS ** 2, rssi=n * ra)
         old = self.now.get(k)
         if old and n < old['n']:
             b = self.before.setdefault(k, dict.fromkeys(old, 0))
@@ -68,6 +86,24 @@ class Totals:
 
     def got(self):
         return {k: {q: v + self.before.get(k, {}).get(q, 0) for q, v in e.items()} for k, e in self.now.items()}
+
+    def spread(self):
+        """{(listener, poker, target): {tick: count}}, the empty ticks left out."""
+        out = {}
+        for k in set(self.bins) | set(self.old_bins):
+            o = dict(self.old_bins.get(k, {}))
+            for q, v in self.bins.get(k, {}).items():
+                o[q] = o.get(q, 0) + v
+            out[k] = {q: v for q, v in sorted(o.items()) if v}
+        return out
+
+    def lines(self):
+        """Everything as lines that feed() reads again."""
+        for (li, po, ta), e in sorted(self.got().items()):
+            yield f"TOFT,{li},{po},{ta},{e['n']},{round(e['us'] * TICKS)},{round(e['us2'] * TICKS ** 2)},0,{round(e['rssi'] / e['n'])}"
+        for (li, po, ta), h in sorted(self.spread().items()):
+            for base in range(min(h), max(h) + 1, 48):
+                yield f"TOFH,{li},{po},{ta},{base}," + ':'.join(str(min(65535, h.get(base + i, 0))) for i in range(48))
 
 
 def parse(lines, listener=None):
@@ -122,7 +158,7 @@ def links(got, at, target):
         if ta != target or li not in at or po not in at or e['n'] < MIN_N or target in (li, po):
             continue
         mean = e['us'] / e['n']
-        var = max(1 / 12, e['us2'] / e['n'] - mean * mean)
+        var = max(1 / 12 / TICKS ** 2, e['us2'] / e['n'] - mean * mean)
         out.append((at[po], at[li], mean * C, math.sqrt(var / e['n']) * C))
     return out
 
@@ -152,8 +188,18 @@ def solve(ls, box, z=0.0, sys_m=SYS_M):
     p = np.where(J - J[i] < CUT, np.exp(-(J - J[i]) / 2), 0.0)
     p /= p.sum()
     x, y = float((p * gx).sum()), float((p * gy).sum())
-    return dict(x=round(x, 2), y=round(y, 2), links=len(ls),
+    return dict(x=round(x, 2), y=round(y, 2), links=len(ls), misfit=round(float(J[i]), 2),
                 err_m=round(max(0.3, float(np.sqrt((p * ((gx - x) ** 2 + (gy - y) ** 2)).sum()))), 2))
+
+
+def solve_floor(ls, box, floors, hub_floor=1, floor_h=3.0, sys_m=SYS_M):
+    """solve() on each of these floors: the one its answers fit best, with 'floor'."""
+    best = None
+    for f in sorted(floors):
+        g = solve(ls, box, (f - 1) * floor_h, sys_m)
+        if g and (best is None or g['misfit'] < best['misfit']):
+            best = dict(g, floor=f)
+    return best
 
 
 def check(got, at):
@@ -175,27 +221,24 @@ def check(got, at):
 
 
 def raw(rows):
-    """Reserved words of the radio header that run in step with its microsecond stamp but faster:
-    [dict(word, per_us, scatter_ns)], best first. The stamp is found by itself: poke to ACK it
-    grows by some tens, the same every time to within 1."""
+    """The 25 ns count, checked on whole headers: dict(plain_ns, fine_ns), the scatter of one time
+    without and with it (the targets' medians taken off), or None: not there, or too few."""
     if len(rows) < 30:
-        return []
-    A = np.array([np.frombuffer(a, '<u4') for _t, a, _b in rows], np.int64)
-    B = np.array([np.frombuffer(b, '<u4') for _t, _a, b in rows], np.int64)
-    D = (B - A) % 2 ** 32
-    us = [w for w in range(D.shape[1]) if 20 <= np.median(D[:, w]) <= 200 and np.ptp(D[:, w]) <= 3
-          and len(np.unique(A[:, w])) > len(A) // 2]
+        return None
+    A = np.array([np.frombuffer(a, '<u4')[:4] for _t, a, _b in rows], np.int64)
+    B = np.array([np.frombuffer(b, '<u4')[:4] for _t, _a, b in rows], np.int64)
+    fa, fb = A[:, 2] >> 25 & 63, B[:, 2] >> 25 & 63
+    if max(fa.max(), fb.max()) >= TICKS or len(np.unique(np.r_[fa, fb])) < TICKS // 2:
+        return None
+    us = ((B[:, 3] - A[:, 3]) % 2 ** 32).astype(float)
+    T = np.array([t for t, _a, _b in rows])
     out = []
-    for u in us[:1]:
-        for w in range(D.shape[1]):
-            d = D[:, w]
-            k = float(np.median(d) / np.median(D[:, u]))
-            if w == u or k < 2 or len(np.unique(A[:, w])) <= len(A) // 2:
-                continue
-            sd = float(np.median(np.abs(d - np.median(d)))) * 1.48 / k * 1000
-            if sd < 400:                         # the microsecond stamp's own is about this
-                out.append(dict(word=w, per_us=round(k, 2), scatter_ns=round(sd, 1)))
-    return sorted(out, key=lambda r: r['scatter_ns'])
+    for d in (us, us + (fb - fa) / TICKS):
+        d = d.copy()
+        for t in set(T):
+            d[T == t] -= np.median(d[T == t])
+        out.append(float(np.std(d[np.abs(d) < 3])) * 1000)
+    return dict(plain_ns=round(out[0]), fine_ns=round(out[1]))
 
 
 def report(got, rows, layout, hub=None):
@@ -204,10 +247,9 @@ def report(got, rows, layout, hub=None):
     c = check(got, at)
     out = [f"{len({k[0] for k in got})} listening, {len({k[1] for k in got})} poking, {len({k[2] for k in got})} poked, "
            f"{sum(e['n'] for e in got.values())} answers timed"]
-    for r in raw(rows):
-        out.append(f"finer clock: header word {r['word']}, about {r['per_us']} ticks a us, scatter {r['scatter_ns']} ns")
-    if rows and not raw(rows):
-        out.append('finer clock: none found in the radio header; the averaged microseconds are used')
+    r = raw(rows)
+    if r:
+        out.append(f"the radio's 25 ns clock: one time scatters {r['fine_ns']} ns with it, {r['plain_ns']} ns without")
     if c is None:
         return out + ['check: not possible yet: the boards must be placed on the map and poke each other '
                       f'(at least {MIN_N} answers a pair)'], {}
@@ -220,13 +262,14 @@ def report(got, rows, layout, hub=None):
     if z is None:
         return out + ['no watched area on the map: draw it first, devices are looked for inside it'], {}
     floors = {n['key'].split(':', 1)[-1].lower() if n['key'].startswith('r:') else n['key'].lower(): n.get('floor') for n in layout.get('nodes', []) if n.get('key')}
+    storeys = {hf} | {n.get('floor') or hf for n in layout.get('nodes', []) if n.get('placed') and str(n.get('key', '')).startswith('sat:')}
     found = {}
     for t in sorted({k[2] for k in got} - set(at)):
         ls = links(got, at, t)
-        g = solve(ls, z, ((floors.get(t) or hf) - 1) * fh, c['sys_m'])
+        g = solve_floor(ls, z, {floors[t]} if floors.get(t) else storeys, hf, fh, c['sys_m'])
         if g:
             found[t] = g
-            out.append(f"{t}: x {g['x']}, y {g['y']}, within {g['err_m']} m ({g['links']} pairs)")
+            out.append(f"{t}: x {g['x']}, y {g['y']}, floor {g['floor']}, within {g['err_m']} m ({g['links']} pairs)")
         else:
             out.append(f'{t}: {len(ls)} pairs, {MIN_LINKS} needed')
     return out, found

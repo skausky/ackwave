@@ -82,7 +82,8 @@ window.AckMap = (() => {
   // Trusted only (on at every visit): routers and devices drawn only where their spot is backed
   // (placed by you, or the Pi sure within TRUST_M from 3+ boards), links only as thin lines
   // unless moving. Motion, alerts and the tracker use every link either way.
-  let trustedOnly = true;
+  // Off unless you switch it on; this browser remembers.
+  let trustedOnly = !!(window.AckPref && window.AckPref.get('trusted') === '1');
   // The Map page's clean view: each thing said once. Quiet links faint and straight, no lengths, signal
   // levels, reach or error outlines; of all that says 'movement', only the surest is drawn: the person,
   // else the one line it was on, else the board. Details (the button) brings every layer back.
@@ -3551,6 +3552,7 @@ window.AckMap = (() => {
       const syncTrust = () => { trustBtn.classList.toggle('on', trustedOnly); trustBtn.textContent = trustedOnly ? 'Trusted only' : 'Showing all'; };
       trustBtn.onclick = () => {
         trustedOnly = !trustedOnly; syncTrust(); heatKey = ''; dirty = true;
+        if (window.AckPref) window.AckPref.set('trusted', trustedOnly ? '1' : '0');
       };
       syncTrust();
     }

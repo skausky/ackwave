@@ -425,6 +425,7 @@ class Dashboard:
         self.bstates = {}                        # board key -> its one state for the page and the alerts
         self.last_moving = {}                    # board key -> when it last said moving (someone still after)
         self.tof = None                          # time of flight, measuring or measured (tof.py; tof_start)
+        self.tof_spots = self._tof_load()        # what it said, kept: dict(boards=where they were, spots={mac: spot})
         self.presence = {}                       # board key -> Presence (movement, then small moves and breathing)
         self._pres_sent = {}                     # board key -> (here, when): PRES sent to its LED
         self._heard_avg = {}                     # (target, observer) -> (smoothed dBm, when last heard)
@@ -1659,12 +1660,12 @@ class Dashboard:
                 self._ml_line(line.strip())
             elif line.startswith('MLW,'):
                 self._mlw_line(line.strip())
-            elif line.startswith(('TOFS,', 'TOFRAW,')):  # time of flight: a board's totals, a radio header
+            elif line.startswith(('TOFT,', 'TOFH,', 'TOFRAW,')):  # time of flight: a board's totals, a radio header
                 if self.tof:
-                    if line.startswith('TOFS,'):
-                        self.tof['tot'].feed(line)
-                    else:
+                    if line.startswith('TOFRAW,'):
                         self.tof['raw'].append(line.strip())
+                    else:
+                        self.tof['tot'].feed(line)
             elif line.startswith('BREATH,'):             # a board's breathing reading (its router link)
                 p = line.strip().split(',')
                 if len(p) == 6 and MAC_RE.fullmatch(p[1]) and p[2] in ('none', 'possible', 'clear'):
@@ -3112,9 +3113,10 @@ class Dashboard:
                 out[k] = dict(wk, resid={}, P=None, alt=None, warn=[], heard_by=0, vague=True, walk=True,
                               at=round(now), in_area=True, outside=False)
         widen = (self.loc_check or {}).get('widen') or 1.0
+        self._tof_place(out, layout, now, widen)
         for got in out.values():                 # each radius as wide as the check says it really is
             got['err_model'] = got['err_m']
-            if not got.get('vague'):             # (already as wide as the house)
+            if not got.get('vague') and not got.get('tof'):   # (already as wide as the house; checked on its own)
                 got['err_m'] = round(got['err_m'] * widen, 2)
         self.located = out
 
@@ -4267,8 +4269,7 @@ class Dashboard:
     TOF_EVERY_S = 60.0                           # its answer is worked out this often while it runs
 
     def tof_start(self, minutes):
-        """Every board times the others' pokes for this many minutes (TOF,<min>; 0 = stop). It only
-        measures: the map stays as it is. (lock held)"""
+        """Every board times the others' pokes for this many minutes (TOF,<min>; 0 = stop). (lock held)"""
         if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= 720:
             return False, 'bad length'
         if not self.send:
@@ -4294,6 +4295,9 @@ class Dashboard:
         me = (self.s.me or '').lower()
         if got:
             lines, t['found'] = tof.report(got, raw, self._layout(), hub=me)
+            if t['found']:                       # its check held: these place what you haven't placed
+                self.tof_spots = dict(boards=self._tof_boards(self._layout()), spots={m: dict(g, at=round(now)) for m, g in t['found'].items()})
+                self._tof_save()
         else:
             lines = ['nothing timed yet: the boards need the firmware from 2026-12-27']
         for m in {m for k in got for m in k}:
@@ -4304,10 +4308,53 @@ class Dashboard:
         if self.settings_path:                   # kept for a closer look (tof.py reads the same lines)
             p = os.path.join(os.path.dirname(self.settings_path), 'tof.log')
             with open(p + '.part', 'w') as f:
-                for (li, po, ta), e in sorted(got.items()):
-                    f.write(f"TOFS,{li},{po},{ta},{e['n']},{e['us']},{e['us2']},0,{round(e['rssi'] / e['n'])}\n")
+                f.writelines(ln + '\n' for ln in t['tot'].lines())
                 f.writelines(r + '\n' for r in t['raw'])
             os.replace(p + '.part', p)
+
+    def _tof_path(self):
+        return os.path.join(os.path.dirname(self.settings_path), 'tof.json') if self.settings_path else None
+
+    def _tof_load(self):
+        try:
+            with open(self._tof_path()) as f:
+                got = json.load(f)
+            spots = {k: v for k, v in got['spots'].items() if MAC_RE.fullmatch(k) and all(isinstance(v[q], (int, float)) for q in ('x', 'y', 'err_m', 'floor'))}
+            return dict(boards=got['boards'], spots=spots)
+        except (OSError, TypeError, ValueError, KeyError, AttributeError):
+            return {}
+
+    def _tof_save(self):
+        p = self._tof_path()
+        if p:
+            with open(p + '.part', 'w') as f:
+                json.dump(self.tof_spots, f)
+            os.replace(p + '.part', p)
+
+    @staticmethod
+    def _tof_boards(layout):
+        return {n['key']: [round(float(n['x']), 1), round(float(n['y']), 1), n.get('floor') or 0]
+                for n in layout.get('nodes', []) if n.get('placed') and str(n.get('key', '')).startswith('sat:')}
+
+    def _tof_place(self, out, layout, now, widen=1.0):
+        """Time of flight's spots into the automatic placement: only for what you haven't placed,
+        inside your rough circle if you drew one, and only where it is surer than what is there.
+        A board moved since it was measured: none of it holds."""
+        spots = self.tof_spots.get('spots') or {}
+        if not spots or self.tof_spots.get('boards') != self._tof_boards(layout):
+            return
+        for n in layout.get('nodes', []):
+            k = n.get('key', '')
+            g = spots.get(k[2:] if k.startswith('r:') else k)
+            if not g or n.get('placed') or (n.get('floor') and n['floor'] != g['floor']):
+                continue
+            h, old = n.get('hint'), out.get(k)
+            if h and math.dist((g['x'], g['y']), h[:2]) > h[2]:
+                continue
+            if old and old['err_m'] * (1 if old.get('vague') else widen) <= g['err_m']:
+                continue
+            out[k] = dict(x=g['x'], y=g['y'], err_m=g['err_m'], floor=g['floor'], resid={}, P=None, alt=None, warn=[],
+                          heard_by=max(3, (old or {}).get('heard_by') or 0), tof=True, at=g['at'], in_area=True, outside=False)
 
     def _tof_view(self):
         t = self.tof

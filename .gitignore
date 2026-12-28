@@ -35,3 +35,6 @@ main/my_network.h
 *.swp
 *.swo
 *~
+
+# papers and notes: other people's work, kept here only
+/research/

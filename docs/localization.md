@@ -111,9 +111,14 @@ does it, and places nothing unless the boards' answers to each other fit where t
 **Try it**: Settings, Measure distances, 30 minutes (every board with the firmware from 2026-12-27; or
 `TOF,30` to each board over USB). Every board listens at once, each from its own spot. The satellites
 send their totals to the hub in their reports. The card first says how well the boards' own answers fit
-their spots on the map. Under 2 m: worth using for placement. It also says whether the hub's radio header hides
-a finer clock (one was found on the ESP32-C3: Tschirschnitz et al., WiSec 2026). The totals are kept in
-`tof.log` next to map.json: `python3 tools/tof.py tof.log --map map.json --hub <the hub's MAC>` works them out again.
+their spots on the map. Under 2 m: worth using for placement. The S3's radio header holds a finer clock
+than the documented microsecond, found here on 2026-12-27: bits 25 to 30 of its third word count 0..39 in each
+one (40 MHz, 25 ns). It takes a router's times from 286 ns of scatter to 115 ns (the ESP32-C3 has one too:
+Tschirschnitz et al., WiSec 2026). Each pair's whole spread of times is kept, not only its average: a weak poke
+is sometimes stamped late, and errors on this chip lean one way (Rösler et al., HopFTM, 2025).
+When the check holds,
+the spots go into the automatic placement (never over one you placed, and only until a board is moved).
+The totals are kept in `tof.log` next to map.json: `python3 tools/tof.py tof.log --map map.json --hub <the hub's MAC>` works them out again.
 
 Simulated only, four boards 10 m from a 9 x 7 m house: about 0.6-0.8 m (median) at 40 taps.
 

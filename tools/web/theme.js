@@ -48,3 +48,9 @@
     if (d) new MutationObserver(() => T.apply()).observe(d.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
   } catch (e) { /* not ours to watch */ }
 }());
+
+// How this browser likes to look at things (never the map's layout: that lives on the Pi)
+window.AckPref = {
+  get: (k) => { try { return localStorage.getItem('ackwave.' + k); } catch (e) { return null; } },
+  set: (k, v) => { try { localStorage.setItem('ackwave.' + k, v); } catch (e) { /* private mode */ } },
+};

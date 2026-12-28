@@ -206,27 +206,42 @@ int main(void) {
         poke_ta(PEER, 13, ta);
         build_null_frame(nf, DEV, ta);
         memcpy(ak + 4, ta, 6);
+        CHECK(tof_fine(0x250a0000u) == 18 && tof_fine(0x4f0a0000u) == 39 && tof_fine(0x500a0000u) == -1);   // bits 25..30, 0..39
         CHECK(!tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 1000, 0, -40));          // not a board we know
-        CHECK(tof_ack(&tf, ak, 10, 1060, 14400, -50, 240) == -1);
+        CHECK(tof_ack(&tf, ak, 10, 1060, 0, -50) == -1);
         peer_note(&pl, PEER, AP1, 6, -40, 1);
-        CHECK(tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 0xFFFFFFF0u, 0xFFFFFF00u, -40));
-        CHECK(tof_ack(&tf, ak, 10, 0xFFFFFFF0u + 60, 0xFFFFFF00u + 14400, -50, 240) == 0);   // over the wrap
-        CHECK(tof_ack(&tf, ak, 10, 60, 14400, -50, 240) == -1);                 // one ACK a poke
-        CHECK(tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 5000, 0, -40));
-        CHECK(tof_ack(&tf, ak, 10, 5061, 90000, -50, 240) == 0);                // its callback came late: stamps count, cycles don't
-        CHECK(tf.l[0].n == 2 && tf.l[0].us == 121 && tf.l[0].us2 == 3600 + 3721 && tf.l[0].n_cyc == 1 && tf.l[0].cyc == 14400);
+        CHECK(tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 0xFFFFFFF0u, 39, -40));
+        CHECK(tof_ack(&tf, ak, 10, 0xFFFFFFF0u + 60, 1, -50) == 0);             // over the wrap: 60 us less 38 ticks
+        CHECK(tf.l[0].sum == 2362 && tf.l[0].base == 2362 - TOF_BINS / 2 && tf.l[0].bin[TOF_BINS / 2] == 1);
+        CHECK(tof_ack(&tf, ak, 10, 60, 1, -50) == -1);                          // one ACK a poke
+        CHECK(tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 5000, 10, -40));
+        CHECK(tof_ack(&tf, ak, 10, 5059, 15, -50) == 0);                        // 59 us and 5 ticks: 3 more
+        CHECK(tf.l[0].n == 2 && tf.l[0].sum == 2362 + 2365 && tf.l[0].sum2 == 2362u * 2362 + 2365u * 2365 && tf.l[0].bin[TOF_BINS / 2 + 3] == 1);
         CHECK(memcmp(tf.l[0].peer, PEER, 6) == 0 && memcmp(tf.l[0].target, DEV, 6) == 0);
         CHECK(tf.l[0].rssi_poke == -80 && tf.l[0].rssi_ack == -100);
         tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
         CHECK(!tof_poke(&tf, &pl, NULL, 60, 9020, 0, -40));                     // another frame in between
-        CHECK(tof_ack(&tf, ak, 10, 9060, 14400, -50, 240) == -1);
+        CHECK(tof_ack(&tf, ak, 10, 9060, 0, -50) == -1);
         tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
-        CHECK(tof_ack(&tf, ak, 10, 9400, 96000, -50, 240) == -1);               // far too late
+        CHECK(tof_ack(&tf, ak, 10, 9400, 0, -50) == -1);                        // far too late
+        CHECK(!tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, -1, -40));          // no such clock in the header: not timed
+        tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
+        CHECK(tof_ack(&tf, ak, 10, 9060, -1, -50) == -1);
+        tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 0, -40);
+        CHECK(tof_ack(&tf, ak, 10, 9080, 0, -50) == 0 && tf.l[0].n == 3);       // outside the spread: in the totals only
+        // the spread goes out in halves, none that is empty
+        int bn = 0; rep_tofh_t hh;
+        CHECK(tof_take_bins(&tf, &bn, &hh) && bn == 1 && hh.base == 2362 && hh.bin[0] == 1 && hh.bin[3] == 1);
+        CHECK(tof_take_bins(&tf, &bn, &hh) && bn == 1);
+        tf.l[0].bin[TOF_BINS / 2] = 65535;                                      // full: that pair stops
+        tof_poke(&tf, &pl, nf, NULL_FRAME_LEN, 9000, 39, -40);
+        CHECK(tof_ack(&tf, ak, 10, 9060, 1, -50) == -1 && tf.l[0].n == 3);
+        tf.l[0].n = 2; tf.l[0].rssi_poke = -80; tf.l[0].rssi_ack = -100;
         CHECK(parse_tof("TOF,30\r\n") == 30 && parse_tof("TOF,0") == 0 && parse_tof("TOF,720") == 720);
-        CHECK(parse_tof("TOF,721") == -1 && parse_tof("TOF,") == -1 && parse_tof("TOF,3x") == -1 && parse_tof("TOF") == -1 && parse_tof("TOFS,1") == -1);
-        CHECK(order_allowed("TOF,30") && !order_allowed("TOFS,1"));
+        CHECK(parse_tof("TOF,721") == -1 && parse_tof("TOF,") == -1 && parse_tof("TOF,3x") == -1 && parse_tof("TOF") == -1 && parse_tof("TOFT,1") == -1);
+        CHECK(order_allowed("TOF,30") && !order_allowed("TOFT,1"));
         // two pairs take turns in the reports, totals and all
-        tf.l[5] = tf.l[0]; tf.l[5].target[5] = 9; tf.l[5].us2 = 0x123456789ABCDEull;
+        tf.l[5] = tf.l[0]; tf.l[5].target[5] = 9; tf.l[5].sum2 = 0x123456789ABCDEull;
         int nx = 0; rep_tof_t tk[REP_TOF_MAX];
         CHECK(tof_take(&tf, &nx, tk, 1) == 1 && tk[0].target[5] == 9 && nx == 5);
         CHECK(tof_take(&tf, &nx, tk, 1) == 1 && memcmp(tk[0].target, DEV, 6) == 0 && nx == 0);
@@ -1557,16 +1572,22 @@ int main(void) {
                 for (int i = 0; i < 2; i++) {
                     rep_tof_t *e = &t9.tof[i];
                     memset(e, 0x10 + i, sizeof *e);
-                    e->n = 4000000000u; e->us = 0x0102030405060708ull; e->us2 = 0xF1F2F3F4F5F6F7F8ull; e->rssi_poke = -40; e->rssi_ack = -90;
+                    e->n = 4000000000u; e->sum = 0x0102030405060708ull; e->sum2 = 0xF1F2F3F4F5F6F7F8ull; e->rssi_poke = -40; e->rssi_ack = -90;
                 }
                 n = build_report(h, B1, HUBM, AP1, 6, &rp, &t9, 47, aes128_block, &ak);
                 CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y9) && y9.n_tof == 2 && y9.n_links == REP_LINKS_MAX);
                 CHECK(memcmp(y9.tof[1].peer, t9.tof[1].peer, 6) == 0 && memcmp(y9.tof[1].target, t9.tof[1].target, 6) == 0 &&
-                      y9.tof[1].n == t9.tof[1].n && y9.tof[1].us == t9.tof[1].us && y9.tof[1].us2 == t9.tof[1].us2 &&
+                      y9.tof[1].n == t9.tof[1].n && y9.tof[1].sum == t9.tof[1].sum && y9.tof[1].sum2 == t9.tof[1].sum2 &&
                       y9.tof[1].rssi_poke == -40 && y9.tof[1].rssi_ack == -90);
+                t9.n_tof = 0; t9.has_tofh = true;
+                memcpy(t9.tofh.peer, B1, 6); memcpy(t9.tofh.target, PLUG, 6); t9.tofh.base = 3200;
+                for (int i = 0; i < REP_TOFH_BINS; i++) t9.tofh.bin[i] = (uint16_t)(65535 - 700 * i);
+                n = build_report(h, B1, HUBM, AP1, 6, &rp, &t9, 48, aes128_block, &ak);
+                CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y9) && y9.has_tofh && y9.n_tof == 0 && y9.has_order);
+                CHECK(memcmp(&y9.tofh, &t9.tofh, sizeof t9.tofh) == 0);
                 t9.has_cfg = true;
                 n = build_report(h, B1, HUBM, AP1, 6, &rp, &t9, 47, aes128_block, &ak);
-                CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y9) && y9.has_cfg && y9.n_tof == 0);
+                CHECK(n <= REPORT_MAX_LEN && hello_open(h, n, aes128_block, &ak, &got, &y9) && y9.has_cfg && y9.n_tof == 0 && !y9.has_tofh);
             }
             x.has_stats = true;                  // its counters ride with the config, and it all still fits
             x.st = (rep_stats_t){ 300, 280, 4100, 7, 60, 1, 20 };
