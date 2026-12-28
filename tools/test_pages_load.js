@@ -14,7 +14,7 @@ const ctx = { console, setTimeout: () => 0, clearTimeout: () => {}, setInterval:
   addEventListener: () => {}, alert: () => {}, confirm: () => false, prompt: () => null };
 ctx.window = ctx;
 vm.createContext(ctx);
-for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js', 'lights.js', 'tof.js', 'graphs.js', 'insights.js', 'links.js']) {
+for (const f of ['map.js', 'app.js', 'home.js', 'episodes.js', 'sensors.js', 'visits.js', 'night.js', 'stats-live.js', 'buzzer.js', 'simple-tune.js', 'tof.js', 'graphs.js', 'insights.js', 'links.js']) {
   try { vm.runInContext(fs.readFileSync(path.join(__dirname, 'web', f), 'utf8'), ctx, { filename: f }); }
   catch (e) {
     if (e instanceof ReferenceError || e instanceof SyntaxError || /before initialization/.test(e.message)) {
@@ -29,7 +29,11 @@ if (typeof ctx.Sensors !== 'object') { console.error('sensors.js loaded but set 
 if (typeof ctx.Buzzer !== 'object') { console.error('buzzer.js loaded but set no Buzzer'); process.exit(1); }
 if (typeof ctx.Visits !== 'object') { console.error('visits.js loaded but set no Visits'); process.exit(1); }
 if (typeof ctx.Night !== 'object') { console.error('night.js loaded but set no Night'); process.exit(1); }
-if (typeof ctx.Lights !== 'object' || ctx.Lights.parsePres('LEDPRES,glow,00ff00').color !== '#00ff00' || ctx.Lights.parsePres('LEDPRES,off').on !== false) { console.error('lights.js loaded but Lights is wrong'); process.exit(1); }
+{
+  const T = ctx.SimpleTune, ok = T && T.parsePres('LEDPRES,glow,00ff00').color === '#00ff00' && T.parsePres('LEDPRES,off').on === false
+    && T.toX(T.toPos(140)) === 140 && T.toPos(110) > T.toPos(300) && T.sensWord(140) === 'Recommended' && T.same([1, 1]) === 1 && T.same([1, 2]) === undefined;
+  if (!ok) { console.error('simple-tune.js loaded but SimpleTune is wrong'); process.exit(1); }
+}
 if (typeof ctx.Insights !== 'object') { console.error('insights.js loaded but set no Insights'); process.exit(1); }
 if (typeof ctx.LinkGrid !== 'object') { console.error('links.js loaded but set no LinkGrid'); process.exit(1); }
 if (typeof ctx.StatsLive !== 'object') { console.error('stats-live.js loaded but set no StatsLive'); process.exit(1); }

@@ -1132,13 +1132,6 @@ button.small { font-size: 12px; padding: 4px 10px; }
 .map-howto > summary { cursor: pointer; }
 
 /* a satellite's buzzer and LED, folded under its row (Settings > Your boards) */
-.board-hw { flex-basis: 100%; }
-.board-hw > summary { cursor: pointer; color: var(--muted); padding: 4px 0; min-height: 32px; display: flex; align-items: center; }
-.board-hw > .snd { display: grid; gap: 8px; margin: 6px 0 10px; }
-.board-hw .seg { flex-wrap: wrap; justify-self: start; }
-.board-hw .seg button { min-height: 36px; }
-.board-hw input[type=range] { min-height: 32px; }
-@media (max-width: 520px) { .board-hw .slider { grid-template-columns: 52px 1fr 56px; } }
 
 /* Home: the live map at the bottom, locked (edit it on the Map page) */
 .ov-map-slot { position: relative; height: min(60vh, 560px); min-height: 320px; }
@@ -1653,28 +1646,6 @@ label.led-row { grid-template-columns: 110px auto minmax(0, 1fr); }
   .ov-rule > button:last-child { justify-self: end; }
 }
 
-/* Board lights (Settings): one row per board, motion and presence side by side */
-#lt-body { display: grid; gap: 8px; }
-.lt-row { display: grid; grid-template-columns: minmax(140px, 1.1fr) 1fr 1fr; gap: 8px 16px; align-items: center;
-  padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card2); }
-.lt-row.off { opacity: .7; }
-.lt-name { display: grid; gap: 2px; min-width: 0; }
-.lt-name b { overflow-wrap: anywhere; }
-.lt-now { font-size: 12px; color: var(--dim); display: inline-flex; gap: 6px; align-items: center; }
-.lt-now.moving { color: var(--motion); }
-.lt-now.here { color: var(--fg); }
-.lt-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c, transparent); border: 1px solid var(--line); flex: none; }
-.lt-part { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
-.lt-label { font-size: 13px; color: var(--dim); min-width: 64px; }
-.lt-ctl { display: inline-flex; gap: 6px; align-items: center; min-width: 0; }
-.lt-ctl input[type="color"] { width: 36px; height: 30px; padding: 0 2px; border: 1px solid var(--line); border-radius: 8px; background: none; flex: none; }
-.lt-ctl select { min-width: 0; }
-.lt-note { grid-column: 1 / -1; }
-.lt-note.warn, .lt-row .warn { color: var(--warn, #f5b041); }
-@media (max-width: 760px) {
-  .lt-row { grid-template-columns: minmax(0, 1fr); }
-}
-
 /* Home's live map leads the page; its placement badge */
 .ov-map-card .card-head { gap: 8px 12px; flex-wrap: wrap; }
 .map-acc { font-size: 12px; font-weight: 600; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
@@ -1682,8 +1653,6 @@ label.led-row { grid-template-columns: 110px auto minmax(0, 1fr); }
 .map-acc.good { color: var(--still, #3ddc97); border-color: currentColor; }
 #map-place.good { color: var(--fg); }
 @media (min-width: 1100px) { .ov-map-slot, .ov-map-slot .map-stage { height: min(62vh, 680px); } }
-.lt-part > .switch.lt-label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; min-width: 0; margin: 0; }
-.lt-part > .switch.lt-label > span:last-child { white-space: nowrap; }
 
 
 /* =====================================================================

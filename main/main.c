@@ -290,7 +290,7 @@ static void print_extra(const uint8_t *who, const rep_extra_t *x) {
                          c->pol & POL_DEVICES ? 1 : 0, c->pol & POL_BOARDS ? 1 : 0, c->sens, c->devhz,
                          c->snd_mode <= SND_ALARM ? SND_NAMES[c->snd_mode] : "?", c->snd_vol, c->snd_hz,
                          c->led_mode < 3 ? LED_MODE_NAMES[c->led_mode] : "?", c->led_bright,
-                         c->led_pat < 4 ? LED_PAT_NAMES[c->led_pat] : "?", c->led_rgb & 0xFFFFFF,
+                         c->led_pat < LED_PATS ? LED_PAT_NAMES[c->led_pat] : "?", c->led_rgb & 0xFFFFFF,
                          c->out_mode <= OUT_MODE_ON ? OUT_MODE_NAMES[c->out_mode] : "?", c->out_secs);
         for (int i = 0; i < c->n_slots && k < (int)sizeof line - 20; i++)
             k += snprintf(line + k, sizeof line - (size_t)k, "%s" MACF, i ? "|" : "", MACA(c->slot[i]));
@@ -665,15 +665,17 @@ static void buzzer_init(void) {
 // red = motion (brighter = stronger), amber fading over 30 s = motion just
 // ended, quick dim purple = a blip too faint to count, slow blue pulse =
 // calibrating, dim yellow = looking for the router, off = still.
-// Only control_task writes it (led_update); print_task sets the inputs.
+// Only led_task writes it (led_update, every 10 ms: the effects need it); print_task and control_task set the inputs.
 // A missing LED can't be detected; on a pin with nothing on it this is harmless.
 static bool led_ok;
 static volatile bool led_motion, led_cal;    // set by print_task
 static volatile uint8_t led_strength;        // motion score / threshold x10 (10 = at threshold)
+static volatile uint8_t led_quick = 10;      // the same of the fast window (0.5 s) alone: the effects speed up and calm down with it
+static volatile bool led_searching;          // looking for the router (control_task)
 static volatile uint32_t led_blip_ms;        // when a too-faint blip was last seen, 0 = never
 static volatile uint32_t led_ended_ms;       // when motion last ended, 0 = never
 // What the LED shows (LEDSET): saved on the board, so it also holds on a power bank.
-// Written by run_cmd (control task, like led_update), read by led_update.
+// Written by run_cmd (control task), read by led_update: a change halfway through a read is one 10 ms frame.
 static led_cfg_t led_cfg;
 static led_pres_t led_pres;                  // presence's colour and effect (LEDPRES), its own key "ledp"
 static volatile uint32_t pres_until_ms;      // PRES from the Pi: someone here until then, 0 = no
@@ -711,7 +713,7 @@ static void led_load(void) {
     size_t n = sizeof c;
     if (nvs_open("ackwave", NVS_READONLY, &h) == ESP_OK) {
         if (nvs_get_blob(h, "led", &c, &n) == ESP_OK && n == sizeof c && c.mode <= LED_MODE_OFF &&
-            c.pattern <= LED_PAT_BLINK && c.bright >= 1)
+            c.pattern < LED_PATS && c.bright >= 1)
             led_cfg = c;
         nvs_close(h);
     }
@@ -803,10 +805,22 @@ static void led_update(bool searching) {
     static live_breath_t shown_breath;       // its phase lives here
     shown_breath.rate = lb.rate; shown_breath.heard_ms = lb.heard_ms;
     int live = live_step(&shown_breath, now);
-    uint32_t c = led_pick_live(&led_cfg, &led_pres, pres, searching, led_cal, led_motion, ext_on(), led_strength,
+    static led_fx_t fx;                      // effects: faster with stronger movement, calm for presence
+    bool moving = led_motion || ext_on();
+    led_fx_step(&fx, now, moving ? led_fx_mhz(led_cfg.pattern, led_motion ? led_quick : 10) : led_fx_pres_mhz(&led_pres));
+    led_cfg_t look = led_fx(led_cfg, &fx, led_quick);
+    led_pres_t plook = led_fx_pres(led_pres, &fx);
+    uint32_t c = led_pick_live(&look, &plook, pres, searching, led_cal, led_motion, ext_on(), led_strength,
                                led_ended_ms, led_blip_ms, now, live);
     if (c != shown && led_rgb((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c))
-        shown = c;                           // else retry next poll
+        shown = c;                           // else retry next time
+}
+static void led_task(void *arg) {
+    (void)arg;
+    while (true) {
+        led_update(led_searching);
+        vTaskDelay(pdMS_TO_TICKS(10) ? pdMS_TO_TICKS(10) : 1);
+    }
 }
 
 // ---------------- Light output (OUT) ----------------
@@ -2311,7 +2325,7 @@ static void control_task(void *arg) {
         ota_ask_t oa;
         while (ota_ask_q && xQueueReceive(ota_ask_q, &oa, 0) == pdTRUE) ota_answer(&oa);
         ota_trial();
-        led_update(!my_ssid[0] && !aps.n); // no network chosen yet: yellow
+        led_searching = !my_ssid[0] && !aps.n; // no network chosen yet: yellow
         out_update();
 
         for (int n = node_count(&nodes); printed < n; printed++) {
@@ -2416,7 +2430,7 @@ static void control_task(void *arg) {
         now = now_ms();                    // the prints above can block
         if (need_scan || older_than(now, last_seen_ms, LOST_MS)) {  // silent hop
             need_scan = false;
-            led_update(true);
+            led_searching = true;
             int ch = sweep();
             printf("CHANNEL,%" PRId64 ",%d,%s\n", esp_timer_get_time(),
                    ch, ch ? "scan" : "lost");
@@ -2560,6 +2574,7 @@ static void print_task(void *arg) {
             md_max_scores(&det, p.ts, &ms, &ml);
             if (f > 0) {
                 float k = ms / (det.c.on_short * f), kl = ml / (det.c.on_long * f);
+                led_quick = k > 25 ? 250 : (uint8_t)(k * 10.0f);
                 k = (kl > k ? kl : k) * 10.0f;
                 led_strength = k > 255 ? 255 : k < 0 ? 0 : (uint8_t)k;
                 if (!det.motion && ms > det.c.on_short * f) led_blip_ms = clock_ms() | 1;
@@ -2787,6 +2802,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_csi_rx_cb(csi_cb, NULL));
     ESP_ERROR_CHECK(esp_wifi_set_csi(true));
 
+    if (led_ok) xTaskCreate(led_task, "led", 2560, NULL, 3, NULL);
     xTaskCreatePinnedToCore(control_task, "ch_ctrl", 4608, NULL, 6, NULL, WIFI_CORE);
     if (ord_tx_q) xTaskCreatePinnedToCore(ord_tx_task, "ord_tx", 2048, NULL, 7, NULL, WIFI_CORE);
 #if POKE_HZ > 0

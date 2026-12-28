@@ -41,7 +41,7 @@
         <ul id="radar-list" class="radar-list"></ul>
       </figure>
       <div>
-        <h2 class="sec">Sensors</h2>
+        <div class="sec-row"><h2 class="sec">Sensors</h2><button type="button" class="btn text tune-all">Adjust all</button></div>
         <div id="rooms" class="rooms"></div>
         <p id="now-empty" class="empty" hidden>No boards yet. <a href="#setup">Add one in Setup</a></p>
       </div>
@@ -81,7 +81,7 @@
     <h2 class="sec">Delivery</h2>
     <div class="card" id="phone-box"></div>
     <div class="card" id="plug-box"></div>
-    <p class="foot-links"><a href="index.html#/settings">Check-ins and board lights in the console</a></p>
+    <p class="foot-links"><a href="index.html#/settings">Check-ins in the console</a></p>
   </section>
 
   <section id="v-teach" class="view" hidden>
@@ -91,7 +91,8 @@
 
   <section id="v-setup" class="view" hidden>
     <h1>Setup</h1>
-    <h2 class="sec">Sensors</h2>
+    <div class="sec-row"><h2 class="sec">Sensors</h2><button type="button" class="btn text tune-all">Adjust all</button></div>
+    <p class="note">Sensitivity, lights and buzzers: for all of them, or tap Change for one.</p>
     <ul id="board-list" class="list"></ul>
     <h2 class="sec">Walk check</h2>
     <div class="card" id="walk-box"></div>
@@ -122,7 +123,7 @@
       <a href="index.html#/activity"><b>Activities</b><span>Every clip, per board</span></a>
       <a href="index.html#/graphs"><b>Live charts</b><span>Signal, breathing, scores</span></a>
       <a href="index.html#/links"><b>Links</b><span>Routers, devices, rates</span></a>
-      <a href="index.html#/settings"><b>All settings</b><span>Network, LED, wiring</span></a>
+      <a href="index.html#/settings"><b>All settings</b><span>Network, wiring, notifications</span></a>
     </nav>
     <p class="note">Sense only your own home, and tell the people who live there. It works through walls.</p>
   </section>
@@ -132,6 +133,7 @@
 <dialog id="ask" class="sheet ask"><form method="dialog"><h2 id="ask-title"></h2><p id="ask-text"></p><div class="btns end"><button value="no" class="btn ghost">Cancel</button><button value="yes" class="btn" id="ask-ok"></button></div></form></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="simple.js"></script>
+<script src="simple-tune.js"></script>
 <script src="simple-map.js"></script>
 <script src="simple-photo.js"></script>
 <script src="simple-house.js"></script>

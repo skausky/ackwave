@@ -169,3 +169,13 @@ input[type=range] { accent-color: var(--accent); width: 100%; }
 .map-box.full .map-in, .map-box.full .heat-key, .map-box.full .radar-list, .map-box.full #heat-mode { display: none; }
 .map-box.big .map-full:not([hidden]) { flex: 1; min-height: 0; } .map-box.big .map-full iframe { height: 100%; }
 .tof-out { white-space: pre-wrap; font-size: 12px; margin: 10px 0 0; }
+
+/* Sensitivity, light and buzzer (simple-tune.js) */
+.tune-s { display: flex; gap: 12px; align-items: center; min-height: 42px; } .tune-s input { flex: 1; min-width: 0; } .tune-s output { flex: none; width: 130px; font-size: 14px; color: var(--muted); }
+.tune-ends { display: flex; justify-content: space-between; margin: 0 142px 12px 0; }
+.tune-live { display: flex; gap: 12px; align-items: center; margin-top: 8px; font-size: 14px; } .tune-live span { flex: none; width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tune-bar { position: relative; flex: 1; height: 12px; border-radius: 6px; background: var(--raise); overflow: hidden; } .tune-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+.tune-bar b { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: var(--fg, currentColor); } .tune-bar.over i { background: var(--move); }
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.swatch { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--line); background: var(--c); cursor: pointer; } .swatch[aria-pressed=true] { outline: 3px solid var(--accent); outline-offset: 2px; }
+.field .swatches input[type=color] { width: 48px; height: 40px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: none; cursor: pointer; }

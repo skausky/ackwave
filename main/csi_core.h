@@ -700,9 +700,12 @@ static inline bool out_step(out_state_t *o, int mode, int off_after_s, bool moti
 // motion; off = never lit. The motion pattern: strength = brighter the
 // stronger, steady, pulse (a slow breath) or blink. bright scales every colour.
 enum { LED_MODE_STATUS = 0, LED_MODE_MOTION, LED_MODE_OFF };
-enum { LED_PAT_STRENGTH = 0, LED_PAT_STEADY, LED_PAT_PULSE, LED_PAT_BLINK };
+// ... and the effects (led_fx): speed, ping, heart, rainbow run faster the stronger the movement, heat
+// shows it as a colour, candle flickers. New ones go last: the number is saved and sent over the air.
+enum { LED_PAT_STRENGTH = 0, LED_PAT_STEADY, LED_PAT_PULSE, LED_PAT_BLINK,
+       LED_PAT_SPEED, LED_PAT_PING, LED_PAT_HEART, LED_PAT_HEAT, LED_PAT_RAINBOW, LED_PAT_CANDLE, LED_PATS };
 static const char *const LED_MODE_NAMES[] = {"status", "motion", "off"};
-static const char *const LED_PAT_NAMES[] = {"strength", "steady", "pulse", "blink"};
+static const char *const LED_PAT_NAMES[] = {"strength", "steady", "pulse", "blink", "speed", "ping", "heart", "heat", "rainbow", "candle"};
 typedef struct {
     uint8_t mode, pattern, bright;   // bright 1-255
     uint32_t rgb;                    // motion colour 0xRRGGBB
@@ -739,7 +742,7 @@ static inline int parse_led(const char *line, led_cfg_t *out) {
     while (*s >= '0' && *s <= '9' && digits < 4) { v = v * 10 + (*s++ - '0'); digits++; }
     if (!digits || v < 1 || v > 255 || *s++ != ',') return LED_BAD;
     n = strcspn(s, ",\r\n");
-    int p = led_name_index(s, n, LED_PAT_NAMES, 4);
+    int p = led_name_index(s, n, LED_PAT_NAMES, LED_PATS);
     if (p < 0 || s[n] != ',') return LED_BAD;
     s += n + 1;
     uint32_t rgb = 0;
@@ -841,8 +844,9 @@ static inline uint32_t led_pick(const led_cfg_t *c, bool searching, bool cal, bo
 // glow = dim steady (a quarter), steady, breathe (a slow 4 s swell, never dark),
 // blink = a short flash every 3 s,
 // live = swells at the breathing rate this board hears now; a dim glow while it hears none.
-enum { PRES_PAT_GLOW = 0, PRES_PAT_STEADY, PRES_PAT_BREATHE, PRES_PAT_BLINK, PRES_PAT_LIVE, PRES_PATS };
-static const char *const PRES_PAT_NAMES[] = {"glow", "steady", "breathe", "blink", "live"};
+enum { PRES_PAT_GLOW = 0, PRES_PAT_STEADY, PRES_PAT_BREATHE, PRES_PAT_BLINK, PRES_PAT_LIVE,
+       PRES_PAT_HEART, PRES_PAT_RAINBOW, PRES_PAT_CANDLE, PRES_PATS };
+static const char *const PRES_PAT_NAMES[] = {"glow", "steady", "breathe", "blink", "live", "heart", "rainbow", "candle"};
 typedef struct {
     uint8_t on, pattern, pad[2];
     uint32_t rgb;                    // presence colour 0xRRGGBB
@@ -947,6 +951,78 @@ static inline uint32_t led_pick_live(const led_cfg_t *c, const led_pres_t *p, bo
 static inline uint32_t led_pick_pres(const led_cfg_t *c, const led_pres_t *p, bool pres, bool searching, bool cal,
                                      bool motion, bool ext, int strength, uint32_t ended_ms, uint32_t blip_ms, uint32_t t_ms) {
     return led_pick_live(c, p, pres, searching, cal, motion, ext, strength, ended_ms, blip_ms, t_ms, -1);
+}
+
+// ---------- LED effects ----------
+// An effect becomes a steady look in the colour it has this moment, so led_pick's rules (what goes over
+// what, the brightness) stay the only ones. The phase is kept, so a new speed never makes it jump.
+// Off unless picked: "speed" flashes up to 20 times a second, and above 3 a flashing light can set
+// off a seizure in some people. The pages say so where it is picked.
+#define LED_FX_MIN_MHZ 600                   // thousandths of a cycle per second, at the threshold
+typedef struct { uint32_t step_ms, ph, seed, flame_ms; int flame; } led_fx_t;   // ph: millionths of a cycle
+
+static inline uint32_t rgb_scale(uint32_t rgb, int k) {               // k 0..1000
+    return ((rgb >> 16 & 0xff) * (uint32_t)k / 1000) << 16 | ((rgb >> 8 & 0xff) * (uint32_t)k / 1000) << 8 | (rgb & 0xff) * (uint32_t)k / 1000;
+}
+static inline uint32_t rgb_wheel(int h) {                             // 0..1535 around the colour circle
+    int s = h % 1536 / 256, f = h % 256;
+    static const uint8_t R[] = {2, 3, 0, 0, 1, 2}, G[] = {1, 2, 2, 3, 0, 0}, B[] = {0, 0, 1, 2, 2, 3};   // 0 off, 1 rising, 2 full, 3 falling
+    int v[] = {0, f, 255, 255 - f};
+    return (uint32_t)v[R[s]] << 16 | (uint32_t)v[G[s]] << 8 | (uint32_t)v[B[s]];
+}
+static inline int led_fx_mhz(int pattern, int strength) {             // score / threshold x10; fastest at 3x
+    int k = strength < 10 ? 10 : strength > 30 ? 30 : strength;
+    if (pattern == LED_PAT_SPEED) return 1000 + (20000 - 1000) * (k - 10) / 20;
+    int top = pattern == LED_PAT_PING ? 4000 : pattern == LED_PAT_HEART ? 2500 : 1000;
+    int low = pattern == LED_PAT_RAINBOW ? 100 : LED_FX_MIN_MHZ;
+    return low + (top - low) * (k - 10) / 20;
+}
+static inline void led_fx_step(led_fx_t *f, uint32_t now, int mhz) {
+    uint32_t dt = now - f->step_ms;
+    f->step_ms = now;
+    if (dt > 200) dt = 200;                  // the first step, or a stall
+    f->ph = (f->ph + dt * (uint32_t)mhz) % 1000000u;
+    if (now - f->flame_ms < 50) return;
+    f->flame_ms = now;
+    f->seed = f->seed * 1103515245u + 12345u;
+    int want = 450 + (int)(f->seed >> 16 & 0x7fff) % 551;                      // a flame: drifts to a new height each step
+    f->flame += (want - f->flame) / 4;
+}
+// Two beats, then rest: 0..1000 (one flash: it stays lit in between)
+static inline int led_heart(int p) {
+    int a = p < 150 ? 1000 - p * 4 : p < 300 ? 400 + (p - 150) * 3 : p < 500 ? 850 - (p - 300) * 4 : 50;
+    return a < 50 ? 50 : a;
+}
+// The motion look for led_pick
+static inline led_cfg_t led_fx(led_cfg_t c, const led_fx_t *f, int strength) {
+    if (c.pattern < LED_PAT_SPEED) return c;
+    int p = (int)(f->ph / 1000);             // 0..999
+    switch (c.pattern) {
+    case LED_PAT_SPEED: c.rgb = p < 500 ? c.rgb : 0; break;
+    case LED_PAT_PING: c.rgb = rgb_scale(c.rgb, p < 600 ? (600 - p) * (600 - p) / 360 : 0); break;
+    case LED_PAT_HEART: c.rgb = rgb_scale(c.rgb, led_heart(p)); break;
+    case LED_PAT_HEAT: {                     // blue at the threshold .. green .. orange at 3x
+        int k = strength < 10 ? 10 : strength > 30 ? 30 : strength;
+        c.rgb = rgb_wheel(1024 - (1024 - 100) * (k - 10) / 20);
+        break;
+    }
+    case LED_PAT_RAINBOW: c.rgb = rgb_wheel(p * 1536 / 1000); break;
+    case LED_PAT_CANDLE: c.rgb = rgb_scale(c.rgb, f->flame < 0 ? 0 : f->flame > 1000 ? 1000 : f->flame); break;
+    }
+    c.pattern = LED_PAT_STEADY;
+    return c;
+}
+#define PRES_FX_HEART_MHZ   500              // a calm pace (a look: it is not your heart rate)
+#define PRES_FX_RAINBOW_MHZ 100              // once around in 10 s
+static inline int led_fx_pres_mhz(const led_pres_t *p) { return p->pattern == PRES_PAT_RAINBOW ? PRES_FX_RAINBOW_MHZ : PRES_FX_HEART_MHZ; }
+static inline led_pres_t led_fx_pres(led_pres_t c, const led_fx_t *f) {      // half as bright as movement
+    if (c.pattern < PRES_PAT_HEART) return c;
+    int p = (int)(f->ph / 1000);
+    if (c.pattern == PRES_PAT_HEART) c.rgb = rgb_scale(c.rgb, led_heart(p) / 2);
+    else if (c.pattern == PRES_PAT_RAINBOW) c.rgb = rgb_scale(rgb_wheel(p * 1536 / 1000), 500);
+    else c.rgb = rgb_scale(c.rgb, (f->flame < 0 ? 0 : f->flame > 1000 ? 1000 : f->flame) / 2);
+    c.pattern = PRES_PAT_STEADY;
+    return c;
 }
 
 // True if the MAC is locally administered: phones' private / random addresses

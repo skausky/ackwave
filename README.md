@@ -373,7 +373,7 @@ OUT,<off|motion|on>,<off_after_s>,<on|off|none>   light output settings and stat
 NETWORK,<default|chosen|none|saved>,<name>   the network being watched, at boot and every 5 s
 LINK,<ts>,<weak|ok>,<acks/s>,<rssi>   router link quality changed (weak = no motion beeps)
 LED,<off|gpioN|error,...>
-LEDSET,<status|motion|off>,<1-255>,<strength|steady|pulse|blink>,<rrggbb>   LED settings: at boot, every 5 s and after each LEDSET command
+LEDSET,<status|motion|off>,<1-255>,<strength|steady|pulse|blink|speed|ping|heart|heat|rainbow|candle>,<rrggbb>   LED settings: at boot, every 5 s and after each LEDSET command
 BUTTON,<gpioN|error,gpioN|recalibrate|recalibrate,pc>
 PEER,<mac>,<rssi>,<hellos>,<age_ms>,<ch>,<same router 1|0>   other boards heard, every 5 s
 KEY,<fingerprint|none>   whether the board holds its key (never the key), every 5 s
@@ -427,6 +427,8 @@ LEDSET          report the LED settings
 LEDSET,<mode>,<bright>,<pattern>,<rrggbb>   change them (saved on the board): mode status
                 (everything), motion (only motion) or off; brightness 1-255; how motion
                 looks: strength (brighter = stronger), steady, pulse or blink; its colour
+                speed (a strobe, up to 20 flashes a second: not near anyone with photosensitive epilepsy),
+                ping, heart, heat, rainbow and candle follow the quick movement score
 LEDSET,default  back to the build's (status, LED_BRIGHT, strength, red)
 KEY,<32 hex>    this board's own key (saved; the dashboard sends it); KEY,clear forgets it; KEY reports it
 PEERKEY,<mac>,<32 hex>   the hub: another board's key (8 at most); PEERKEY,<mac>,clear; PEERKEY,clear

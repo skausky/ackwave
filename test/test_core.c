@@ -889,6 +889,52 @@ int main(void) {
             CHECK(led_pick(&d0, true, false, false, true, 0, 0, 0, 1000) == (uint32_t)(8 << 16 | 8 << 8));
             CHECK(led_pick(&d0, false, false, false, true, 0, 0, 950, 1000) != (uint32_t)(8 << 16 | 8));   // no blip flash over it
             CHECK(led_pick(&bl, false, false, false, true, 0, 0, 0, 500) == 0);                            // blinks too
+            // The effects: each parses, stays within the brightness, keeps led_pick's order, runs faster with strength
+            {
+                led_cfg_t e;
+                for (int p = LED_PAT_SPEED; p < LED_PATS; p++) {
+                    char ln[64];
+                    snprintf(ln, sizeof ln, "LEDSET,status,40,%s,ff6000", LED_PAT_NAMES[p]);
+                    CHECK(parse_led(ln, &e) == LED_SET && e.pattern == p);
+                    CHECK(led_fx_mhz(p, 30) > led_fx_mhz(p, 10) && led_fx_mhz(p, 99) == led_fx_mhz(p, 30) && led_fx_mhz(p, 0) == led_fx_mhz(p, 10));
+                    CHECK(led_fx_mhz(p, 255) <= 20000);
+                    led_fx_t f = {0};
+                    int flashes = 0, seen = 0; bool was = false;
+                    for (uint32_t t = 5000; t < 15000; t += 10) {        // 10 s at the board's own pace
+                        led_fx_step(&f, t, led_fx_mhz(p, 30));
+                        CHECK(f.ph < 1000000u);
+                        led_cfg_t l = led_fx(e, &f, 30);
+                        CHECK(l.pattern == LED_PAT_STEADY && l.bright == e.bright && l.mode == e.mode);
+                        uint32_t c = led_pick(&l, false, false, true, false, 30, 0, 0, t);
+                        CHECK((c >> 16) <= 40 && (c >> 8 & 0xff) <= 40 && (c & 0xff) <= 40);
+                        CHECK(led_pick(&l, false, false, false, false, 0, 0, 0, t) == 0);      // still: dark
+                        CHECK(led_pick(&l, true, false, true, false, 30, 0, 0, t) == (uint32_t)(8 << 16 | 8 << 8));   // looking for the router stays on top
+                        bool on = c != 0;
+                        flashes += on && !was; was = on; seen += on;
+                    }
+                    CHECK(seen > 0);
+                    if (p == LED_PAT_SPEED) CHECK(flashes >= 195 && flashes <= 201);
+                    if (p == LED_PAT_HEART || p == LED_PAT_HEAT || p == LED_PAT_RAINBOW || p == LED_PAT_CANDLE) CHECK(seen == 1000);   // never dark
+                }
+                CHECK(parse_led("LEDSET,status,40,strobe,ff6000", &e) == LED_BAD);
+                led_fx_t f = {0};
+                led_cfg_t h = { LED_MODE_STATUS, LED_PAT_HEAT, 255, 0 }, old = { LED_MODE_STATUS, LED_PAT_PULSE, 40, 0x123456 };
+                CHECK(led_fx(h, &f, 10).rgb == 0x0000ff);                                        // just over: blue
+                CHECK(led_fx(h, &f, 30).rgb >> 16 == 255 && (led_fx(h, &f, 30).rgb & 0xff) == 0); // strong: orange, no blue
+                led_cfg_t same = led_fx(old, &f, 30);
+                CHECK(same.pattern == old.pattern && same.rgb == old.rgb);                       // the older looks: untouched
+                for (int i = 0; i < 1536; i++) CHECK(rgb_wheel(i) != 0);
+                CHECK(rgb_wheel(0) == 0xff0000 && rgb_wheel(512) == 0x00ff00 && rgb_wheel(1024) == 0x0000ff && rgb_wheel(1536) == rgb_wheel(0));
+                led_pres_t pr;
+                for (int p = 0; p < PRES_PATS; p++) {
+                    char ln[64];
+                    snprintf(ln, sizeof ln, "LEDPRES,%s,00ff50", PRES_PAT_NAMES[p]);
+                    CHECK(parse_ledpres(ln, &pr) == LED_SET && pr.pattern == p);
+                    led_pres_t q = led_fx_pres(pr, &f);
+                    CHECK(p < PRES_PAT_HEART ? q.pattern == p && q.rgb == pr.rgb : q.pattern == PRES_PAT_STEADY && q.on);
+                }
+            }
+
             // The BOOT button: short press on release; a 5 s hold resets settings once
             btn_t bt = {0};
             CHECK(btn_step(&bt, true, 50) == BTN_NONE && btn_step(&bt, false, 50) == BTN_NONE);   // a bounce

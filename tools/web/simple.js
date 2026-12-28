@@ -19,7 +19,8 @@
   // ---------- talking to the Pi ----------
   let toastT = 0;
   function toast(text, bad) {
-    const t = $('#toast');
+    const t = $('#toast'), top = [...document.querySelectorAll('dialog[open]')].pop() || document.body;
+    if (t.parentNode !== top) top.append(t);            // an open sheet covers the page: say it in there
     t.textContent = text; t.classList.toggle('bad', !!bad); t.classList.add('show');
     clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), bad ? 6000 : 3200);
   }
@@ -271,7 +272,7 @@
   function boardSheet(key) {
     const s = now().find((x) => x.key === key), to = key === 'hub' ? {} : { board: key.slice(4) };
     if (!s) return;
-    const mac = key === 'hub' ? slow.hub_board && slow.hub_board.mac : key.slice(4), c = boardCfg(key);
+    const mac = key === 'hub' ? slow.hub_board && slow.hub_board.mac : key.slice(4);
     const kv = el('dl', { className: 'kv' });
     const live = () => {
       const b = (slow.bstates || []).find((x) => x.key === key) || {}, n = now().find((x) => x.key === key) || s;
@@ -285,23 +286,13 @@
     const nm = el('input', { type: 'text', value: s.name, maxLength: 24, aria: { label: 'Name' } });
     const saveName = async () => { if (mac && await cmd({ cmd: 'board_name', mac, name: nm.value.trim() })) $('#sheet-body h2').textContent = nm.value.trim() || s.name; };
     nm.onkeydown = (e) => { if (e.key === 'Enter') saveName(); };
-    const so = c.sound || { mode: 'off', vol: 10, hz: 2700 }, le = c.led || { mode: 'status', bright: 40, pattern: 'strength', color: '#ff0000' };
-    const sound = (x) => cmd({ cmd: 'sound', ...to, mode: so.mode, vol: so.vol, hz: so.hz, ...x }).then((ok) => { if (ok) Object.assign(so, x); return ok; });
-    const led = (x) => cmd({ cmd: 'led', ...to, mode: le.mode, bright: le.bright, pattern: le.pattern, color: le.color, ...x }).then((ok) => { if (ok) Object.assign(le, x); return ok; });
-    const vol = el('input', { type: 'range', min: 1, max: 50, value: so.vol, aria: { label: 'Volume' }, onchange: (e) => sound({ vol: +e.target.value }) });
-    const br = el('input', { type: 'range', min: 1, max: 255, value: le.bright, aria: { label: 'Brightness' }, onchange: (e) => led({ bright: +e.target.value }) });
+    const [tune, tuneLive] = window.SimpleTune.panel([key]);
     sheet(s.name, [kv,
       field('Name', el('div', { className: 'row' }, nm, el('button', { type: 'button', className: 'btn ghost', textContent: 'Save', onclick: saveName }))),
-      field('Sensitivity', chips([['default', 'Recommended'], [140, 'High'], [160, 'Medium'], [180, 'Low']], c.sens, (v) => cmd({ cmd: 'sens', ...to, x100: v }), 'Sensitivity')),
-      ...(c.buzzer === false ? [el('p', { className: 'note', style: 'margin-top:14px', textContent: 'This board has no buzzer wired.' })] : [
-        field('Its own sound on movement', chips([['off', 'Off'], ['beep', 'Beeps'], ['alarm', 'Alarm']], c.sound ? so.mode : null, (v) => sound({ mode: v }), 'Sound')),
-        ...(c.held ? [el('p', { className: 'note', textContent: 'Saved, but quiet for now: buzzers are muted or in quiet hours.' })] : []),
-        field('Volume', el('div', { className: 'row' }, vol, el('button', { type: 'button', className: 'btn ghost', textContent: 'Try', onclick: () => cmd({ cmd: 'sound', ...to, test: true }) })))]),
-      field('Light', chips([['status', 'Status'], ['motion', 'Movement only'], ['off', 'Off']], c.led ? le.mode : null, (v) => led({ mode: v }), 'Light')),
-      field('Brightness', br),
+      ...tune,
       el('div', { className: 'btns', style: 'margin-top:20px' },
         el('button', { type: 'button', className: 'btn ghost', textContent: 'Recalibrate', onclick: async () => { if (await ask(`Recalibrate ${s.name}?`, 'Step away from it for 5 seconds while it measures the quiet level again.', 'Recalibrate')) cmd({ cmd: 'cal', ...to }); } }),
-        el('button', { type: 'button', className: 'btn ghost', textContent: 'Restart', onclick: async () => { if (await ask(`Restart ${s.name}?`, 'It stops sensing for about 15 seconds. Its settings stay.', 'Restart')) cmd({ cmd: 'restart', ...to }); } }))], live);
+        el('button', { type: 'button', className: 'btn ghost', textContent: 'Restart', onclick: async () => { if (await ask(`Restart ${s.name}?`, 'It stops sensing for about 15 seconds. Its settings stay.', 'Restart')) cmd({ cmd: 'restart', ...to }); } }))], () => { live(); tuneLive(); });
   }
 
   // ---------- History ----------
@@ -397,6 +388,7 @@
         field('Opens first on this device', chips([['simple', 'This app'], ['full', 'The console']], T.first(), (v) => { T.setFirst(v); toast(v === 'full' ? 'The console opens first on this device' : 'This app opens first on this device'); }, 'Opens first')));
     }
   }
+  for (const b of document.querySelectorAll('.tune-all')) b.onclick = () => window.SimpleTune.open();
   $('#map-house').onclick = () => window.SimpleHouse.open();
   $('#map-photo').onclick = () => window.SimplePhoto.open();
   $('#wifi-scan').onclick = () => cmd({ cmd: 'scan' });
@@ -430,7 +422,7 @@
 
   // ---------- screens ----------
   const VIEWS = ['now', 'history', 'alerts', 'teach', 'setup'];
-  function curView() { const v = (location.hash || '#now').slice(1); return v === 'today' ? 'history' : VIEWS.includes(v) ? v : 'now'; }
+  function curView() { const v = (location.hash || '#now').slice(1); return v === 'today' ? 'history' : v === 'tune' ? 'setup' : VIEWS.includes(v) ? v : 'now'; }
   function view() {
     const v = curView();
     for (const s of VIEWS) $(`#v-${s}`).hidden = s !== v;
@@ -445,9 +437,10 @@
     if (v === 'now') renderNow();
     else if (v === 'history') renderHistory();
     else if (v === 'alerts') { if (window.SimpleAlerts) window.SimpleAlerts.render(); } else if (v === 'teach') { if (window.SimpleTeach) window.SimpleTeach.render(); } else renderSetup();
+    if (location.hash === '#tune' && now().length) { history.replaceState(null, '', '#setup'); window.SimpleTune.open(); }   // the console's link to it
     if (sheetLive && $('#sheet').open) sheetLive();
   }
-  window.Ack = { $, el, cmd, ask, toast, get, sheet, closeSheet, chips, many, toggle, field, changed, clock, dur, ago, list, cap, now, nameOf, ends, endName, render,
+  window.Ack = { $, el, cmd, ask, toast, get, sheet, closeSheet, chips, many, toggle, field, changed, clock, dur, ago, list, cap, now, nameOf, ends, endName, render, boardCfg,
     get slow() { return slow; }, get header() { return header; }, get at() { return seenAt; } };
   window.AckSimple = { whereNow, whereThen };           // for tests
   window.addEventListener('hashchange', view);
