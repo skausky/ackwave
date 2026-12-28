@@ -82,7 +82,7 @@ BRIEF_S = 2.0                                   # as record.py: shorter = brief 
 SOUND_MODES = ('off', 'beep', 'alarm')                 # the board's buzzer modes (SOUND)
 LED_MODES = ('status', 'motion', 'off')                # LEDSET: what the board's LED shows
 LED_PATTERNS = ('strength', 'steady', 'pulse', 'blink')  # how motion looks on it
-PRES_PATTERNS = ('glow', 'steady', 'breathe', 'blink')    # LEDPRES: how presence looks on it
+PRES_PATTERNS = ('glow', 'steady', 'breathe', 'blink', 'live')    # LEDPRES: how presence looks on it
 SENS_RANGE = (110, 300)                                # long threshold x100 the board accepts (SENS)
 COLORS = ['#4ea8ff', '#ffb547', '#b48cff', '#5fd4d0', '#ff7eb6', '#c3e88d', '#f78c6c', '#89ddff']
 

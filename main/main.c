@@ -664,6 +664,8 @@ static volatile uint32_t led_ended_ms;       // when motion last ended, 0 = neve
 static led_cfg_t led_cfg;
 static led_pres_t led_pres;                  // presence's colour and effect (LEDPRES), its own key "ledp"
 static volatile uint32_t pres_until_ms;      // PRES from the Pi: someone here until then, 0 = no
+static live_breath_t led_breath;             // the breath the "live" look follows
+static portMUX_TYPE breath_mux = portMUX_INITIALIZER_UNLOCKED;   // print_task hears it, control_task shows it
 
 static void led_pres_load(void) {
     memset(&led_pres, 0, sizeof led_pres);
@@ -671,7 +673,7 @@ static void led_pres_load(void) {
     led_pres_t c;
     size_t n = sizeof c;
     if (nvs_open("ackwave", NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_blob(h, "ledp", &c, &n) == ESP_OK && n == sizeof c && c.pattern <= PRES_PAT_BLINK)
+        if (nvs_get_blob(h, "ledp", &c, &n) == ESP_OK && n == sizeof c && c.pattern < PRES_PATS)
             led_pres = c;
         nvs_close(h);
     }
@@ -775,8 +777,14 @@ static void led_update(bool searching) {
     if (!led_ok) return;
     uint32_t now = clock_ms(), pu = pres_until_ms;
     bool pres = pu && (int32_t)(pu - now) > 0;
-    uint32_t c = led_pick_pres(&led_cfg, &led_pres, pres, searching, led_cal, led_motion, ext_on(), led_strength,
-                               led_ended_ms, led_blip_ms, now);
+    taskENTER_CRITICAL(&breath_mux);
+    live_breath_t lb = led_breath;           // the float work outside the lock
+    taskEXIT_CRITICAL(&breath_mux);
+    static live_breath_t shown_breath;       // its phase lives here
+    shown_breath.rate = lb.rate; shown_breath.heard_ms = lb.heard_ms;
+    int live = live_step(&shown_breath, now);
+    uint32_t c = led_pick_live(&led_cfg, &led_pres, pres, searching, led_cal, led_motion, ext_on(), led_strength,
+                               led_ended_ms, led_blip_ms, now, live);
     if (c != shown && led_rgb((uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c))
         shown = c;                           // else retry next poll
 }
@@ -2138,6 +2146,13 @@ static void print_task(void *arg) {
             float am[N_SC];
             if (lltf_amplitudes(p.buf, p.len, am) && br_feed(&br, p.ts, am)) {
                 float pr = br.prom > 255.0f ? 255.0f : br.prom;
+                live_breath_t lb = led_breath;       // only this task writes it
+                uint32_t lnow = clock_ms();
+                if (lb.rate > 0 && lnow - lb.heard_ms > LIVE_HOLD_MS) lb.rate = 0;   // ended: only a clear one starts it again
+                live_heard(&lb, br.level == BR_CLEAR, br.level == BR_POSSIBLE, br.rate, lnow);
+                taskENTER_CRITICAL(&breath_mux);
+                led_breath = lb;
+                taskEXIT_CRITICAL(&breath_mux);
                 taskENTER_CRITICAL(&seen_mux);
                 my_breath.has_breath = true;
                 my_breath.br_level = (uint8_t)br.level;

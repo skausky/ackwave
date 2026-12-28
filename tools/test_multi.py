@@ -353,6 +353,8 @@ def presence_leds():
     d._pres_led_step(2000.0)
     d._flush()
     assert f'PRES,{web.PRES_HOLD_S}' in sent, sent
+    d.feed('LEDPRES,live,00a0ff\n')
+    assert d.s.ledpres == dict(on=True, pattern='live', color='#00a0ff')
     d.feed('LEDPRES,off\n')
     assert d.s.ledpres == dict(on=False) and 'hub' not in d._pres_leds()
     sent.clear()

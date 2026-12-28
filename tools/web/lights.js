@@ -1,12 +1,13 @@
 // Board lights (Settings): each board's LED, motion in one colour and effect,
 // presence (someone here, not moving) in another, on the boards you pick.
 // Motion is the board's own LEDSET; presence is LEDPRES on the board, lit while
-// the Pi says someone is here (PRES, presence.py). Both are saved on the board.
+// the Pi says someone is here (PRES, presence.py). 'live' swells at the breathing
+// rate the board itself hears; a dim glow while it hears none. Both are saved on the board.
 (function () {
   'use strict';
   const MOTION_LOOKS = [['strength', 'Stronger = brighter'], ['steady', 'Steady'], ['pulse', 'Pulse'], ['blink', 'Blink']];
-  const PRES_LOOKS = [['breathe', 'Slow breathe'], ['glow', 'Dim glow'], ['steady', 'Steady'], ['blink', 'Short blink']];
-  const PRES_DEFAULT = { pattern: 'breathe', color: '#00a0ff' };
+  const PRES_LOOKS = [['live', 'Live breathing'], ['breathe', 'Slow breathe'], ['glow', 'Dim glow'], ['steady', 'Steady'], ['blink', 'Short blink']];
+  const PRES_DEFAULT = { pattern: 'live', color: '#00a0ff' };
 
   const parseLed = (line) => {
     const m = /^LEDSET,(status|motion|off),(\d+),(\w+),([0-9a-fA-F]{6})$/.exec(line || '');

@@ -827,6 +827,37 @@ int main(void) {
                                   "LEDPRES,glow,0gff00", "LEDPRESX", "LEDSET,glow,00ff00", "LEDPRES,offx"};
             for (size_t i = 0; i < sizeof pbad / sizeof *pbad; i++) CHECK(parse_ledpres(pbad[i], &lp) == LED_BAD);
             CHECK(memcmp(&lp, &lpk, sizeof lp) == 0);
+            CHECK(parse_ledpres("LEDPRES,live,00a0ff", &lp) == LED_SET && lp.pattern == PRES_PAT_LIVE);
+            {   // live: the LED swells at the rate heard, and only when one is
+                led_cfg_t dl = led_cfg_default(40);
+                led_pres_t g = { 1, PRES_PAT_LIVE, {0, 0}, 0x00ff00 };
+#define LIVE_PX(l) led_pick_live(&dl, &g, true, false, false, false, false, 0, 0, 0, 1000, l)
+                CHECK(LIVE_PX(-1) == 6u << 8 && LIVE_PX(0) == 4u << 8 && LIVE_PX(1000) == 40u << 8);
+                dl.bright = 3;                                  // a very dim LED: still a swell
+                CHECK(LIVE_PX(-1) == 1u << 8 && LIVE_PX(0) == 0 && LIVE_PX(500) == 2u << 8 && LIVE_PX(1000) == 3u << 8);
+                dl.bright = 40;
+                CHECK(led_pick_live(&dl, &g, true, false, false, true, false, 30, 0, 0, 1000, 500) == 40u << 16);   // motion over it
+                live_breath_t v = {0};
+                uint32_t t = 0xFFFFF000u;                       // over the clock's wrap
+                live_heard(&v, false, true, 15, t);
+                CHECK(live_step(&v, t) == -1);                  // a possible one doesn't start it
+                for (int r = 0; r < 2; r++) {                   // 15 then 20 a minute: that many peaks in 60 s
+                    float rate = r ? 20 : 15;
+                    int peaks = 0, a = 0, b = 0, jump = 0;
+                    for (int i = 0; i < 3000; i++, t += 20) {
+                        if (i % 100 == 0) live_heard(&v, true, false, rate, t);
+                        int l = live_step(&v, t);
+                        CHECK(l >= 0 && l <= 1000);
+                        if (b > a && b >= l && b > 900) peaks++;
+                        if (i > 1 && abs(l - b) > jump) jump = abs(l - b);
+                        a = b; b = l;
+                    }
+                    CHECK(peaks >= (int)rate - 1 && peaks <= (int)rate + 1 && jump < 40);
+                }
+                live_heard(&v, false, true, 30, t); CHECK(v.rate == 20);     // a possible one far off: not it
+                live_heard(&v, false, true, 21, t); CHECK(v.rate == 21);     // near: keeps it
+                CHECK(live_step(&v, t + LIVE_HOLD_MS) >= 0 && live_step(&v, t + LIVE_HOLD_MS + 20) == -1);
+            }
             CHECK(parse_pres("PRES,0") == 0 && parse_pres("PRES,120\r\n") == 120 && parse_pres("PRES,3600") == 3600);
             CHECK(parse_pres("PRES,3601") == -1 && parse_pres("PRES,") == -1 && parse_pres("PRES,1x") == -1 &&
                   parse_pres("PRES") == -1 && parse_pres("PRESX,1") == -1 && parse_pres("PRES,-1") == -1);

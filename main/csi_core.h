@@ -839,9 +839,10 @@ static inline uint32_t led_pick(const led_cfg_t *c, bool searching, bool cal, bo
 // (LEDPRES), shown while the Pi's PRES,<secs> lasts. Below motion, a device
 // link's motion, looking for the router and calibrating; above the amber fade.
 // glow = dim steady (a quarter), steady, breathe (a slow 4 s swell, never dark),
-// blink = a short flash every 3 s.
-enum { PRES_PAT_GLOW = 0, PRES_PAT_STEADY, PRES_PAT_BREATHE, PRES_PAT_BLINK };
-static const char *const PRES_PAT_NAMES[] = {"glow", "steady", "breathe", "blink"};
+// blink = a short flash every 3 s,
+// live = swells at the breathing rate this board hears now; a dim glow while it hears none.
+enum { PRES_PAT_GLOW = 0, PRES_PAT_STEADY, PRES_PAT_BREATHE, PRES_PAT_BLINK, PRES_PAT_LIVE, PRES_PATS };
+static const char *const PRES_PAT_NAMES[] = {"glow", "steady", "breathe", "blink", "live"};
 typedef struct {
     uint8_t on, pattern, pad[2];
     uint32_t rgb;                    // presence colour 0xRRGGBB
@@ -857,7 +858,7 @@ static inline int parse_ledpres(const char *line, led_pres_t *out) {
     if (*s++ != ',') return LED_BAD;
     if ((strncmp(s, "off", 3) == 0 && LP_END(s[3])) || (strncmp(s, "default", 7) == 0 && LP_END(s[7]))) return LED_DEFAULT;
     size_t n = strcspn(s, ",\r\n");
-    int p = led_name_index(s, n, PRES_PAT_NAMES, 4);
+    int p = led_name_index(s, n, PRES_PAT_NAMES, PRES_PATS);
     if (p < 0 || s[n] != ',') return LED_BAD;
     s += n + 1;
     uint32_t rgb = 0;
@@ -885,10 +886,41 @@ static inline int parse_pres(const char *line) {
     return v;
 }
 
+// The breath the LED follows (PRES_PAT_LIVE). A clear reading starts it; a possible
+// one near the same rate keeps it; without either it ends after LIVE_HOLD_MS (readings
+// come every 2 s, and one miss is common). It follows the rate, not each single breath:
+// a reading covers the last 40 s.
+#define LIVE_HOLD_MS 15000
+#define LIVE_NEAR    3.0f            // /min
+typedef struct {
+    float    rate;                   // /min, 0 = none heard
+    uint32_t heard_ms, step_ms;
+    float    ph;                     // where in the breath, 0..1: a new rate changes its speed, never jumps
+} live_breath_t;
+
+static inline void live_heard(live_breath_t *v, bool clear, bool possible, float rate, uint32_t now) {
+    if (rate <= 0 || !(clear || (possible && v->rate > 0 && fabsf(rate - v->rate) <= LIVE_NEAR))) return;
+    v->rate = rate;
+    v->heard_ms = now;
+}
+
+// Its brightness now, 0..1000 (0 = breathed out), or -1: no breathing heard
+static inline int live_step(live_breath_t *v, uint32_t now) {
+    uint32_t dt = now - v->step_ms;
+    v->step_ms = now;
+    if (v->rate > 0 && (int32_t)(now - v->heard_ms) > LIVE_HOLD_MS) v->rate = 0;
+    if (v->rate <= 0) { v->ph = 0; return -1; }
+    if (dt > 1000) dt = 1000;        // the first step, or a stall
+    v->ph += v->rate / 60000.0f * (float)dt;
+    v->ph -= floorf(v->ph);
+    return (int)(500.0f - 500.0f * cosf(2.0f * (float)M_PI * v->ph) + 0.5f);
+}
+
 // The LED with presence: led_pick, unless presence shows (it is on, someone is
-// here, nothing above it: motion, a device link's motion, looking, calibrating)
-static inline uint32_t led_pick_pres(const led_cfg_t *c, const led_pres_t *p, bool pres, bool searching, bool cal,
-                                     bool motion, bool ext, int strength, uint32_t ended_ms, uint32_t blip_ms, uint32_t t_ms) {
+// here, nothing above it: motion, a device link's motion, looking, calibrating).
+// live: live_step's answer, for PRES_PAT_LIVE
+static inline uint32_t led_pick_live(const led_cfg_t *c, const led_pres_t *p, bool pres, bool searching, bool cal,
+                                     bool motion, bool ext, int strength, uint32_t ended_ms, uint32_t blip_ms, uint32_t t_ms, int live) {
     bool status = c->mode == LED_MODE_STATUS;
     if (c->mode == LED_MODE_OFF || !p || !p->on || !pres || motion || ext || (status && (searching || cal)))
         return led_pick(c, searching, cal, motion, ext, strength, ended_ms, blip_ms, t_ms);
@@ -900,6 +932,9 @@ static inline uint32_t led_pick_pres(const led_cfg_t *c, const led_pres_t *p, bo
         lvl = B / 8 + (int)((B / 2 - B / 8) * tri / 2000);
         if (lvl < 1) lvl = 1;
     } else if (p->pattern == PRES_PAT_BLINK) lvl = (t_ms % 3000) < 150 ? B : 0;
+    else if (p->pattern == PRES_PAT_LIVE) {              // B/10 .. B with the breath; B/6 steady: here, none heard
+        lvl = live < 0 ? (B / 6 ? B / 6 : 1) : B / 10 + ((B - B / 10) * live + 500) / 1000;   // a dim LED (B < 10): down to dark, else no swell shows
+    }
     else lvl = B;
     uint32_t rgb = p->rgb;
     int r = (int)((rgb >> 16) & 0xff) * lvl / 255, g = (int)((rgb >> 8) & 0xff) * lvl / 255, b = (int)(rgb & 0xff) * lvl / 255;
@@ -907,6 +942,11 @@ static inline uint32_t led_pick_pres(const led_cfg_t *c, const led_pres_t *p, bo
         r = (rgb >> 16) & 0xff ? 1 : 0; g = (rgb >> 8) & 0xff ? 1 : 0; b = rgb & 0xff ? 1 : 0;
     }
     return (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+}
+
+static inline uint32_t led_pick_pres(const led_cfg_t *c, const led_pres_t *p, bool pres, bool searching, bool cal,
+                                     bool motion, bool ext, int strength, uint32_t ended_ms, uint32_t blip_ms, uint32_t t_ms) {
+    return led_pick_live(c, p, pres, searching, cal, motion, ext, strength, ended_ms, blip_ms, t_ms, -1);
 }
 
 // True if the MAC is locally administered: phones' private / random addresses
