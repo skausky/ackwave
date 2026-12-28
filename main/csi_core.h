@@ -1743,7 +1743,7 @@ static inline bool is_ack_to(const uint8_t *f, int len, const uint8_t me[6]) {
 // part below: bits 25..30 of its third word count 0..39 in each one, 40 MHz, 25 ns (found here on
 // 2026-12-27: over 600 pokes it runs evenly 0..39 and explains 2/3 of the stamp's jitter; the
 // ESP32-C3 has one too, Tschirschnitz et al., WiSec 2026). Everything below is in those ticks.
-// A weak poke is sometimes stamped late, a tail that pulls an average: each pair's whole
+// Over a weak link part of the times are off, a tail that pulls an average: each pair's whole
 // spread is kept (TOF_BINS), so how to read it is the Pi's choice.
 #define TOF_TICKS    40                       // a microsecond
 #define TOF_MAX      40                       // pairs (poker, target) one board times

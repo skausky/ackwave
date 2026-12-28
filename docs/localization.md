@@ -114,8 +114,9 @@ send their totals to the hub in their reports. The card first says how well the 
 their spots on the map. Under 2 m: worth using for placement. The S3's radio header holds a finer clock
 than the documented microsecond, found here on 2026-12-27: bits 25 to 30 of its third word count 0..39 in each
 one (40 MHz, 25 ns). It takes a router's times from 286 ns of scatter to 115 ns (the ESP32-C3 has one too:
-Tschirschnitz et al., WiSec 2026). Each pair's whole spread of times is kept, not only its average: a weak poke
-is sometimes stamped late, and errors on this chip lean one way (Rösler et al., HopFTM, 2025).
+Tschirschnitz et al., WiSec 2026). Each pair's whole spread of times is kept, not only its average: over a weak link
+part of the answers read early or late (20 m of path in the average, about 7 m in the peak, seen here), and errors on this
+chip lean one way (Rösler et al., HopFTM, 2025).
 When the check holds,
 the spots go into the automatic placement (never over one you placed, and only until a board is moved).
 The totals are kept in `tof.log` next to map.json: `python3 tools/tof.py tof.log --map map.json --hub <the hub's MAC>` works them out again.
