@@ -289,7 +289,8 @@ window.AckMap = (() => {
   // (another network's, for when you switch back).
   const isThing = (n) => !!n && n !== HUB && !n.board && !!n.key && n.key !== 'light' && !/^(hub$|sat:|old:)/.test(n.key);
   const byHand = (n) => !!(n.placed || n.hint);
-  const ofNet = (key) => isThing({ key }) && (targetRouter(key) || !!hearings[key] || radio.some((r) => (r.node || r.key) === key));
+  // (one the Pi knows from another network stays in that network's house: located[key].elsewhere)
+  const ofNet = (key) => isThing({ key }) && !(located[key] && located[key].elsewhere) && (targetRouter(key) || !!hearings[key] || radio.some((r) => (r.node || r.key) === key));
   // A first guess, pulled inside the house (a little off its walls) until its signals say more
   function inHouse(x, y) {
     const z = houseZone();

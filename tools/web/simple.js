@@ -164,6 +164,30 @@
     return el('li', {}, el('time', { textContent: clock(e.t0) }), el('b', { textContent: nameOf(e.key) === e.key ? e.name : nameOf(e.key) }),
       el('span', { className: 'd', textContent: e.live ? 'now' : dur(e.t1 - e.t0) }), w ? el('div', { className: 'w', textContent: cap(w) }) : null);
   }
+  // A house full of movement is hundreds of short stretches. Less than GAP_S apart they are one visit:
+  // when, for how long, and which sensors saw most of it. A tap opens the stretches.
+  const GAP_S = 300, openV = new Set();
+  function visitsOf(evs) {
+    const out = [];
+    for (const e of evs) {                              // newest first
+      const g = out[out.length - 1];
+      if (g && g.t0 - e.t1 <= GAP_S) { g.evs.push(e); g.t0 = Math.min(g.t0, e.t0); g.t1 = Math.max(g.t1, e.t1); g.live = g.live || e.live; } else out.push({ t0: e.t0, t1: e.t1, live: e.live, evs: [e] });
+    }
+    return out;
+  }
+  const evName = (e) => (nameOf(e.key) === e.key ? e.name : nameOf(e.key));
+  function visitRow(g) {
+    if (g.evs.length === 1) return evRow(g.evs[0]);
+    const by = new Map(), at = new Map();
+    for (const e of g.evs) { const s = e.t1 - e.t0, w = e.live ? null : whereThen(e); by.set(evName(e), (by.get(evName(e)) || 0) + s); if (w) at.set(w, (at.get(w) || 0) + s); }
+    const top = [...by].sort((a, b) => b[1] - a[1]).map(([n]) => n), near = [...at].sort((a, b) => b[1] - a[1])[0];
+    const id = Math.round(g.evs[g.evs.length - 1].t0), d = el('details', { open: openV.has(id) },
+      el('summary', {}, el('time', { textContent: clock(g.t0) }), el('b', { textContent: list(top.slice(0, 3)) + (top.length > 3 ? ` +${top.length - 3}` : '') }), el('span', { className: 'd', textContent: g.live ? 'now' : dur(g.t1 - g.t0) }),
+        el('div', { className: 'w', textContent: [g.live ? null : `Until ${clock(g.t1)}`, near && `mostly ${near[0]}`].filter(Boolean).join(', ').replace(/^m/, 'M') || `${g.evs.length} movements` })),
+      el('ol', { className: 'events' }, ...g.evs.slice(0, 60).map(evRow), g.evs.length > 60 ? el('li', { className: 'empty', textContent: `And ${g.evs.length - 60} more` }) : null));
+    d.ontoggle = () => { if (d.open) openV.add(id); else openV.delete(id); };
+    return el('li', { className: 'visit' }, d);
+  }
   const sigs = {};
   const changed = (k, v) => { const s = JSON.stringify(v); if (sigs[k] === s) return false; sigs[k] = s; return true; };
 
@@ -181,7 +205,7 @@
         word = here.length ? 'Probably someone, still' : 'All quiet'; cls = here.length ? 'here' : 'quiet';
         const br = here.map((s) => [s, breathOf(s)]).filter(([, b]) => b);
         const lost = ss.filter((s) => s.state === 'gone').map((s) => s.name);
-        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, br.length ? cap(br.map(([s, b]) => `${b.text}, ${lineOf(s)}`).join('; ')) : null, roomNow(), last ? `Last movement ${ago(last.t1)}, seen by ${last.name}` : null, lost.length ? `${list(lost)} not heard` : null].filter(Boolean).join(' · ');
+        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, br.length ? cap(br.map(([s, b]) => `${b.text} at ${s.name}`).join('; ')) : null, roomNow(), last ? `Last movement ${ago(last.t1)}, seen by ${last.name}` : null, lost.length ? `${list(lost)} not heard` : null].filter(Boolean).join(' · ');
       }
     }
     if (changed('hero', [word, sub, cls])) { $('#hero').className = `hero ${cls}`; $('#hero-word').textContent = word; $('#hero-sub').textContent = sub; }
@@ -197,8 +221,8 @@
       const st = STATES[s.state] || [s.word, 'off'], act = s.state === 'gone' ? null : actOf(s.key), prev = all.find((e) => e.key === s.key && !e.live);
       const note = s.state === 'moving' ? cap(whereNow(s.key, s.name) || linesNow(s)) || `Since ${clock(s.since)}` : s.state === 'gone' ? 'Check that it has power' : s.state === 'weak' ? 'Move it closer to the router'
         : s.state === 'calibrating' ? 'Leave the room for 10 seconds' : prev ? `Last movement ${ago(prev.t1)}${whereThen(prev) ? `, ${whereThen(prev)}` : ''}` : loaded ? 'No movement today' : 'Loading today…';
-      const br = breathOf(s);
-      return [s.key, s.name, st[0], st[1], [act, br && cap(`${br.text}, ${lineOf(s)}`), note].filter(Boolean).join(' · ')];
+      const br = breathOf(s);                           // (a rhythm without anyone confirmed: on the sensor's own sheet)
+      return [s.key, s.name, st[0], st[1], [act, br && br.sure && cap(br.text), note].filter(Boolean).join(' · ')];
     });
     $('#now-empty').hidden = ss.length > 0;
     if (changed('rooms', rows)) {
@@ -219,9 +243,9 @@
     $('#map-house').textContent = ms.house ? 'House' : 'Draw the house'; $('#map-house').hidden = false;
     if (window.SimpleMap) $('#map-box').hidden = !window.SimpleMap.render($('#map'), slow);
     fullMap();
-    const top = all.slice(0, 5);
-    if (changed('latest', [top.map((e) => [e.key, e.t0, e.live || Math.round(e.t1), e.live && whereNow(e.key, e.name)]), slow.clock12, loaded])) {
-      $('#latest').replaceChildren(...(top.length ? top.map(evRow) : [el('li', { className: 'empty', textContent: loaded ? 'No movement yet today.' : 'Loading…' })]));
+    const top = visitsOf(all).slice(0, 4);
+    if (changed('latest', [top.map((g) => [g.t0, g.live || Math.round(g.t1), g.evs.length, g.live && whereNow(g.evs[0].key, '')]), slow.clock12, loaded])) {
+      $('#latest').replaceChildren(...(top.length ? top.map(visitRow) : [el('li', { className: 'empty', textContent: loaded ? 'No movement yet today.' : 'Loading…' })]));
     }
   }
 
@@ -344,8 +368,9 @@
     $('#ev-title').textContent = only ? `Movement: ${names.get(only) || ''}` : 'Movement'; $('#ev-all').hidden = !only;
     const miss = !(d && d.log);
     $('#day-empty').hidden = got.length > 0 && !miss; $('#day-empty').textContent = !miss ? 'No movement recorded.' : d && d.failed ? 'This day could not be loaded. Trying again.' : 'Loading…';
-    $('#ev-more').hidden = got.length <= shown;
-    if (changed('events', [back, only, shown, got.length, got[0] && [got[0].t0, got[0].live, whereNow(got[0].key, '')], slow && slow.clock12])) $('#events').replaceChildren(...got.slice(0, shown).map(evRow));
+    const vis = visitsOf(got);
+    $('#ev-more').hidden = vis.length <= shown;
+    if (changed('events', [back, only, shown, got.length, got[0] && [got[0].t0, got[0].live, whereNow(got[0].key, '')], slow && slow.clock12])) $('#events').replaceChildren(...vis.slice(0, shown).map(visitRow));
   }
   $('#day-prev').onclick = () => { back = Math.min(13, back + 1); shown = 40; render(); };
   $('#day-next').onclick = () => { back = Math.max(0, back - 1); shown = 40; render(); };
@@ -353,7 +378,7 @@
   $('#ev-more').onclick = () => { shown += 60; render(); };
 
   // ---------- Setup ----------
-  let scanned = false;
+  let scanned = false, allNets = false;
   // What the walk check has found (devfit.py): progress per zone, what is placed, what it still needs
   function renderWalk() {
     const w = slow.walk_dev, m = window.SimpleMap && window.SimpleMap.unit === 'm';
@@ -385,16 +410,17 @@
     }
     if (window.SimpleHouse) window.SimpleHouse.card($('#house-box'));
     renderWalk();
+    if (window.SimpleFind) window.SimpleFind.sum($('#find-sum'));
     const net = slow.network || {}, best = new Map();
     for (const n of net.nets || []) if (n.name && (!best.has(n.name) || best.get(n.name) < n.rssi)) best.set(n.name, n.rssi);
-    const nets = [...best].sort((a, b) => b[1] - a[1]), busy = net.state === 'scanning';
-    if (changed('net', [net.name, nets, busy])) {
+    const nets = [...best].sort((a, b) => (b[0] === net.name) - (a[0] === net.name) || b[1] - a[1]), busy = net.state === 'scanning';
+    if (changed('net', [net.name, nets, busy, allNets])) {
       $('#wifi-now').textContent = net.name ? `Listening to ${net.name}` : 'No network chosen';
       $('#wifi-scan').disabled = busy; $('#wifi-scan').textContent = busy ? 'Looking…' : nets.length ? 'Look again' : 'Find networks';
-      $('#wifi-list').replaceChildren(...nets.map(([n, rssi]) => el('li', { className: 'item' }, el('div', { className: 'grow' }, el('b', { textContent: n }), el('div', { className: 'note', textContent: `${rssi >= -60 ? 'Strong' : rssi >= -75 ? 'Good' : 'Weak'}, ${rssi} dBm` })),
+      $('#wifi-list').replaceChildren(...(allNets ? nets : nets.slice(0, 5)).map(([n, rssi]) => el('li', { className: 'item' }, el('div', { className: 'grow' }, el('b', { textContent: n }), el('div', { className: 'note', textContent: `${rssi >= -60 ? 'Strong' : rssi >= -75 ? 'Good' : 'Weak'} signal` })),
         n === net.name ? el('span', { className: 'note', textContent: 'In use' }) : el('button', { type: 'button', className: 'btn ghost', textContent: 'Use', onclick: async () => {
           if (await ask(`Listen to ${n}?`, 'Only choose your own Wi-Fi. The boards restart and need about 15 seconds.', 'Use it')) cmd({ cmd: 'use', name: n });
-        } }))));
+        } }))), ...(nets.length > 5 ? [el('li', { className: 'item' }, el('button', { type: 'button', className: 'btn text', textContent: allNets ? 'Show fewer' : `Show all ${nets.length}`, onclick: () => { allNets = !allNets; render(); } }))] : []));
     }
     const T = window.AckTheme;
     if (T && changed('display', [slow.clock, T.pick, T.first(), window.SimpleMap.unit])) {
@@ -406,6 +432,7 @@
     }
   }
   for (const b of document.querySelectorAll('.tune-all')) b.onclick = () => window.SimpleTune.open();
+  $('#map-dev-off').onclick = () => { window.SimpleMap.devices = false; };
   $('#map-house').onclick = () => window.SimpleHouse.open();
   $('#map-photo').onclick = () => window.SimplePhoto.open();
   $('#wifi-scan').onclick = () => cmd({ cmd: 'scan' });
@@ -413,8 +440,8 @@
   // ---------- which map ----------
   // Full map: the console's Map page itself (index.html?embed=map), buttons and all. Radar: the heat map.
   // It is a second open page to the Pi, so it is only there while it is looked at.
-  let mapKind = 'full';
-  try { mapKind = localStorage.getItem('ackwave.map') === 'radar' ? 'radar' : 'full'; } catch (e) { /* private mode */ }
+  let mapKind = 'radar';                                 // (the simple one first; the detailed one is a tap away, and remembered)
+  try { mapKind = localStorage.getItem('ackwave.map') === 'full' ? 'full' : 'radar'; } catch (e) { /* private mode */ }
   function fullMap() {
     const box = $('#map-full'), on = mapKind === 'full', want = on && curView() === 'now' && !document.hidden && !$('#map-box').hidden;
     $('#map-box').classList.toggle('full', on);
@@ -427,6 +454,12 @@
     try { localStorage.setItem('ackwave.map', v); } catch (e) { /* private mode */ }
     fullMap();
     if (window.SimpleMap) window.SimpleMap.redraw();
+  }
+  function drawKind() { $('#map-kind').replaceChildren(chips([['radar', 'Simple'], ['full', 'Detailed']], mapKind, setMapKind, 'Which map')); }
+  function toMap() {                                    // the map, in view (from the Find my devices list)
+    if (mapKind !== 'radar') { setMapKind('radar'); drawKind(); }
+    if (curView() !== 'now') location.hash = '#now';
+    requestAnimationFrame(() => { $('#map-box').scrollIntoView({ block: 'start', behavior: 'smooth' }); window.SimpleMap.redraw(); });
   }
   function renderTof() {
     const t = slow.tof, left = t ? Math.ceil(t.until - Date.now() / 1000) : 0, on = left > 0;
@@ -458,12 +491,12 @@
     if (location.hash === '#tune' && now().length) { history.replaceState(null, '', '#setup'); window.SimpleTune.open(); }   // the console's link to it
     if (sheetLive && $('#sheet').open) sheetLive();
   }
-  window.Ack = { $, el, cmd, ask, toast, get, sheet, closeSheet, chips, many, toggle, field, changed, clock, dur, ago, list, cap, now, nameOf, ends, endName, render, boardCfg,
+  window.Ack = { $, el, cmd, ask, toast, get, sheet, closeSheet, chips, many, toggle, field, changed, clock, dur, ago, list, cap, now, nameOf, ends, endName, render, boardCfg, toMap,
     get slow() { return slow; }, get header() { return header; }, get at() { return seenAt; }, get stale() { return stale(); } };
   window.AckSimple = { whereNow, whereThen };           // for tests
   window.addEventListener('hashchange', view);
   window.addEventListener('DOMContentLoaded', () => {
-    $('#map-kind').append(chips([['full', 'Full map'], ['radar', 'Radar']], mapKind, setMapKind, 'Which map'));
+    drawKind();
     $('#heat-mode').append(chips([['live', 'Live'], ['today', 'Today'], ['168', '7 days']], window.SimpleMap.mode, (v) => window.SimpleMap.setMode(v), 'Heat map'));
     connect(); loadDay(0); view();
     const h = async () => { const g = await get('api/visits?hours=1'); if (g) health = g.health || null; };

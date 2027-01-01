@@ -130,7 +130,7 @@
         sw.querySelector('input').setAttribute('aria-label', r.name);
         sw.firstChild.remove();
         return el('li', { className: `item${r.on ? '' : ' off'}${x.on ? ' firing' : ''}` }, el('button', { type: 'button', className: 'open', onclick: () => edit(r) }, el('b', { textContent: r.name }), el('span', { textContent: summary(r) }),
-          el('span', { textContent: x.on ? 'Going off now' : !r.on ? 'Off' : x.n_today ? `${x.n_today} × today, last ${A.ago(x.last_start)}` : 'Not today' })), sw);
+          !r.on && !x.on ? null : el('span', { textContent: x.on ? 'Going off now' : x.n_today ? `${x.n_today} × today, last ${A.ago(x.last_start)}` : 'Not today' })), sw);
       }));
     }
     $('#mute-now').textContent = muted ? `Every buzzer is quiet until ${A.clock(set.mute_until)}` : 'Buzzers can sound. Muting leaves your phone on.';

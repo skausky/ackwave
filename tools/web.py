@@ -434,6 +434,9 @@ class Dashboard:
         self.dev_use = {}                        # device key -> dict(name, since, last): someone handling it
         self.walk_dev, self.walk_spots = None, {}   # routers and devices placed by your walk check (devfit.py)
         self.located = {}                        # unplaced radio -> its spot from signal (localize.solve)
+        self.located_at = 0.0                    # when that was last worked out
+        self._homes = None                       # radio -> the network it belongs to and its last good spot (_homes_load)
+        self._loc_net, self._loc_since = None, 0.0   # the network the levels are of, since when
         self.loc_check = None                    # how far off that is where the real spot is known
         self._pres_refused = set()               # boards whose hub or firmware refused PRES (older firmware)
         self.fast_end = {}                       # satellite key -> dict(seen, off_at, cut) (_fast_end)
@@ -3043,10 +3046,20 @@ class Dashboard:
         30 s each spot is solved, with its error radius. Routers stay inside the area you drew
         around the house; so do devices, unless heard far too loudly for that distance (LOUD_DB). Also the check: each placed board (and any router
         you placed) located from the others, its error in metres. Display only: no verdict uses it."""
-        now = time.time()
+        now, net = time.time(), self._net_name()
+        ours = lambda k: k == 'hub' or k.startswith('sat:') or k in self.sats or k == (self.s.me or '').lower()
+        if net and net != self._loc_net:         # another network: what was heard of the one before says nothing here
+            if self._loc_net is not None:
+                self._loc_since = now
+                self._heard_avg = {k: v for k, v in self._heard_avg.items() if ours(k[0])}
+                self._locate_at = 0.0
+            self._loc_net = net
+        fresh = now - self._loc_since > self.SURVEY_OLD_S   # the boards' surveys are of this network by now
         if now - getattr(self, '_heard_at', 0.0) >= self.HEARD_EVERY_S:
             self._heard_at = now
             for key, obs in self._hearings().items():
+                if not fresh and not ours(key):
+                    continue
                 for by, dbm in obs:
                     k = (key, by)
                     old = self._heard_avg.get(k)
@@ -3081,15 +3094,34 @@ class Dashboard:
         pins = {n['key']: dict(x=float(n['x']), y=float(n['y']), floor=n.get('floor')) for n in layout.get('nodes', [])
                 if n.get('placed') and n.get('key') and not n['key'].startswith(('sat:', 'r:', 'ap:', 'old:')) and n['key'] not in ('hub', 'light')}
         self.dev_power = power = localize.learn_power(pins, anchors, heard, env, floor_h, hub_floor)
-        inside = sum(in_zone(area, a['x'], a['y']) for a in anchors.values()) if area else 0
-        amid = not area or inside > 0            # boards in the house that holds them
+        homes, here = self._homes_load(), area
+        nodes = layout.get('nodes', [])
+        known = {n.get('key') for n in nodes}
+        nodes = nodes + [dict(key=k) for k in heard if k not in known and not ours(k) and not mac_is_random(k[2:] if k.startswith('r:') else k)]
+        for n in nodes:                          # whose house: the network it has been heard on, not the one listened to now
+            k = n.get('key', '')
+            if net and fresh and k in heard and not ours(k) and not k.startswith('old:'):
+                h = homes.get(k)
+                if h and h['net'] != net and h['n'] > 1:
+                    h['n'] -= 1
+                elif not h or h['net'] != net:
+                    homes[k] = dict(net=net, n=1, at=round(now), spot=None)
+                else:
+                    h.update(n=min(self.HOME_MAX, h['n'] + 1), at=round(now))
+        drawn = {z['net']: z for z in layout.get('zones', []) if z.get('net') and 'w' in z}
+        away = lambda k: bool(net and k in homes and homes[k]['net'] != net)
+        house = lambda k: drawn.get(homes[k]['net']) if away(k) else here
+        held = lambda z: sum(in_zone(z, a['x'], a['y']) for a in anchors.values()) if z else 0
         thing = lambda n: not n.get('placed') and not n.get('hint') and bool(n.get('key')) and n['key'] != 'light' \
             and not n['key'].startswith(('sat:', 'r:', 'ap:', 'old:')) and n['key'] not in anchors
-        blind = [n['key'] for n in layout.get('nodes', []) if thing(n) and any(by in anchors for by, _v in heard.get(n['key'], []))] \
-            if area and inside < localize.INSIDE_MIN else []
+        unseen = [n['key'] for n in nodes if thing(n) and any(by in anchors for by, _v in heard.get(n['key'], []))]
         out = {}
-        for n in layout.get('nodes', []):
+        for n in nodes:
             key = n.get('key', '')
+            area = house(key)
+            inside = held(area)
+            amid = not area or inside > 0        # boards in the house that holds them
+            blind = [k for k in unseen if house(k) is area] if area and inside < localize.INSIDE_MIN else []
             if n.get('placed') or key == 'light' or key.startswith('old:') or key in anchors:
                 continue
             hint = n.get('hint')
@@ -3146,8 +3178,19 @@ class Dashboard:
                 elif edge:
                     got['warn'] = ['at the edge of the area you drew: it may be beyond it (is the area too small?)'] \
                         + list(got.get('warn') or [])
-                got.update(at=round(now), in_area=bool(box) and not outside, outside=outside)
+                got.update(at=round(now), in_area=bool(box) and not outside, outside=outside, elsewhere=away(key))
                 out[key] = got
+                if key in homes and area and box and not hint and not outside:
+                    homes[key]['spot'] = dict(x=round(got['x'] - area['x'], 2), y=round(got['y'] - area['y'], 2), err_m=got['err_m'],
+                                              floor=got.get('floor') or n.get('floor'), vague=bool(got.get('vague')))
+        for n in nodes:                          # not heard now (its network isn't listened to): where it was, in its own house
+            k, h = n.get('key', ''), homes.get(n.get('key', ''))
+            z = drawn.get(h['net']) if h and h['spot'] else None
+            if z and k not in out and not n.get('placed') and not n.get('hint'):
+                p = h['spot']
+                out[k] = dict(x=round(z['x'] + p['x'], 2), y=round(z['y'] + p['y'], 2), err_m=p['err_m'], floor=p['floor'], vague=p['vague'],
+                              resid={}, P=None, alt=None, warn=[], heard_by=0, past=True, at=h['at'], in_area=True, outside=False, elsewhere=away(k))
+        self._homes_save(now)
         for n in layout.get('nodes', []):        # your walk check knows better than signal strength
             k = n.get('key', '')
             wk = None if n.get('placed') else self.walk_spots.get(k)
@@ -3160,7 +3203,46 @@ class Dashboard:
             got['err_model'] = got['err_m']
             if not got.get('vague') and not got.get('tof'):   # (already as wide as the house; checked on its own)
                 got['err_m'] = round(got['err_m'] * widen, 2)
-        self.located = out
+        names = {n.get('key'): n.get('name') for n in nodes}
+        for k, got in out.items():
+            got['name'] = self.cfg['router_names'].get(k[2:]) or names.get(k) or self.s.devices.name(k[2:] if k.startswith('r:') else k) or ''
+        self.located, self.located_at = out, round(now, 1)
+
+    SURVEY_OLD_S, HOME_MAX, HOMES_N = 130.0, 40, 300   # a survey is kept 120 s; looks (30 s each) a radio's network is remembered by; radios
+
+    def _homes_path(self):
+        return os.path.join(os.path.dirname(self.settings_path), 'homes.json') if self.settings_path else None
+
+    def _homes_load(self):
+        """{radio: dict(net, n, at, spot)}: the network it belongs to, and where it was last placed (from the
+        corner of that network's house, so it stays right when the map is shifted)."""
+        if self._homes is None:
+            self._homes, num = {}, lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            try:
+                with open(self._homes_path()) as f:
+                    for k, h in json.load(f).items():
+                        p = h.get('spot')
+                        if isinstance(h['net'], str) and num(h['n']) and num(h['at']):
+                            good = isinstance(p, dict) and all(num(p.get(q)) for q in ('x', 'y', 'err_m'))
+                            self._homes[k] = dict(net=h['net'], n=h['n'], at=h['at'], spot=dict(x=p['x'], y=p['y'], err_m=p['err_m'],
+                                                  floor=p.get('floor'), vague=bool(p.get('vague'))) if good else None)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                pass
+        return self._homes
+
+    def _homes_save(self, now):
+        p = self._homes_path()
+        if not p or not self._homes or now - getattr(self, '_homes_at', 0.0) < 300:
+            return
+        self._homes_at = now
+        for k in sorted(self._homes, key=lambda k: -self._homes[k]['at'])[self.HOMES_N:]:
+            del self._homes[k]
+        try:
+            with open(p + '.part', 'w') as f:
+                json.dump(self._homes, f)
+            os.replace(p + '.part', p)
+        except OSError as e:
+            print(f'homes: {e}', file=sys.stderr)
 
     def _autofit_step(self):
         """Every 15 min, in the background: the routers that may move (roughly placed
@@ -5063,6 +5145,9 @@ class Dashboard:
                 self.s.outbox.append(got)
                 self._pres_sent.pop('hub', None)
                 msg = f"Hub: presence on its LED {'off' if got == 'LEDPRES,off' else 'on'}"
+            elif what == 'find':                         # Find my devices: work the spots out now, not in half a minute
+                self._locate_at = self._heard_at = 0.0
+                return True, 'Looking'
             elif what == 'tof':
                 return self.tof_start(c.get('minutes'))
             elif what == 'act_prior':
@@ -5398,7 +5483,7 @@ class Dashboard:
                                   light_ready=bool(self.light.cfg.get('enabled')), light_name=self.light.cfg['name']),
                        sounds=self.sounds_view(),
                        map_boards=self._map_boards(), hearings=self._hearings(), tracked=self._people(),
-                       located=self.located, walk_dev=self._walk_view(), loc_check=self.loc_check, map_state=self._map_state(), link_table=self._link_table(),
+                       located=self.located, located_at=self.located_at, walk_dev=self._walk_view(), loc_check=self.loc_check, map_state=self._map_state(), link_table=self._link_table(),
                        devices_in_use={k: dict(e, since=r2(e['since']), last=r2(e['last'])) for k, e in self.dev_use.items()},
                        selfcheck=self.selfcheck.view(dict({'hub': 'Hub'}, **{'sat:' + mm: self.board_label(mm) for mm in self.sats})),
                        teach=self._teach_view(),

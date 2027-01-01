@@ -37,7 +37,7 @@
         <div class="map-in"><canvas id="map" role="img" aria-label="Radar"></canvas>
           <div class="map-zoom" role="group" aria-label="Zoom"><button type="button" id="map-in" aria-label="Zoom in">+</button><button type="button" id="map-out" aria-label="Zoom out">&minus;</button><button type="button" id="map-fit" disabled>Fit</button></div></div>
         <div id="map-full" class="map-full" hidden></div>
-        <div class="heat-key"><span class="key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span></span><span class="key-links"><button type="button" class="btn text" id="map-house" hidden>House</button><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></span></div>
+        <div class="heat-key"><span class="key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span></span><span class="key-links"><button type="button" class="btn text find-go">Find devices</button><button type="button" class="btn text" id="map-dev-off" hidden>Hide devices</button><button type="button" class="btn text" id="map-house" hidden>House</button><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></span></div>
         <ul id="radar-list" class="radar-list"></ul>
       </figure>
       <div>
@@ -73,7 +73,7 @@
     <button type="button" id="rule-new" class="btn">New alert</button>
     <h2 class="sec">Sound</h2>
     <div class="card">
-      <div class="row wrap"><p id="mute-now" class="grow"></p>
+      <div class="row wrap"><p id="mute-now" style="flex: 1 1 220px"></p>
         <div class="btns"><button type="button" class="btn ghost" data-mute="60">Mute 1 hour</button><button type="button" class="btn ghost" data-mute="morning">Until morning</button><button type="button" class="btn" data-mute="0" id="unmute">Unmute</button></div></div>
       <hr>
       <div id="quiet-box"></div>
@@ -94,10 +94,11 @@
     <div class="sec-row"><h2 class="sec">Sensors</h2><button type="button" class="btn text tune-all">Adjust all</button></div>
     <p class="note">Sensitivity, lights and buzzers: for all of them, or tap Change for one.</p>
     <ul id="board-list" class="list"></ul>
-    <h2 class="sec">Walk check</h2>
-    <div class="card" id="walk-box"></div>
-    <h2 class="sec">Measure distances</h2>
-    <div class="card" id="tof-box"></div>
+    <h2 class="sec">Routers and devices</h2>
+    <div class="card"><p id="find-sum" class="note">ackwave works out where they are from how loudly your boards hear them.</p>
+      <div class="btns" style="margin-top:12px"><button type="button" class="btn find-go">Find my devices</button></div></div>
+    <details class="card"><summary>Make it more accurate: walk check</summary><div id="walk-box" style="margin-top:12px"></div></details>
+    <details class="card"><summary>Experiment: measure distances by radio timing</summary><div id="tof-box" style="margin-top:12px"></div></details>
     <h2 class="sec">Wi-Fi</h2>
     <div class="card">
       <div class="row wrap"><div class="grow"><h3 id="wifi-now"></h3><p class="note">The boards only listen. They never join it or need its password.</p></div>
@@ -137,6 +138,7 @@
 <script src="simple-map.js"></script>
 <script src="simple-photo.js"></script>
 <script src="simple-house.js"></script>
+<script src="simple-find.js"></script>
 <script src="simple-alerts.js"></script>
 <script src="simple-teach.js"></script>
 </body>

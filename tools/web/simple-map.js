@@ -27,7 +27,7 @@
   let still = [];                                     // where people stopped (presence.py)
   let people = [], peopleAt = 0, buf = null, bufAt = 0, raf = 0, mode = 'live', hot = null, hotAt = 0, hotAsk = 0;
   const shown = new Map(), calm = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  let gliding = false, ends = {};
+  let gliding = false, ends = {}, devices = false;     // devices: every router and device shown, not only those in use
   const pics = new Map(), off = document.createElement('canvas'), hotCv = document.createElement('canvas');
   let U = null;                                       // your own view: k (1 = the automatic frame) and its centre in metres
   try { const u = JSON.parse(localStorage.getItem('ackwave.view')); if (u && [u.k, u.x, u.y].every(Number.isFinite)) U = u; } catch (e) { /* private mode */ }
@@ -85,6 +85,10 @@
       const q = g && Number.isFinite(g.x) ? { x: g.x, y: g.y, r: g.err_m } : f ? { x: f[0], y: f[1], r: null } : null;
       if (q) out.set(k, { ...q, name: (ends[k] && ends[k].name) || (n && n.name) || '' });
     }
+    if (window.SimpleFind) for (const r of window.SimpleFind.rows()) {      // the same words as the list; all of them after Find my devices
+      if (r.grade === 'hand' || at_.has(r.key) || (!devices && !out.has(r.key))) continue;
+      out.set(r.key, { x: r.x, y: r.y, r: r.err, name: r.name, grade: r.grade });
+    }
     return out;
   }
   // The part of the air a link feels: an oval between its ends (the first Fresnel zone), widest halfway
@@ -107,7 +111,7 @@
     if (!W || !H) return false;
     if (V && V.W === W && V.H === H && V.dpr === dpr) return true;
     const zs = (m.zones || []).filter((z) => z.watch && Number.isFinite(z.w));          // the watched house is always in it
-    const pts = [...spots().values(), ...zs.flatMap((z) => [{ x: z.x, y: z.y }, { x: z.x + z.w, y: z.y + z.h }])], xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), pad = 2.2;   // (the tracker looks 2 m past the outermost)
+    const pts = [...spots().values(), ...(devices ? [...guesses().values()].filter((g) => g.grade !== 'no') : []), ...(devices ? [] : zs).flatMap((z) => [{ x: z.x, y: z.y }, { x: z.x + z.w, y: z.y + z.h }])], xs = pts.map((p) => p.x), ys = pts.map((p) => p.y), pad = 2.2;   // (the tracker looks 2 m past the outermost)
     const x0 = Math.min(...xs) - pad, x1 = Math.max(...xs) + pad, y0 = Math.min(...ys) - pad, y1 = Math.max(...ys) + pad;
     const s = Math.min(W / (x1 - x0), H / (y1 - y0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
     // a (auto scale), cx, cy: the automatic frame. The heat's grid (from g0x, g0y) reaches GRID_M past it on
@@ -231,8 +235,8 @@
     const w = Math.max(...[].concat(t).map((s) => ctx.measureText(s).width || 7 * s.length)), h = 14 * [].concat(t).length;
     const at = ([dx, dy, al]) => { const l = x + dx - (al === 'right' ? w : al === 'center' ? w / 2 : 0); return [l, y + dy - 8, l + w, y + dy - 8 + h]; };
     const free = (b) => b[0] > 2 && b[2] < V.W - 2 && b[1] > 2 && b[3] < V.H - 2 && !boxes.some((q) => b[0] < q[2] + 3 && b[2] > q[0] - 3 && b[1] < q[3] && b[3] > q[1]);
-    const k = tries.find((q) => free(at(q))) || tries[0];
-    boxes.push(at(k)); return k;
+    const k = tries.find((q) => free(at(q))) || (o.must === false ? null : tries[0]);
+    if (k) boxes.push(at(k)); return k;                 // (must: false = rather not written than over something)
   }
   function label(t, x, y, o = {}) {
     ctx.font = `${o.w || 600} ${o.size || 12}px ui-sans-serif, system-ui, sans-serif`; ctx.textAlign = o.align || 'left'; ctx.textBaseline = 'middle';
@@ -243,6 +247,7 @@
     if (cv.closest('[hidden]') || !fit()) return;
     const now = Date.now(), at_ = spots(), live = mode === 'live', dead = window.Ack.stale, about = live ? guesses() : new Map();
     gliding = false; boxes = [...at_].filter(([k]) => isBoard(k)).map(([, p]) => [X(p.x) - 9, Y(p.y) - 9, X(p.x) + 9, Y(p.y) + 9]);
+    boxes.push([0, V.H - 34, V.W * 0.3 + 24, V.H], [V.W - 56, V.H - 184, V.W, V.H - 24]);      // the scale bar, the zoom buttons
     ctx.setTransform(V.dpr, 0, 0, V.dpr, 0, 0);
     ctx.fillStyle = '#070a0f'; ctx.fillRect(0, 0, V.W, V.H);
     // the brightness slider sets the strongest picture; the others keep their share of it
@@ -260,7 +265,6 @@
     for (const z of m.zones || []) {
       if (!Number.isFinite(z.w)) continue;
       ctx.strokeStyle = z.watch ? 'rgba(79,214,207,.6)' : 'rgba(160,180,200,.4)'; ctx.strokeRect(X(z.x), Y(z.y), z.w * V.s, z.h * V.s);
-      label(z.name || '', X(z.x) + 6, Y(z.y) + 11, { size: 11, color: '#94a1b2' });
     }
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     let top = 0;
@@ -282,14 +286,20 @@
       }
     } else if (hot && hot.grid) ctx.drawImage(hotCv, X(hot.grid.x0), Y(hot.grid.y0), hot.grid.w * hot.grid.cs * V.s, hot.grid.h * hot.grid.cs * V.s);
     const [dx, dy, room] = [[0, -1, Y(0)], [0, 1, V.H - Y(0)], [1, 0, V.W - X(0)], [-1, 0, X(0)]].sort((a, b) => b[2] - a[2])[0];   // ring distances, where there's most room
-    for (let k = 1; k * step * unit() * V.s < room - 16; k++) { const d = k * step * unit() * V.s; label(len(k * step * unit()), X(0) + dx * d + (dx ? 0 : 5), Y(0) + dy * d + (dx ? 9 : 0), { size: 11, w: 500, color: '#94a1b2', align: dx ? 'center' : 'left' }); }
     for (const [k, p] of at_) if (!isBoard(k)) { ctx.save(); ctx.translate(X(p.x), Y(p.y)); ctx.rotate(Math.PI / 4); ctx.fillStyle = '#94a1b2'; ctx.fillRect(-4, -4, 8, 8); ctx.restore(); }
+    const later = [];
     for (const g of about.values()) {                 // not placed by you: hollow, and how far off it may be
       const x = X(g.x), y = Y(g.y);
       ctx.strokeStyle = 'rgba(160,178,196,.35)'; ctx.lineWidth = 1;
       if (g.r && g.r <= LOST_M) { ctx.setLineDash([2, 5]); ctx.beginPath(); ctx.arc(x, y, g.r * V.s, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]); }
       ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI / 4); ctx.fillStyle = '#070a0f'; ctx.strokeStyle = '#94a1b2'; ctx.lineWidth = 1.5; ctx.fillRect(-4, -4, 8, 8); ctx.strokeRect(-4, -4, 8, 8); ctx.restore();
-      if (g.name) { const left = x > V.W / 2; label(`${g.name} (estimated)`, x + (left ? -11 : 11), y, { size: 11, w: 500, color: '#b3bfcc', align: left ? 'right' : 'left' }); }
+      if (!g.name) continue;
+      later.push(() => {                              // after the boards' names, which come first
+      const t = g.grade === 'sure' ? g.name : g.grade === 'no' ? `${g.name}, not sure` : `${g.name}, roughly`, sides = x > V.W / 2 ? ['right', 'left'] : ['left', 'right'];
+      const [lx, ly, al] = place_(t, x, y, { size: 11, w: 500, must: false }, [0, -15, 15, -28, 28].flatMap((dy) => sides.map((a) => [a === 'right' ? -11 : 11, dy, a]))) || [];
+      if (!al) return;
+      label(t, x + lx, y + ly, { size: 11, w: 500, color: g.grade === 'sure' ? '#e9eef4' : '#b3bfcc', align: al });
+      });
     }
     const placed = live && !dead && now - peopleAt < 5000 ? people.filter((p) => p.r <= LOST_M && !p.line) : [];
     const where_ = (k) => at_.get(k) || about.get(k);
@@ -306,11 +316,22 @@
       }
       ctx.fillStyle = '#070a0f'; ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
       ctx.fillStyle = c; ctx.beginPath(); ctx.arc(x, y, 3, 0, 2 * Math.PI); ctx.fill();
-      const nm = (st[k] && st[k].name) || (k === 'hub' ? 'Hub' : p.name || ''), says = live && s && SAYS[s.state] ? (s.state === 'moving' || !s.since ? SAYS[s.state] : `${SAYS[s.state]} ${window.Ack.dur(now / 1000 - s.since)}`) : '';
+      const nm = (st[k] && st[k].name) || (k === 'hub' ? 'Hub' : p.name || ''), says = live && !devices && s && SAYS[s.state] ? (s.state === 'moving' || !s.since || V.W < 500 ? SAYS[s.state] : `${SAYS[s.state]} ${window.Ack.dur(now / 1000 - s.since)}`) : '';
       const sides = left ? ['right', 'left'] : ['left', 'right'], tries = [0, -18, 18, -32, 32].flatMap((dy) => sides.map((al) => [al === 'right' ? -13 : 13, dy, al]));
       const [lx, ly, al] = place_(says ? [nm, says] : nm, x, y, {}, tries);
       label(nm, x + lx, y + ly, { align: al });
       if (says) label(says, x + lx, y + ly + 14, { size: 11, w: 500, color: c, align: al });
+    }
+    for (const write of later) write();
+    for (const z of m.zones || []) {                  // the houses' names: in whichever corner is free
+      if (!Number.isFinite(z.w) || !z.name) continue;
+      const o = { size: 11, must: false }, x0 = X(z.x), y0 = Y(z.y), x1 = X(z.x + z.w), y1 = Y(z.y + z.h);
+      const q = place_(z.name, 0, 0, o, [[x0 + 6, y0 + 11, 'left'], [x1 - 6, y0 + 11, 'right'], [x1 - 6, y1 - 11, 'right'], [x0 + 6, y1 - 11, 'left'], [x0, y0 - 9, 'left'], [x1, y0 - 9, 'right']]);
+      if (q) label(z.name, q[0], q[1], { size: 11, color: '#94a1b2', align: q[2] });
+    }
+    for (let k = 1; k * step * unit() * V.s < room - 16; k++) {
+      const d = k * step * unit() * V.s, t = len(k * step * unit()), x = X(0) + dx * d + (dx ? 0 : 5), y = Y(0) + dy * d + (dx ? 9 : 0), al = dx ? 'center' : 'left';
+      if (place_(t, x, y, { size: 11, w: 500, must: false }, [[0, 0, al]])) label(t, x, y, { size: 11, w: 500, color: '#94a1b2', align: al });
     }
     if (live) {
       // (someone who stopped: the board's own "probably still here" says it; a dot would claim a spot nobody measured)
@@ -334,10 +355,10 @@
         }
         const home = !p.around && p.place && at_.get(p.place), by = p.around && (p.zone ? (p.to || [])[0] : (st[p.around] && st[p.around].name) || 'Hub');   // (in the watched house it is around a router, not a board)
         if (home) {                                      // its area glows; no ring and no dot in it
-          if (!said.has(p.place)) {
+          if (!said.has(p.place) && !devices) {
             said.add(p.place);
-            const t = `Movement around ${endName(p.place)}`, hx = X(home.x), hy = Y(home.y), q = place_(t, hx, hy, { size: 13 }, [-34, 42, -52, 60, -70, 78].map((dy) => [0, dy, 'center']));
-            label(t, hx, hy + q[1], { align: 'center', size: 13, color: '#ffd0a0' });
+            const t = `Movement around ${endName(p.place)}`, hx = X(home.x), hy = Y(home.y), q = place_(t, hx, hy, { size: 13, must: false }, [-34, 42, -52, 60, -70, 78, -90, -110].flatMap((dy) => [[0, dy, 'center'], [60, dy, 'center']]));
+            if (q) label(t, hx + q[0], hy + q[1], { align: 'center', size: 13, color: '#ffd0a0' });
           }
           ctx.globalAlpha = 1;
           continue;
@@ -445,6 +466,7 @@
   window.addEventListener('resize', kick);                    // (fit sees a new size itself: a phone's address bar sliding away must not wipe the heat)
   const reload = () => load(true);       // the layout was changed on the Pi (undo, automatic)
   window.SimpleMap = { render, load, reload, feed, setMode, get mode() { return mode; }, save, spots, pics, isBoard, len,
+    get devices() { return devices; }, set devices(v) { devices = !!v; V = null; U = null; const b = document.querySelector('#map-dev-off'); if (b) { b.hidden = !devices; b.previousElementSibling.hidden = devices; } kick(); },
     get layout() { return m; }, get unit() { return m && m.unit === 'm' ? 'm' : 'ft'; },
     get dim() { return dim; }, set dim(v) { dim = v; try { localStorage.setItem('ackwave.dim', v); } catch (e) { /* private mode */ } kick(); }, redraw() { V = null; kick(); } };
 })();

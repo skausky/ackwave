@@ -20,6 +20,9 @@ import math
 import numpy as np
 
 FADE_N0, FLOOR_DB0 = 3.0, 10.0   # until fitted: indoor fading, a floor's loss
+# What houses are like, before this one has said anything: (level at 1 m, fading, a floor) and how far a
+# house strays from it. Four boards give six distances, too few to fit three numbers freely (fit_env).
+ENV_PRIOR, ENV_SD, PAIR_VAR = (-38.0, 3.0, 6.0), (15.0, 0.5, 5.0), 72.0
 SIGMA_DB = 6.0                   # a level's scatter indoors (walls, people, fading), until measured
 SIGMA_MIN, SIGMA_MAX = 2.0, 10.0 # the measured scatter (the boards' pairs' rms) kept within these
 SIGMA_P = 15.0                   # how far a target's power may be from typical
@@ -74,7 +77,11 @@ def fit_env(anchors, hearings, floor_h=3.0, hub_floor=1, skip=()):
     cross = sum(1 for *_x, fl in rows if fl) and len(rows) >= 4
     X = np.array([[1, -10 * math.log10(d)] + ([-fl] if cross else []) for _r, d, fl in rows])
     y = np.array([r + (0 if cross else FLOOR_DB0 * fl) for r, _d, fl in rows])
-    sol, *_ = np.linalg.lstsq(X, y, rcond=None)
+    # pulled towards what houses are like, less the more pairs there are. On the boards' own hidden
+    # spots (three layouts, 2027-01-01) a free fit gave n = 1.8 to 2.7 by chance and placed them worse.
+    k = X.shape[1]
+    W = np.diag([1 / q ** 2 for q in ENV_SD[:k]])
+    sol = np.linalg.solve(X.T @ X / PAIR_VAR + W, X.T @ y / PAIR_VAR + W @ np.array(ENV_PRIOR[:k]))
     n = float(min(5.0, max(1.6, sol[1])))
     lf = float(min(25.0, max(0.0, sol[2]))) if cross else FLOOR_DB0
     A = float(np.mean([r + 10 * n * math.log10(d) + lf * fl for r, d, fl in rows]))
@@ -181,10 +188,13 @@ def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=
     env: fit_env's answer (or the defaults); floor: the target's floor (None: the hub's);
     p0: its likely level at 1 m (None: the boards' own, env A); box: dict(x, y, w, h), the
     area it must be in (the house you drew around the router: far spots that fit by a
-    louder power are ruled out); near: the boards it is most likely among (no box): a spot
+    louder power are ruled out); near: the boards it is most likely among (no box; else those that hear it): a spot
     outside them must fit better by its distance (NEAR_M), so a quiet device isn't put far off.
     Returns dict(x, y, err_m, resid {key: dB}, P, heard_by, warn) or None."""
-    obs = [(a, float(r)) for a, r in obs if r is not None]
+    both = {}                                    # a pair heard both ways is one path: one reading, not two
+    for k, (a, v) in enumerate((a, r) for a, r in obs if r is not None):
+        both.setdefault(a.get('key', k), (a, []))[1].append(float(v))
+    obs = [(a, sum(v) / len(v)) for a, v in both.values()]
     if not obs:
         return None
     n = env['n'] if env else FADE_N0
@@ -216,14 +226,13 @@ def solve(obs, env=None, floor_h=3.0, hub_floor=1, floor=None, p0=None, sigma_p=
     L = np.array(L)
     P = ((R + L).sum(0) * wm + p0 * wp) / (len(obs) * wm + wp)   # its power at each spot, solved
     J = ((R - (P[None] - L)) ** 2).sum(0) * wm + (P - p0) ** 2 * wp
-    if near and not box:
+    if not box:                                  # the boards that hear it, unless told: a radio is mostly among them
+        near = near or [a for a, _r in obs]
         J = J + (_outside(near, PX, PY) / NEAR_M) ** 2
     i = np.unravel_index(np.argmin(J), J.shape)
     bx, by, jb = float(PX[i]), float(PY[i]), float(J[i])
-    # the error radius: the likely spots around the best one (the region joined to it), and a
-    # second region apart from it that fits nearly as well said as such, not blurred into one circle
-    near = _region(J - jb < CUT, i)
-    w = np.where(near, np.exp(-(J - jb) / 2), 0.0)
+    # a second region apart from the best one that fits nearly as well is said as such
+    w = np.exp(-(J - jb) / 2)
     w /= w.sum()
     spread = float(np.sqrt((w * ((PX - bx) ** 2 + (PY - by) ** 2)).sum()))
     alt = None
@@ -288,13 +297,15 @@ def _region(mask, i, grow=0):
 
 
 def anchors_of(layout):
-    """The spots you know: the hub (at 0, 0 unless placed otherwise) and every board you placed."""
+    """The spots you know: the hub (at 0, 0 unless placed otherwise) and every board you placed.
+    Without a facing: the map's arrows point to the router by themselves (web.aim_boards), they don't
+    say how an antenna really sits, and taken for that they put hidden boards 0.7 to 1.2 m further off."""
     hub_floor = layout.get('hub_floor') or 1
-    out = {'hub': dict(key='hub', x=0.0, y=0.0, floor=hub_floor, facing=layout.get('hub_facing'))}
+    out = {'hub': dict(key='hub', x=0.0, y=0.0, floor=hub_floor, facing=None)}
     for n in layout.get('nodes', []):
         if n.get('key', '').startswith('sat:') and n.get('placed'):
             out[n['key']] = dict(key=n['key'], x=float(n['x']), y=float(n['y']), floor=n.get('floor') or hub_floor,
-                                 facing=n.get('facing'))
+                                 facing=None)
     return out
 
 

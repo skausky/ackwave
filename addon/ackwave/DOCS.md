@@ -94,6 +94,11 @@ Home Assistant starts it again, which also picks up a re-created USB device.
 - **Learned (experimental)** in the timeline is a small learned motion
   detector running beside the board's own verdict, for comparison only.
 
+**Find my devices** (Setup, or under the map) lists every router and device with how far off its spot
+may be: Found (within about 10 ft), Roughly (within 20 ft) or Not sure, and then what would help. Spots you
+placed yourself are never changed. A device on another Wi-Fi than the one the boards listen to keeps its last
+spot, in its own house.
+
 ## Responsible use
 
 Sense only places you own or are allowed to monitor, and tell the people who

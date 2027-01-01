@@ -45,12 +45,13 @@
   // ---------- before and after ----------
   const meter = (name, v, note, low) => el('div', { className: 'meter' }, el('span', { textContent: name }), el('div', { className: `t${low ? ' low' : ''}` }, el('i', { style: `width:${Math.round(100 * v)}%` })), el('span', { textContent: `${Math.round(100 * v)} %` }), note ? el('small', { textContent: note }) : null);
   const card = (...kids) => el('div', { className: 'card' }, ...kids);
+  let perOpen = false;
   function scoreCard(T) {
     const r = T.room || {}, s = r.score, n = r.now;
     if (!s) return card(el('h2', { textContent: 'Not taught yet' }), el('p', { className: 'note', textContent: 'Do one guided run below and ackwave learns to tell your activities apart, from every sensor at once. No camera.' }));
     return card(el('h2', { textContent: s.ok ? (n ? `It sees: ${n.name}` : 'Waiting for every sensor') : 'Not sure enough to use yet' }),
       el('p', { className: 'note', textContent: Object.keys(s.per).length ? `Right ${Math.round(100 * s.right)} % of the time on a round it had not seen. Guessing would get ${Math.round(100 * s.chance)} %.${s.ok ? '' : ` It needs ${Math.round(100 * s.need)} %: do another run.`}` : 'One more round is needed before it can be checked.' }),
-      ...Object.values(s.per).map((p) => meter(p.name, p.right, p.right < 0.8 && p.mixed.length ? `Mixed up with ${A.list(p.mixed.map((m) => m[0].toLowerCase()))}` : '', p.right < 0.6)),
+      el('details', { open: perOpen, ontoggle: (e) => { perOpen = e.target.open; } }, el('summary', { textContent: 'How each activity did' }), ...Object.values(s.per).map((p) => meter(p.name, p.right, p.right < 0.8 && p.mixed.length ? `Mixed up with ${A.list(p.mixed.map((m) => m[0].toLowerCase()))}` : '', p.right < 0.6))),
       el('div', { className: 'btns', style: 'margin-top:14px' }, el('button', { type: 'button', className: 'btn ghost', textContent: 'Start over', onclick: async () => { if (await ask('Forget what it learned?', 'Do this after moving a sensor or big furniture. The old examples are kept in a file.', 'Start over', true)) cmd({ cmd: 'guide_clear' }); } })));
   }
   function idle(T) {
