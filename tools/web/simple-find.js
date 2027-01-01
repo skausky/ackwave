@@ -18,12 +18,20 @@
     }
     return best && best.d < ROUGH_M ? best.name : '';
   }
+  // all the boards within a third of a turn, seen from there: the signal tells which way it is, hardly how far
+  const ONE_SIDE = 2 * Math.PI / 3;
+  function oneSided(g) {
+    const to = [...window.SimpleMap.spots()].filter(([k]) => isBoard(k)).map(([, q]) => Math.atan2(q.y - g.y, q.x - g.x)).sort((a, b) => a - b);
+    if (to.length < 2) return false;
+    const gap = Math.max(to[0] + 2 * Math.PI - to[to.length - 1], ...to.slice(1).map((v, i) => v - to[i]));   // the widest way round without a board
+    return 2 * Math.PI - gap < ONE_SIDE;
+  }
+  // Why it isn't sure, from what the boards really hear. A board closer by is only suggested in a house that has one.
   function help(g, z) {
     if (g.past) return g.elsewhere ? 'Not heard now: the boards listen to another Wi-Fi. This is its last spot.' : 'Not heard now. This is its last spot.';
-    const inside = z ? [...window.SimpleMap.spots()].filter(([k, q]) => isBoard(k) && zoneAt(q) === z).length : 2;
-    if (inside < 2) return `${inside ? 'Only one board is' : 'No board is'} in ${z.name}. With ${inside ? 'one more' : 'two'} there, it can be placed.`;
-    if ((g.heard_by || 0) < 3) return `Only ${g.heard_by === 1 ? 'one board hears' : 'two boards hear'} it. A board nearer to it would settle it.`;
-    return 'The boards\' readings fit more than one place. A board on its far side would settle it.';
+    const n = g.heard_by || 0, ours = z && [...window.SimpleMap.spots()].some(([k, q]) => isBoard(k) && zoneAt(q) === z);
+    const why = n === 0 ? '' : n < 3 ? `Only ${n === 1 ? 'one board hears' : 'two boards hear'} it.` : oneSided(g) ? 'Every board is on the same side of it, so how far away it is can only be guessed.' : 'Its signal fits more than one spot.';
+    return why && ours ? `${why} A board closer to it would help.` : why;
   }
   // sure: a spot; about: roughly there; no: only which house, if that
   function rows() {
@@ -34,6 +42,7 @@
       const z = zoneAt(g), grade = g.vague && !g.walk ? 'no' : g.err_m <= CLOSE_M ? 'sure' : g.err_m <= ROUGH_M ? 'about' : 'no';
       const by = grade === 'no' ? '' : nearest(g), at = [by && `near ${by}`, z && `in ${z.name.trim()}`].filter(Boolean).join(', ');
       out.push({ key: k, name: plain(g.name) || (k.startsWith('r:') ? 'Router' : 'Device'), router: k.startsWith('r:'), grade, err: g.err_m, x: g.x, y: g.y,
+        margin: grade === 'sure' || grade === 'about' || (grade === 'no' && !g.vague && z && g.err_m < Math.hypot(z.w, z.h) / 2),   // (wider than its house: says nothing)
         where: grade === 'no' ? (z ? `Somewhere in ${z.name.trim()}` : 'Not known where') : window.Ack.cap(at) || 'On the map',
         help: grade === 'sure' && !g.past ? '' : help(g, z) });
     }
@@ -48,7 +57,7 @@
   };
   const TAG = { hand: ['By hand', 'here'], sure: ['Found', 'quiet'], about: ['Roughly', 'warn'], no: ['Not sure', 'off'] };
   const row = (r) => el('li', { className: `find ${TAG[r.grade][1]}` }, el('i', {}), el('b', { textContent: r.name }), el('span', { className: 'st', textContent: TAG[r.grade][0] }),
-    el('span', { className: 'sub', textContent: r.where + (r.grade === 'sure' || r.grade === 'about' ? `, give or take ${window.SimpleMap.len(r.err)}` : '') }),
+    el('span', { className: 'sub', textContent: r.where + (r.margin ? `, give or take ${window.SimpleMap.len(r.err)}` : '') }),
     r.help ? el('span', { className: 'sub', textContent: r.help }) : null);
 
   let pressed = 0;
