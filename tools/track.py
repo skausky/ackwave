@@ -93,11 +93,30 @@ class Person:
         self.walked = t
         self.hits = 0
         self.hold = 4.0
+        self.place, self._next, self._next_at = None, None, 0.0      # settle(): the board they are around
+
+    AREA_M, PLACE_S = 4.0, 2.0
+
+    def settle(self, boards, t):
+        """place: the board this person is around (within AREA_M of it), or None when that isn't known. All the
+        data backs: against a radar beside one board (2026-12-31) its area was lit 61 % of the time the radar
+        saw movement and 8 % when it saw nobody, but how far the dot was from it said nothing. Another
+        place counts once it lasted PLACE_S: half the flicker. boards: {key: (x, y)}."""
+        e, k = self.est, None
+        if e and not e.get('line') and (e.get('r') or 0) <= 6 and boards:
+            d, b = min((math.dist((e['x'], e['y']), xy), b) for b, xy in boards.items())
+            k = b if d <= self.AREA_M else None
+        if k != self._next:
+            self._next, self._next_at = k, t
+        if k != self.place and (self.place is None or t - self._next_at >= self.PLACE_S):
+            self.place = k
 
     def view(self):
         e = self.est or {}
         return dict(id=self.id, x=round(e.get('x', 0.0), 2), y=round(e.get('y', 0.0), 2), r=round(e.get('r', 0.0), 2),
-                    speed=round(self.speed, 2), heading=None if self.heading is None else round(self.heading, 2))
+                    speed=round(self.speed, 2), heading=None if self.heading is None else round(self.heading, 2),
+                    place=None if e.get('line') else self.place,
+                    **(dict(line=e['line']) if e.get('line') else {}))   # only which line is known: its two ends
 
 
 SOLO_S = 3.0                      # s: boards that see movement this close together see the same one
@@ -141,6 +160,7 @@ class Tracker:
         self.lam = lam
         self.base = {}                    # key -> idle level (the low envelope)
         self.base_at = None
+        self.base_end = {}                # key -> its two ends: 'ap:0' is another router after a network switch
         self.people = []
         self.cands = []                   # new people not yet confirmed (CONFIRM)
         self.next_id = 0
@@ -216,6 +236,10 @@ class Tracker:
         for ln in links:
             if ln.get('level') is None:
                 continue
+            ek = ln.get('end_keys')
+            if self.base_end.setdefault(ln['key'], ek) != ek:    # another router: its idle level starts anew
+                self.base.pop(ln['key'], None)
+                self.base_end[ln['key']] = ek
             obs.append(dict(a=self.excess(ln['key'], ln['level'], t), ends=ln['ends'], key=ln['key'],
                             end_keys=ln.get('end_keys', ())))
         self.base_at = t

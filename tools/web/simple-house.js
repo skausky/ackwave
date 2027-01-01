@@ -48,7 +48,7 @@
     const at = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / v.s + v.x, (e.clientY - r.top) / v.s + v.y]; };
     const box = (p, q) => ({ x: Math.min(p[0], q[0]), y: Math.min(p[1], q[1]), w: Math.max(0.3, Math.abs(p[0] - q[0])), h: Math.max(0.3, Math.abs(p[1] - q[1])) });
     cv.onpointerdown = (e) => {
-      if (!v) return;
+      if (!v || drag) return;                         // a second finger changes nothing
       const p = at(e), was = b;
       const i = b ? corners().findIndex((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) * v.s < 22) : -1;
       if (i >= 0) drag = { from: corners()[(i + 2) % 4], was };

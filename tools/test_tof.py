@@ -16,7 +16,7 @@ MAP = dict(hub_floor=1, floor_h=3.0, zones=[dict(x=-6.5, y=-7.0, w=14.0, h=8.5, 
            nodes=[dict(key='sat:' + M[k].upper(), x=AT[k][0], y=AT[k][1], floor=2, placed=True) for k in 'abc'] + [dict(key=PLUG, x=0, y=0, floor=2)])
 
 
-def logs(seed, n=60000, wall=0.5, jitter=0.0, listeners='abc'):
+def logs(seed, n=60000, wall=0.5, jitter=0.0, listeners=('hub', 'a', 'b', 'c')):
     """What each listener prints: every frame stamped by flooring that board's own clock."""
     r = np.random.default_rng(seed)
     ppm = {k: 1 + r.normal(0, 10) * 1e-6 for k in M}
@@ -59,19 +59,19 @@ def main():
         if PLUG in found:
             held += 1
             errs.append(math.dist((found[PLUG]['x'], found[PLUG]['y']), REAL[:2]))
-    print(f'three listening: {held}/30 told, median {np.median(errs):.2f} m, 80 % within {np.quantile(errs, 0.8):.2f} m')
-    assert held >= 27 and np.median(errs) < 1.5, (held, errs)
+    assert held, 'nothing placed'
+    print(f'all listening: {held}/30 told, median {np.median(errs):.2f} m, 80 % within {np.quantile(errs, 0.8):.2f} m')
+    # (the check refuses a run whose boards don't fit much better than no map at all: fewer told, those right)
+    assert held >= 18 and np.median(errs) < 1.0, (held, errs)
     # stamps that jump about by microseconds average out too, only slower; a stamp that lies is caught
     got = join(logs(3))
     k = next(k for k in got if k[2] == M['c'])
     got[k]['us'] += int(0.05 * got[k]['n'])           # 50 ns wrong on one pair: 15 m
     lines, found = report(got, [], MAP)
     assert not found and any('not good enough' in ln for ln in lines), lines
-    # one board listening: the boards' own check works, a device needs a pair more
-    c = check(join(logs(5, listeners='a')), at)
-    assert c and c['ok'] and len(c['rows']) == 3, c
-    lines, found = report(join(logs(5, listeners='a')), [], MAP)
-    assert not found and any('3 pairs, 4 needed' in ln for ln in lines), lines
+    # one board listening: no pair is timed both ways, so nothing can be checked, and nothing is told
+    assert check(join(logs(5, listeners='a')), at) is None
+    assert not report(join(logs(5, listeners='a')), [], MAP)[1]
     # too few answers, half lines, an unplaced house
     assert check(join(logs(5, n=600)), at) is None
     assert parse(['TOF,x', 'TOF,1,2,3', 'TOFRAW,a,zz,zz', '', 'ME,aa', 'TOF,a,b,x,1,1,1,1,1,1,1'])[0] == {}
@@ -120,7 +120,7 @@ def main():
     off = sorted(math.dist((g['x'], g['y']), REAL[:2]) for g in got_ if g)
     up = sum(g['floor'] == 2 for g in got_ if g)
     print(f'floor not set: {len(off)}/20 told, {up} on the right floor, median {off[len(off) // 2]:.2f} m')
-    assert len(off) >= 18 and off[len(off) // 2] < 1.6
+    assert len(off) >= 12 and up >= len(off) - 2 and off[len(off) // 2] < 1.0
     print('TOF TESTS PASSED')
 
 

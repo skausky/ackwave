@@ -14,7 +14,7 @@
     return e;
   };
   const HDR = { 'X-Ackwave': '1' };
-  let slow = null, header = null, fast = null, es = null, seenAt = 0, health = null;
+  let slow = null, header = null, fast = null, es = null, seenAt = 0, heardAt = 0, health = null;
 
   // ---------- talking to the Pi ----------
   let toastT = 0;
@@ -42,24 +42,33 @@
     d.returnValue = 'no'; d.showModal();
     return new Promise((res) => { d.onclose = () => res(d.returnValue === 'yes'); });
   }
+  for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', () => {   // "Saved" stays readable when its sheet closes
+    const t = $('#toast');
+    if (t.parentNode === d) ([...document.querySelectorAll('dialog[open]')].pop() || document.body).append(t);
+  });
   function connect() {
     if (es) es.close();
+    heardAt = Date.now();                               // (or tried: the next try is a while after it)
     es = new EventSource('events?lite=1');
-    es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); seenAt = Date.now(); conn(); render(); });
+    es.addEventListener('slow', (e) => { slow = JSON.parse(e.data); seenAt = heardAt = Date.now(); conn(); if (!document.hidden || curView() === 'teach') render(); });
     es.addEventListener('fast', (e) => {                // several a second: only some screens need it, and once a second will do
       const v = curView();
-      if (v === 'now' && window.SimpleMap && !document.hidden) window.SimpleMap.feed(JSON.parse(e.data).people);
+      heardAt = Date.now();
+      if (v === 'now' && mapKind === 'radar' && window.SimpleMap && !document.hidden) window.SimpleMap.feed(JSON.parse(e.data).people);
       if (fast && !(v === 'alerts' || v === 'teach')) return;
       if (fast && Date.now() - fast.at < 900) return;
       const f = JSON.parse(e.data); fast = { at: Date.now(), activity: f.activity }; header = f.header || header;
     });
     es.onerror = conn;
   }
+  const STALE_MS = 6000, stale = () => seenAt > 0 && Date.now() - seenAt >= STALE_MS;   // what is on the page is no longer now
+  let wasStale = false;
   function conn() {
-    const ok = Date.now() - seenAt < 6000, c = $('#conn');
+    const ok = Date.now() - seenAt < STALE_MS, c = $('#conn');
     c.classList.toggle('ok', ok);
     const t = ok ? 'Live' : seenAt ? `No data since ${clock(seenAt / 1000)}` : 'Connecting';
     if (c.lastElementChild.textContent !== t) c.lastElementChild.textContent = t;
+    if (stale() !== wasStale) { wasStale = stale(); if (wasStale) render(); }   // nothing else draws the page once the data stops
   }
 
   // ---------- words ----------
@@ -118,7 +127,7 @@
     return by.length ? `on the line${by.length > 1 ? 's' : ''} from ${s.name} to ${list(by.length > 3 ? [...by.slice(0, 2), `${by.length - 2} more`] : by)}` : null;
   }
   const lineOf = (s) => `on the line from ${s.name} to ${routerOf(s.key)}`;
-  const STATES = { moving: ['Movement', 'move'], still: ['Someone, still', 'here'], empty: ['Quiet', 'quiet'], quiet: ['Quiet', 'quiet'],
+  const STATES = { moving: ['Movement', 'move'], still: ['Probably still here', 'here'], empty: ['Quiet', 'quiet'], quiet: ['Quiet', 'quiet'],
     calibrating: ['Getting ready', 'off'], weak: ['Weak signal', 'warn'], gone: ['Not heard', 'off'] };
   const stateWord = (s) => (STATES[s.state] || [s.word || s.state])[0];
   function actOf(key) {                                 // a taught activity ("In bed"), only when it says more than the state
@@ -132,11 +141,12 @@
   let back = 0, only = null, shown = 40;
   async function loadDay(b) {
     const t0 = dayStart(b), d = days.get(b);
-    if (d && d.t0 === t0 && (d.busy || Date.now() - d.at < (b ? 3600e3 : 120e3))) return;
-    days.set(b, { at: Date.now(), t0, log: d && d.t0 === t0 ? d.log : null, busy: true });
+    if (d && d.t0 === t0 && (d.busy || Date.now() - d.at < (d.failed ? 10e3 : b ? 3600e3 : 120e3))) return;
+    const had = d && d.t0 === t0 ? d.log : null;
+    days.set(b, { at: Date.now(), t0, log: had, busy: true, failed: !!(d && d.failed) });
     const got = await get(`api/sensors?hours=${((Date.now() / 1000 - t0) / 3600 + 0.05).toFixed(2)}`);
     const t1 = b ? dayStart(b - 1) : Infinity;
-    days.set(b, { at: Date.now() - (got ? 0 : 100e3), t0, log: got ? got.log.filter((e) => e.state === 'moving' && e.t1 > t0 && e.t0 < t1) : [] });
+    days.set(b, { at: Date.now(), t0, failed: !got, log: got ? got.log.filter((e) => e.state === 'moving' && e.t1 > t0 && e.t0 < t1) : had });   // not loaded isn't "nothing moved"
     render();
   }
   function moves(b) {                                   // newest first; today's include what is still going on
@@ -146,7 +156,7 @@
       if (e.state !== 'moving' || e.t1 <= t0 || seen.has(id)) continue;
       seen.add(id); out.push(e);
     }
-    if (!b) for (const s of now()) if (s.state === 'moving') out.push({ key: s.key, name: s.name, t0: s.since, t1: Date.now() / 1000, live: true, where: s.where });
+    if (!b) for (const s of now()) if (s.state === 'moving') out.push({ key: s.key, name: s.name, t0: s.since, t1: (stale() ? seenAt : Date.now()) / 1000, live: !stale(), where: s.where });
     return out.sort((x, y) => y.t0 - x.t0);
   }
   function evRow(e) {
@@ -160,17 +170,18 @@
   // ---------- Now ----------
   function renderNow() {
     const ss = now(), mv = ss.filter((s) => s.state === 'moving'), here = ss.filter((s) => s.state === 'still');
-    const all = moves(0), last = all.find((e) => !e.live);
+    const all = moves(0), last = all.find((e) => !e.live), old = stale(), loaded = !!(days.get(0) || {}).log;
     let word = 'Connecting…', sub = '', cls = '';
     if (slow) {
-      if (!ss.length) { word = 'No boards heard'; sub = 'Check that the hub is plugged in'; } else if (mv.length) {
+      if (old) { word = 'No live data'; sub = `Last heard from ackwave at ${clock(seenAt / 1000)}. Trying again by itself.`; } else if (!ss.length) { word = 'No boards heard'; sub = 'Check that the hub is plugged in'; } else if (mv.length) {
         word = `${list(mv.map((s) => s.name))} ${mv.length > 1 ? 'see' : 'sees'} movement`; cls = 'move';   // the sensor is sure of this much: it sees through walls and floors, so not "in" that room
         const est = [mv.length === 1 && whereNow(mv[0].key, mv[0].name), roomNow()].filter(Boolean).join(', ');
         sub = `Since ${clock(Math.min(...mv.map((s) => s.since)))} · ${est ? `Probably ${est}` : (mv.length === 1 && cap(linesNow(mv[0]))) || 'Where exactly isn\'t known'}`;
       } else if (ss.every((s) => s.state === 'gone')) { word = 'No boards heard'; sub = 'Check their power and the hub\'s USB cable'; } else if (ss.every((s) => ['calibrating', 'gone'].includes(s.state))) { word = 'Getting ready'; sub = 'Keep still for a few seconds'; } else {
-        word = here.length ? 'Someone home, still' : 'All quiet'; cls = here.length ? 'here' : 'quiet';
+        word = here.length ? 'Probably someone, still' : 'All quiet'; cls = here.length ? 'here' : 'quiet';
         const br = here.map((s) => [s, breathOf(s)]).filter(([, b]) => b);
-        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, br.length ? cap(br.map(([s, b]) => `${b.text}, ${lineOf(s)}`).join('; ')) : null, roomNow(), last ? `Last movement ${ago(last.t1)} in ${last.name}` : null].filter(Boolean).join(' · ');
+        const lost = ss.filter((s) => s.state === 'gone').map((s) => s.name);
+        sub = [here.length ? `Near ${list(here.map((s) => s.name))}` : null, br.length ? cap(br.map(([s, b]) => `${b.text}, ${lineOf(s)}`).join('; ')) : null, roomNow(), last ? `Last movement ${ago(last.t1)}, seen by ${last.name}` : null, lost.length ? `${list(lost)} not heard` : null].filter(Boolean).join(' · ');
       }
     }
     if (changed('hero', [word, sub, cls])) { $('#hero').className = `hero ${cls}`; $('#hero-word').textContent = word; $('#hero-sub').textContent = sub; }
@@ -179,12 +190,13 @@
     const spans = all.map((e) => [Math.max(e.t0, dayStart(0)), e.t1]).sort((a, b) => a[0] - b[0]);   // the house's: boards at the same time count once
     let tot = 0, end = 0;
     for (const [a, b] of spans) { tot += Math.max(0, b - Math.max(a, end)); end = Math.max(end, b); }
-    const facts = [['Sensors', `${heard} of ${ss.length}`], ['Moving today', tot ? dur(tot) : 'none'], ['Alerts on', `${rules}${muted ? ', muted' : ''}`]];
+    const facts = [['Sensors', old ? '–' : `${heard} of ${ss.length}`], ['Moving today', !loaded ? '…' : tot ? dur(tot) : 'none'], ['Alerts on', `${rules}${muted ? ', muted' : ''}`]];
     if (changed('facts', facts)) $('#facts').replaceChildren(...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
     const rows = ss.map((s) => {
+      if (old) return [s.key, s.name, 'No live data', 'off', `At ${clock(seenAt / 1000)}: ${stateWord(s).toLowerCase()}`];
       const st = STATES[s.state] || [s.word, 'off'], act = s.state === 'gone' ? null : actOf(s.key), prev = all.find((e) => e.key === s.key && !e.live);
       const note = s.state === 'moving' ? cap(whereNow(s.key, s.name) || linesNow(s)) || `Since ${clock(s.since)}` : s.state === 'gone' ? 'Check that it has power' : s.state === 'weak' ? 'Move it closer to the router'
-        : s.state === 'calibrating' ? 'Leave the room for 10 seconds' : prev ? `Last movement ${ago(prev.t1)}${whereThen(prev) ? `, ${whereThen(prev)}` : ''}` : 'No movement today';
+        : s.state === 'calibrating' ? 'Leave the room for 10 seconds' : prev ? `Last movement ${ago(prev.t1)}${whereThen(prev) ? `, ${whereThen(prev)}` : ''}` : loaded ? 'No movement today' : 'Loading today…';
       const br = breathOf(s);
       return [s.key, s.name, st[0], st[1], [act, br && cap(`${br.text}, ${lineOf(s)}`), note].filter(Boolean).join(' · ')];
     });
@@ -208,22 +220,25 @@
     if (window.SimpleMap) $('#map-box').hidden = !window.SimpleMap.render($('#map'), slow);
     fullMap();
     const top = all.slice(0, 5);
-    if (changed('latest', [top.map((e) => [e.key, e.t0, e.live || Math.round(e.t1), e.live && whereNow(e.key, e.name)]), slow.clock12])) {
-      $('#latest').replaceChildren(...(top.length ? top.map(evRow) : [el('p', { className: 'empty', textContent: 'No movement yet today.' })]));
+    if (changed('latest', [top.map((e) => [e.key, e.t0, e.live || Math.round(e.t1), e.live && whereNow(e.key, e.name)]), slow.clock12, loaded])) {
+      $('#latest').replaceChildren(...(top.length ? top.map(evRow) : [el('li', { className: 'empty', textContent: loaded ? 'No movement yet today.' : 'Loading…' })]));
     }
   }
 
-  $('#map-big').onclick = (e) => {                      // (not the browser's own full screen: Home Assistant's frame may refuse it)
-    const on = $('#map-box').classList.toggle('big');
-    e.target.textContent = on ? 'Close' : 'Expand'; e.target.setAttribute('aria-pressed', String(on)); document.body.style.overflow = on ? 'hidden' : '';
+  const isBig = () => $('#map-box').classList.contains('big');
+  function setBig(on) {                                 // (not the browser's own full screen: Home Assistant's frame may refuse it)
+    const b = $('#map-big');
+    $('#map-box').classList.toggle('big', on);
+    b.textContent = on ? 'Close' : 'Expand'; b.setAttribute('aria-pressed', String(on)); document.body.style.overflow = on ? 'hidden' : '';
     window.SimpleMap.redraw();
-  };
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#map-box').classList.contains('big')) $('#map-big').click(); });
+  }
+  $('#map-big').onclick = () => setBig(!isBig());
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && isBig() && !document.querySelector('dialog[open]')) setBig(false); });   // (a sheet over it closes first)
 
   // ---------- one sensor ----------
   let sheetLive = null;
   function sheet(title, kids, live) {
-    $('#sheet-body').replaceChildren(el('div', { className: 'sheet-top' }, el('h2', { textContent: title }),
+    $('#sheet-body').replaceChildren(el('div', { className: 'sheet-top' }, el('h2', { id: 'sheet-title', textContent: title }),
       el('button', { type: 'button', className: 'btn ghost', textContent: 'Close', onclick: closeSheet })), ...kids);
     sheetLive = live || null;
     if (live) live();
@@ -327,7 +342,8 @@
     }
     const got = all.filter((e) => !only || e.key === only);
     $('#ev-title').textContent = only ? `Movement: ${names.get(only) || ''}` : 'Movement'; $('#ev-all').hidden = !only;
-    $('#day-empty').hidden = got.length > 0; $('#day-empty').textContent = d && d.log ? 'No movement recorded.' : 'Loading…';
+    const miss = !(d && d.log);
+    $('#day-empty').hidden = got.length > 0 && !miss; $('#day-empty').textContent = !miss ? 'No movement recorded.' : d && d.failed ? 'This day could not be loaded. Trying again.' : 'Loading…';
     $('#ev-more').hidden = got.length <= shown;
     if (changed('events', [back, only, shown, got.length, got[0] && [got[0].t0, got[0].live, whereNow(got[0].key, '')], slow && slow.clock12])) $('#events').replaceChildren(...got.slice(0, shown).map(evRow));
   }
@@ -358,6 +374,7 @@
   function renderSetup() {
     if (!slow) return;
     renderTof();
+    window.SimpleMap.load();                            // units and the house come from the layout, also when this screen opens first
     const boards = [];
     if (slow.hub_board && slow.hub_board.mac) boards.push(['hub', slow.hub_board.nick || slow.hub_board.name || 'Hub', true]);
     for (const b of slow.boards || []) boards.push([`sat:${b.mac}`, b.nick || b.name, false]);
@@ -427,6 +444,7 @@
     const v = curView();
     for (const s of VIEWS) $(`#v-${s}`).hidden = s !== v;
     for (const a of document.querySelectorAll('.tabs a')) if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+    if (v !== 'now' && isBig()) setBig(false);          // (the phone's Back button, from the expanded map)
     window.scrollTo(0, 0);
     fullMap();
     if (v === 'setup' && !scanned && slow && slow.network && !(slow.network.nets || []).length && slow.network.state === 'idle') { scanned = true; cmd({ cmd: 'scan' }, 'silent'); }
@@ -441,7 +459,7 @@
     if (sheetLive && $('#sheet').open) sheetLive();
   }
   window.Ack = { $, el, cmd, ask, toast, get, sheet, closeSheet, chips, many, toggle, field, changed, clock, dur, ago, list, cap, now, nameOf, ends, endName, render, boardCfg,
-    get slow() { return slow; }, get header() { return header; }, get at() { return seenAt; } };
+    get slow() { return slow; }, get header() { return header; }, get at() { return seenAt; }, get stale() { return stale(); } };
   window.AckSimple = { whereNow, whereThen };           // for tests
   window.addEventListener('hashchange', view);
   window.addEventListener('DOMContentLoaded', () => {
@@ -450,7 +468,12 @@
     connect(); loadDay(0); view();
     const h = async () => { const g = await get('api/visits?hours=1'); if (g) health = g.health || null; };
     h(); setInterval(h, 60000);
-    setInterval(() => { conn(); loadDay(0); }, 3000);
-    document.addEventListener('visibilitychange', () => { fullMap(); if (!document.hidden && Date.now() - seenAt > 5000) connect(); });   // a phone waking up: at once, not at the browser's next try
+    setInterval(() => {
+      conn();
+      if (document.hidden) return;
+      loadDay(0);
+      if (Date.now() - heardAt > 12000) connect();      // a browser gives up for good when the add-on restarts (the proxy answers 502)
+    }, 3000);
+    document.addEventListener('visibilitychange', () => { fullMap(); if (document.hidden) return; if (Date.now() - seenAt > 5000) connect(); if (slow) { conn(); render(); } });   // a phone waking up: at once, not at the browser's next try
   });
 })();

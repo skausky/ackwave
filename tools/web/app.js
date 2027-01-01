@@ -294,16 +294,17 @@ function allBoardsBadge() {
   const weak = now.filter((x) => x.state === 'weak');
   const e = $('#badge');
   // never blank: a weak router link can't say still, so with every board heard on a weak link it says so
+  const none = gone.length === now.length;              // no board heard: that is not 'still'
   const unsure = !moving.length && weak.length && weak.length === now.length - gone.length;
-  const word = moving.length ? 'MOVING' : unsure ? 'UNSURE' : 'STILL';
+  const word = none ? 'NO DATA' : moving.length ? 'MOVING' : unsure ? 'UNSURE' : 'STILL';
   e.textContent = word;
-  e.style.color = moving.length ? '#ff5d55' : unsure ? '#f0a83a' : '#3ecf8e';
+  e.style.color = none ? C.muted : moving.length ? '#ff5d55' : unsure ? '#f0a83a' : '#3ecf8e';
   e.classList.remove('long');
-  const sub = moving.length ? moving.map((x) => `${x.name}${x.grade === 'possible' ? ' (possible)' : ''}`).join(', ')
+  const sub = none ? 'no board is heard' : moving.length ? moving.map((x) => `${x.name}${x.grade === 'possible' ? ' (possible)' : ''}`).join(', ')
     : unsure ? 'link weak: unsure' : `${now.length - gone.length - weak.length} of ${now.length} boards quiet`;
   $('#badge-sub').textContent = sub + (weak.length && !unsure ? ` · weak link (unsure): ${weak.map((x) => x.name).join(', ')}` : '')
-    + (gone.length ? ` · not heard: ${gone.map((x) => x.name).join(', ')}` : '');
-  document.title = `${moving.length ? 'Moving: ' + sub : 'Still'} · ackwave`;
+    + (gone.length && !none ? ` · not heard: ${gone.map((x) => x.name).join(', ')}` : '');
+  document.title = `${none ? 'No data' : moving.length ? 'Moving: ' + sub : 'Still'} · ackwave`;
   return true;
 }
 // Each board's own link to its router, not the hub's alone: h.link is only the hub's (the pill
@@ -381,7 +382,7 @@ function renderLight(l) {
   }
   if (page !== 'settings') return;
   if (document.activeElement !== $('#light-on')) $('#light-on').checked = l.enabled;
-  if (document.activeElement !== $('#light-name')) $('#light-name').value = l.name && l.name !== 'Smart plug' ? l.name : '';
+  if (document.activeElement !== $('#light-name') && !$('#light-name').dataset.edited) $('#light-name').value = l.name && l.name !== 'Smart plug' ? l.name : '';
   for (const [id, host] of [['#light-on-url', l.on_host], ['#light-off-url', l.off_host]]) {
     const e = $(id);
     e.dataset.saved = host ? `saved · goes to ${host} (paste a new one to replace it)` : '';
@@ -410,12 +411,13 @@ $('#light-on').onchange = async (e) => {
   if (!(await cmd(body))) e.target.checked = !e.target.checked;
   else { $('#light-on-url').value = ''; $('#light-off-url').value = ''; }
 };
+$('#light-name').oninput = () => { $('#light-name').dataset.edited = '1'; };   // typed, not saved yet: kept
 $('#light-save').onclick = async () => {
   const body = { cmd: 'light', off_after: +$('#light-after').value, name: $('#light-name').value.trim() };
   const on = $('#light-on-url').value.trim(), off = $('#light-off-url').value.trim();
   if (on) body.on_url = on;
   if (off) body.off_url = off;
-  if (await cmd(body)) { $('#light-on-url').value = ''; $('#light-off-url').value = ''; }
+  if (await cmd(body)) { $('#light-on-url').value = ''; $('#light-off-url').value = ''; delete $('#light-name').dataset.edited; }
 };
 $('#light-after').onchange = (e) => cmd({ cmd: 'light', off_after: +e.target.value });
 $('#light-test-on').onclick = () => cmd({ cmd: 'light_test', what: 'on' });
@@ -2743,7 +2745,7 @@ $('#ovm-fit').onclick = () => window.AckMap.refit();
 $('#hm-details').onclick = () => { const on = !window.AckMap.viewFlags().details; window.AckMap.setDetails(on); mapFlag('ackwave.mapDetails', on); syncMapFlags(); };
 setTimeout(() => {
   if (window.AckMap) {
-    window.AckMap.setDetails(mapFlag('ackwave.mapDetails'));
+    if (page === 'classic') window.AckMap.setDetails(mapFlag('ackwave.mapDetails'));   // Home always opens clean
     let h = null;                                   // the hot spots' range
     try { h = localStorage.getItem('ackwave.hot'); } catch (e) { /* private mode */ }
     if (h) window.AckMap.setHot(h);

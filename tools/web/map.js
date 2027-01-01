@@ -50,7 +50,7 @@ window.AckMap = (() => {
   let tool = null;                          // {kind: 'move'|'scale'|'align', id, pts: [], step}
   let readOnly = false;                     // on Home: look, pan and zoom; nothing is moved or saved
   // Map page lock (2026-12-09): locked each time the page opens. Locked, a drag only pans: boards,
-  // routers, zones and arrows can't be moved by accident. Draw a zone, the picture tools and the
+  // routers and zones can't be moved by accident. Draw a zone, the picture tools and the
   // walk check still work. (Nothing is kept in the browser: the map lives on the Pi.)
   let locked = true;
   function setLocked(on) {
@@ -252,7 +252,10 @@ window.AckMap = (() => {
     return out.filter(({ a }) => (showOnly === 'hub' ? a === HUB : a.key === showOnly));
   }
   const weak = (r) => r.rssi !== null && r.rssi !== undefined && r.rssi <= WEAK_DBM;
-  const moving = (r) => (r.link ? !!r.link.moving && r.board.state !== 'gone'
+  // No news from the Pi for a while: nothing on the map is 'now' any more
+  let liveAt = 0;
+  const noNews = () => liveAt > 0 && performance.now() - liveAt > 6000;
+  const moving = (r) => (noNews() ? false : r.link ? !!r.link.moving && r.board.state !== 'gone'
     : r.board ? r.board.state === 'motion' : r.key === 'ap:0' ? boardMotion : !!r.moving);
 
   // ---------- placing what you didn't: from who hears it, how strongly ----------
@@ -464,7 +467,8 @@ window.AckMap = (() => {
         n.x = n.hint.x; n.y = n.hint.y; n.auto = null; continue;
       }
       if (n.fit && !(located[key] || {}).walk && !(home && !inZone(wz, n.fit)) && (!n.hint || Math.hypot(n.fit.x - n.hint.x, n.fit.y - n.hint.y) <= n.hint.r + 0.5)) {   // the Pi fitted it (signal + movement)
-        n.x += (n.fit.x - n.x) * (n.auto ? 0.3 : 1); n.y += (n.fit.y - n.y) * (n.auto ? 0.3 : 1);
+        const g = n.auto && Math.hypot(n.fit.x - n.x, n.fit.y - n.y) > 0.01 ? 0.3 : 1;   // there: it stops (and stops being saved)
+        n.x += (n.fit.x - n.x) * g; n.y += (n.fit.y - n.y) * g;
         n.auto = { x: n.fit.x, y: n.fit.y, a: 1, b: 1, rot: 0, heardBy: 0, floor: n.floor || M.hubFloor }; moved = true; continue;
       }
       if (n.hint && n.hint.r <= 1) { n.x = n.hint.x; n.y = n.hint.y; n.auto = null; continue; }   // your spot
@@ -901,14 +905,13 @@ window.AckMap = (() => {
     ctx.fill(); ctx.stroke();
     label(x, y + 13, 'Light', on ? 'on' : lightInfo.state, on ? warn : css('--fg'));
   }
-  // A board's facing: an arrow you drag to aim, and its pattern as a faint
-  // outline (how far it hears each way). Not set yet: a faint arrow up,
-  // on the Map page only, as a hint that it can be turned.
+  // A board's facing: an arrow towards the router, and its pattern as a faint
+  // outline (how far it hears each way). Set by the Pi (web.py aim_boards), not dragged.
   const AIM_PX = 34;
   const aimOf = (m) => { const f = facingOf(m); return typeof f === 'number' ? f : -Math.PI / 2; };
   function drawFacing(m) {
     const f = facingOf(m), set = typeof f === 'number';
-    if (!set && readOnly) return;
+    if (!set) return;
     const x = X(m.x), y = Y(m.y), a = aimOf(m), col = css('--accent');
     ctx.save();
     if (set) {                                     // the pattern: r(angle) ~ gain that way
@@ -932,14 +935,6 @@ window.AckMap = (() => {
     ctx.lineTo(tx + 6 * Math.cos(a - 2.4), ty + 6 * Math.sin(a - 2.4));
     ctx.closePath(); ctx.fill();
     ctx.restore();
-  }
-  function facingHit(px, py) {
-    const nodes = [HUB, ...others.map((b) => M.nodes.get(b.key)).filter(Boolean)];
-    for (const m of nodes) {
-      const a = aimOf(m), tx = X(m.x) + AIM_PX * Math.cos(a), ty = Y(m.y) + AIM_PX * Math.sin(a);
-      if (Math.hypot(px - tx, py - ty) <= 11) return m;
-    }
-    return null;
   }
   // A small glyph in a dot: Wi-Fi arcs for a router, the maker's initial for a device
   function glyph(x, y, r, n) {
@@ -1125,8 +1120,8 @@ window.AckMap = (() => {
     for (const pl of personLabels) label(...pl);    // people's names last: they find room around everything else
     personLabels = [];
     for (const pl of later) label(...pl);
-    $('#map-msg').textContent = !L0.length ? 'Waiting for live links: the router appears once the board hears it.'
-      : unsure ? `${unsure} radio${unsure > 1 ? 's' : ''} not shown: ${unsure > 1 ? 'their spots aren\'t' : 'its spot isn\'t'} sure enough yet (Show all to see ${unsure > 1 ? 'them' : 'it'})` : '';
+    $('#map-msg').textContent = noNews() ? 'No live data: reconnecting. Movement is hidden until it is back.' : !L0.length ? 'Waiting for live links: the router appears once the board hears it.'
+      : unsure ? `${unsure} radio${unsure > 1 ? 's' : ''} not shown: ${unsure > 1 ? 'their spots aren\'t' : 'its spot isn\'t'} sure enough yet (More map tools, Hide unsure spots)` : '';
   }
   // A router: how sure you are of where it is. Exactly (placed), roughly
   // (a circle you drag: auto-placement and the tracking stay inside it), or
@@ -1272,7 +1267,7 @@ window.AckMap = (() => {
       return `${(n && n.name) || (k === 'hub' ? 'Hub' : k.slice(-5))} (${fmtLen(r ? r.err_m : 0)} off)`;
     });
     if (!sus.length) return '';
-    return `. ${sus.join(', ')}: located far from where you put ${sus.length > 1 ? 'them' : 'it'}, so check ${sus.length > 1 ? 'their' : 'its'} spot, floor and facing on the map (or walls there fade the signal more than elsewhere). Until it fits, it doesn't count toward placing anything else`;
+    return `. ${sus.join(', ')}: located far from where you put ${sus.length > 1 ? 'them' : 'it'}, so check ${sus.length > 1 ? 'their' : 'its'} spot and floor on the map (or walls there fade the signal more than elsewhere). Until it fits, it doesn't count toward placing anything else`;
   }
   // Where an auto-placed node probably is: a soft ellipse (about 1 sigma)
   function drawLikely() {
@@ -1401,24 +1396,31 @@ window.AckMap = (() => {
   // The dot is the Pi's (track.py, all the time, every line, checked by itself: tools/selfcheck.py),
   // so the page shows what the house measures; the browser no longer tracks on its own.
   let stillSpots = [];                              // where people stopped and probably still are (presence.py)
+  let piLines = [];                                 // movement on one link alone: somewhere along it (web.py _line_fix)
   let piPeople = null;                              // slow.tracked.people, once a second
   const GLOW_MS = 3000;
   const holdMs = () => (simple() ? 8000 : GLOW_MS);  // Home: a dot the Pi drops for a moment fades slowly (no blinking)                             // a dot no longer seen fades out over this, where it was last (like the boards: 3 s)
+  // Which board someone is around is all the data backs (track.py settle): the area, not a spot in it
+  const AREA_M = 4;
+  function asArea(p) {
+    const at = p.place && endPos(p.place), spot = { x: p.x, y: p.y };
+    return at ? { ...p, x: at.x, y: at.y, r: AREA_M, speed: 0, heading: null, spot } : { ...p, r: Math.max(AREA_M, p.r), speed: 0, heading: null, spot };
+  }
   function syncPi(t) {
     if (!track.grid) track.grid = { x0: 0, y0: 0, gw: 1, gh: 1, cs: 1 };
-    const before = track.people.slice();
-    for (const q of piPeople || []) {
+    const before = track.people.slice(), now = noNews() ? [] : piPeople || [];   // no news: the dots fade out
+    for (const q of now) {
       let p = track.people.find((x) => x.id === q.id);
       if (!p) { p = newPerson(t); p.id = q.id; p.fromPi = true; track.people.push(p); }
       const moved = !p.est || Math.hypot(p.est.x - q.x, p.est.y - q.y) > 0.05;
-      p.est = { x: q.x, y: q.y, r: q.r };
+      p.est = { x: q.x, y: q.y, r: q.r }; p.spot = q.spot; p.place = q.place;
       p.seen = t;
       if (q.speed > 0.15 || moved) p.walked = t;
       p.speed = q.speed || 0; p.heading = q.heading;
-      if (moved) { p.trail.push({ x: q.x, y: q.y, t }); dirty = true; }
+      if (moved) dirty = true;                       // (no trail: areas, not a path)
       while (p.trail.length && t - p.trail[0].t > TRAIL_MS) p.trail.shift();
     }
-    const ids = new Set((piPeople || []).map((q) => q.id));
+    const ids = new Set(now.map((q) => q.id));
     track.people = track.people.filter((p) => ids.has(p.id) || t - p.seen < holdMs());   // gone: fades out where last seen
     keepGhosts(before, track.people, t);
     track.people.forEach((p, i) => { p.color = PERSON_C[i % PERSON_C.length]; });
@@ -1837,14 +1839,21 @@ window.AckMap = (() => {
       : 'Drag a rectangle over the area. Then name it: it shows in the Zones list.');
     renderAsk();
   }
+  function zonesFull() {                             // the Pi keeps 16: one more and it refuses the whole save
+    if (M.zones.length < 16) return false;
+    if (typeof window.toast === 'function') window.toast('16 zones at most: remove one first', true);
+    return true;
+  }
   function finishZone(d) {
     setZoneDraw(false);
     const x = Math.min(d.wx0, d.wx1), y = Math.min(d.wy0, d.wy1), w = Math.abs(d.wx1 - d.wx0), h = Math.abs(d.wy1 - d.wy0);
     if (w < 0.5 || h < 0.5) return;                  // a tap, not a rectangle
     const first = !houseZone();                      // no house yet for this network: this is it, routers and devices go there
-    const name = (prompt(first ? 'A name for the area around your house (the Pi places routers and devices inside it)'
-      : 'A name for this area (e.g. Kitchen, Front door)', first ? 'House' : `Area ${M.zones.length + 1}`) || '').slice(0, 32)
-      || (first ? 'House' : `Area ${M.zones.length + 1}`);
+    if (zonesFull()) return;
+    const typed = prompt(first ? 'A name for the area around your house (the Pi places routers and devices inside it)'
+      : 'A name for this area (e.g. Kitchen, Front door)', first ? 'House' : `Area ${M.zones.length + 1}`);
+    if (typed === null) return;                      // Cancel: no zone
+    const name = typed.trim().slice(0, 32) || (first ? 'House' : `Area ${M.zones.length + 1}`);
     const z = { id: Math.random().toString(36).slice(2, 10), name, x, y, w, h, notify: false, night: false, light: false, watch: false };
     M.zones.push(z);
     if (first) { watchIt(z, true); accNote(`${name} is the watched house: your router and every device on its network go in it by themselves, and people are placed only inside it.`); }
@@ -1976,8 +1985,8 @@ window.AckMap = (() => {
   const SPOT_LABELS = 1;                             // the strongest one is named; the others only glow
   function endPos(k) { return k === 'hub' ? HUB : M.nodes.get(k) || null; }
   function drawWireSpots(t) {
-    const wv = wireView;
-    if (!wv || !wv.wires) return;
+    const wv = wireView, lit = new Set(piLines.map((p) => [...p.line].sort().join('|')));
+    if (!wv || !wv.wires || noNews() || (clean() && (lit.size || track.people.some((p) => p.fromPi && t - p.seen < 1200)))) return;   // clean view: one movement, one place
     const ends = wv.ends || {};
     const name = (k) => (ends[k] && ends[k].name) || (M.nodes.get(k) || {}).name || k;
     const col = css('--motion');
@@ -1991,7 +2000,7 @@ window.AckMap = (() => {
     for (const w of wv.wires) {
       if (!w.span || !(w.state === 'moving' || w.state === 'recent')) continue;
       const a = endPos(w.a), b = endPos(w.b);
-      if (!a || !b) continue;
+      if (!a || !b || lit.has([w.a, w.b].sort().join('|'))) continue;   // already said by drawLines
       const [s0, s1] = w.where === 'between' ? [0.3, 0.7] : w.span;
       const P = (f) => ({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f });
       const p0 = P(s0), p1 = P(s1), recent = w.state === 'recent';
@@ -2023,9 +2032,11 @@ window.AckMap = (() => {
   }
 
   function drawPresence(t) {
+    drawLines();
+    drawAreas(t);
     const many = track.people.length > 1;
     track.people.forEach((p, i) => {
-      if (!p.est) return;
+      if (!p.est || p.fromPi) return;
       const k = p.showAt ? 1 - Math.exp(-Math.min(1000, Math.max(0, t - p.showAt)) / 350) : 1;   // glide, never jump
       p.show = p.show ? { x: p.show.x + (p.est.x - p.show.x) * k, y: p.show.y + (p.est.y - p.show.y) * k } : { x: p.est.x, y: p.est.y };
       p.showAt = t;
@@ -2049,7 +2060,7 @@ window.AckMap = (() => {
         ctx.strokeStyle = alpha(col, 0.55); ctx.lineWidth = 1.5; ctx.setLineDash([3, 5]);
         ctx.beginPath(); ctx.arc(x, y, vr, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
         ctx.restore();
-        personLabels.push([x, y + 8, 'Someone around here', `somewhere within ${fmtLen(p.est.r)}`, col, true]);
+        personLabels.push([x, y + 8, p.place ? `Movement around ${p.place === 'hub' ? 'the hub' : (M.nodes.get(p.place) || {}).name || 'a board'}` : 'Someone around here', `somewhere within ${fmtLen(p.est.r)}`, col, true]);
         return;
       }
       hg.addColorStop(0, alpha(col, 0.38)); hg.addColorStop(0.5, alpha(col, 0.14)); hg.addColorStop(1, alpha(col, 0));
@@ -2219,7 +2230,9 @@ window.AckMap = (() => {
         ctx.setLineDash([]);
         ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'center';
         ctx.fillStyle = occ ? css('--motion') : css('--accent');
-        ctx.fillText(z.name + (occ ? ' · motion' : '') + '', X(m.x), Y(m.y) + r + 14);
+        const nt = z.name + (occ ? ' · motion' : ''), nw = ctx.measureText(nt).width / 2 + 2;
+        ctx.fillText(nt, X(m.x), Y(m.y) + r + 14);
+        labelBoxes.push({ x0: X(m.x) - nw, x1: X(m.x) + nw, y0: Y(m.y) + r + 2, y1: Y(m.y) + r + 19 });
         ctx.restore();
         continue;
       }
@@ -2233,7 +2246,9 @@ window.AckMap = (() => {
       ctx.setLineDash([]);
       ctx.font = '600 12px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
       ctx.fillStyle = occ ? css('--motion') : css('--accent');
-      ctx.fillText(calm ? z.name : z.name + (z.watch ? ' · watched' : '') + (occ ? ' · someone here' : ''), x + 6, y + 5);
+      const zt = calm ? z.name : z.name + (z.watch ? ' · watched' : '') + (occ ? ' · someone here' : '');
+      ctx.fillText(zt, x + 6, y + 5);
+      labelBoxes.push({ x0: x + 4, x1: x + 8 + ctx.measureText(zt).width, y0: y + 3, y1: y + 20 });   // other names keep off it
       if (!readOnly && !(calm && locked)) {          // the corner to resize it
         ctx.beginPath(); ctx.arc(x + w, y + h, 6, 0, Math.PI * 2);
         ctx.fillStyle = css('--accent'); ctx.fill();
@@ -2261,19 +2276,48 @@ window.AckMap = (() => {
   // Someone who stopped: a hollow dot where they were last placed, breathing slowly (nobody can measure where a
   // still person is), fainter as the minutes pass
   function drawStill(s, t) {
-    const x = X(s.x), y = Y(s.y), ago = Math.max(0, Date.now() - s.since * 1000), fade = Math.max(0.45, 1 - 0.55 * ago / STILL_MS);
-    const ph = reduced.matches ? 0.5 : 0.5 - 0.5 * Math.cos((t % 4000) / 4000 * 2 * Math.PI);
+    const b = endPos(s.board) || s, x = X(b.x), y = Y(b.y), ago = Math.max(0, Date.now() - s.since * 1000), fade = Math.max(0.45, 1 - 0.55 * ago / STILL_MS);
+    const ph = reduced.matches ? 0.5 : 0.5 - 0.5 * Math.cos((t % 4000) / 4000 * 2 * Math.PI), r = Math.max(30, AREA_M * M.view.s);
     ctx.save();
     ctx.globalAlpha = fade;
-    ctx.fillStyle = alpha(STILL_C, 0.12 + 0.12 * ph); ctx.beginPath(); ctx.arc(x, y, 15 + 5 * ph, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = css('--card2') || '#18202b'; ctx.strokeStyle = STILL_C; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    if (s.r <= RING_MAX) {
-      ctx.lineWidth = 1; ctx.setLineDash([3, 5]); ctx.beginPath(); ctx.arc(x, y, Math.max(20, s.r * M.view.s), 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
-    }
+    ctx.fillStyle = alpha(STILL_C, 0.08 + 0.06 * ph); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = alpha(STILL_C, 0.6); ctx.lineWidth = 1; ctx.setLineDash([3, 5]); ctx.stroke(); ctx.setLineDash([]);
     ctx.restore();
     if (!reduced.matches) dirty = true;
-    personLabels.push([x, y + 24, 'Probably still here', `stopped ${agoWords(ago)} · ± ${fmtLen(s.r)}`, STILL_C, true]);
+    personLabels.push([x, y + 24, 'Probably still around here', `last moved ${agoWords(ago)}`, STILL_C, true]);
+  }
+  // Where people the Pi tracks are: the area around a board, lit as a whole, no dot and no path in it
+  // (track.py settle: which board says something, where around it doesn't)
+  function drawAreas(t) {
+    const done = new Set();
+    for (const p of track.people) {
+      const k = p.place || '?' + p.id;
+      if (!p.fromPi || !p.est || done.has(k)) continue;
+      done.add(k);
+      const gone = t - p.seen > 1200, x = X(p.est.x), y = Y(p.est.y), r = Math.max(30, Math.min(p.est.r, 8) * M.view.s), col = '#ff9646';
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      for (const [q, a] of [[0, 0.34], [0.75, 0.26], [1, 0]]) g.addColorStop(q, alpha(col, p.place ? a : a / 2));
+      ctx.save(); ctx.globalAlpha = gone ? Math.max(0.1, 1 - (t - p.seen) / holdMs()) : 1;
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+      if (!p.place) { ctx.strokeStyle = alpha(col, 0.6); ctx.lineWidth = 1; ctx.setLineDash([3, 5]); ctx.stroke(); }
+      ctx.restore();
+      if (gone) dirty = true;
+      const name = p.place === 'hub' ? 'the hub' : (M.nodes.get(p.place) || {}).name || 'a board';
+      personLabels.push([x, y + 26, p.place ? `${gone ? 'Last movement' : 'Movement'} around ${name}` : `${gone ? 'Last movement' : 'Movement'}, area unclear`, `somewhere within ${fmtLen(p.est.r)}`, '#ffb070', true]);
+    }
+  }
+  // Movement on one link alone: which link, not where along it. All of it lit, no dot (web.py _line_fix)
+  function drawLines() {
+    if (noNews()) return;
+    const done = new Set(), end = (k) => (k === 'hub' ? 'the hub' : (M.nodes.get(k) || {}).name || 'a device');
+    for (const p of piLines) {
+      const k = [...p.line].sort().join('|'), [a, b] = p.line.map(endPos);
+      if (!a || !b || done.has(k)) continue;         // two people on one link: said once
+      done.add(k);
+      ctx.save(); ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255,150,70,.35)'; ctx.lineWidth = 14;
+      ctx.beginPath(); ctx.moveTo(X(a.x), Y(a.y)); ctx.lineTo(X(b.x), Y(b.y)); ctx.stroke(); ctx.restore();
+      personLabels.push([(X(a.x) + X(b.x)) / 2, (Y(a.y) + Y(b.y)) / 2, 'Movement somewhere along here', `between ${end(p.line[0])} and ${end(p.line[1])}`, '#ffb070', true]);
+    }
   }
   function drawTrack(t) {
     const g = track.grid;
@@ -2290,11 +2334,14 @@ window.AckMap = (() => {
       ctx.restore();
       dirty = true;
     }
-    for (const s of stillSpots) drawStill(s, t);
+    const stillBy = new Set(track.people.filter((p) => p.fromPi).map((p) => p.place));   // moving there now says more
+    for (const s of stillSpots) if (!stillBy.has(s.board)) { stillBy.add(s.board); drawStill(s, t); }
+    drawAreas(t);
+    drawLines();
     if (!g || !track.people.length) return;
     const many = track.people.length > 1;
     track.people.forEach((p, i) => {
-      if (!p.est) return;
+      if (!p.est || p.fromPi) return;
       // glide: the dot eases towards each new estimate (about a quarter second) instead of jumping
       const k = p.showAt ? 1 - Math.exp(-Math.min(1000, Math.max(0, t - p.showAt)) / 250) : 1;
       p.show = p.show ? { x: p.show.x + (p.est.x - p.show.x) * k, y: p.show.y + (p.est.y - p.show.y) * k } : { x: p.est.x, y: p.est.y };
@@ -2504,8 +2551,8 @@ window.AckMap = (() => {
       el('div', { className: 'ms-trust' },
         el('b', { textContent: 'Trust most, in this order' }),
         el('ol', {},
-          el('li', { textContent: "A board's own cone turning red: that board itself sees movement (what its buzzer and LED follow)." }),
-          el('li', { textContent: 'The red dot: two or more boards agree where someone is.' }),
+          el('li', { textContent: "A board's own square turning red: that board itself sees movement (what its buzzer and LED follow)." }),
+          el('li', { textContent: 'An orange area: movement around that board. Which board is the part that holds up; where inside the area isn\'t measured.' }),
           el('li', { textContent: 'A link glowing: someone near that line, somewhere along it.' }),
           el('li', { textContent: 'Dashed rings: where signal strength alone puts a router or device (the ring is its error).' }))));
   }
@@ -2627,7 +2674,7 @@ window.AckMap = (() => {
     det.ontoggle = () => { floorsOpen = det.open; };
     for (const ev of ['pointerdown', 'touchstart', 'focusin', 'input', 'change'])
       det.addEventListener(ev, () => { floorsTouched = performance.now(); }, { passive: true });
-    det.append(el('summary', { textContent: 'Floors, facing and signal' }));
+    det.append(el('summary', { textContent: 'Floors and signal' }));
     const row = (name, val, auto, set) => {
       const sel = el('select', { className: 'small' });
       if (auto !== null) sel.append(el('option', { value: '0', textContent: auto ? `auto (${auto})` : 'auto' }));
@@ -2636,24 +2683,22 @@ window.AckMap = (() => {
       sel.onchange = () => { set(+sel.value); locAt = 0; heatKey = ''; dirty = true; floorsEl = null; renderList(); scheduleSave(); };
       return el('label', { className: 'map-floor-row' }, el('span', { textContent: name }), sel);
     };
-    const aim = (m, clear) => {                    // facing: shown, and clearable
+    const aim = (m) => {                           // facing: shown only, the Pi sets it
       const f = facingOf(m);
-      if (typeof f !== 'number') return el('span', { className: 'muted small', textContent: 'facing: drag its arrow' });
+      if (typeof f !== 'number') return el('span', { className: 'muted small', textContent: 'faces: set once a router is in the watched zone' });
       const compass = ['east', 'south-east', 'south', 'south-west', 'west', 'north-west', 'north', 'north-east'];
       const i = ((Math.round(f / (Math.PI / 4)) % 8) + 8) % 8;
-      const b = el('button', { type: 'button', className: 'ghost small', textContent: `faces ${compass[i]} · clear` });
-      b.onclick = () => { clear(); heatKey = ''; locAt = 0; dirty = true; floorsEl = null; renderList(); scheduleSave(); };
-      return b;
+      return el('span', { className: 'muted small', textContent: `faces ${compass[i]}, towards the router (automatic)` });
     };
     const useTick = (key) => {                     // this board's links place people, or not
       const cb = el('input', { type: 'checkbox', checked: !M.trackOff.has(key) });
       cb.onchange = () => { if (cb.checked) M.trackOff.delete(key); else M.trackOff.add(key); dirty = true; floorsEl = null; renderList(); scheduleSave(); };
       return el('label', { className: 'check small' }, cb, 'used for the map');
     };
-    det.append(row('Hub', M.hubFloor, null, (f) => { M.hubFloor = f || 1; }), aim(HUB, () => { M.hubFacing = null; }), useTick('hub'));
+    det.append(row('Hub', M.hubFloor, null, (f) => { M.hubFloor = f || 1; }), aim(HUB), useTick('hub'));
     for (const b of others) {
       const n = M.nodes.get(b.key);
-      if (n) det.append(row(b.label, n.floor || M.hubFloor, null, (f) => { n.floor = f; }), aim(n, () => { n.facing = undefined; }), useTick(b.key));
+      if (n) det.append(row(b.label, n.floor || M.hubFloor, null, (f) => { n.floor = f; }), aim(n), useTick(b.key));
     }
     const seen = new Set();
     for (const { n, r } of links()) {
@@ -2683,7 +2728,8 @@ window.AckMap = (() => {
         seenE.add(k); ends.push([k, nm]);
       }
     const sig = JSON.stringify([(M.zones || []).map((z) => [z.id, z.name, z.notify, z.night, z.light, z.near, z.watch, z.net]), ends, netName]);
-    if (zonesEl && sig === zonesSig) return zonesEl;
+    const act = document.activeElement;             // its picker in use: a rebuild would close it
+    if (zonesEl && (sig === zonesSig || (act && act.tagName === 'SELECT' && zonesEl.contains(act)))) return zonesEl;
     zonesSig = sig;
     const det = el('details', { className: 'map-floors', open: zonesOpen });
     det.ontoggle = () => { zonesOpen = det.open; };
@@ -2712,6 +2758,7 @@ window.AckMap = (() => {
     nearSel.onchange = () => {
       const k = nearSel.value;
       if (!k) return;
+      if (zonesFull()) { nearSel.value = ''; return; }
       const nm = (ends.find((e) => e[0] === k) || [k, k])[1];
       M.zones.push({ id: Math.random().toString(36).slice(2, 10), name: `Near ${nm}`, near: k, notify: false, night: false, light: false });
       zonesOpen = true; dirty = true; zonesEl = null; renderList(); scheduleSave();
@@ -2741,6 +2788,7 @@ window.AckMap = (() => {
   function pos(e) { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; }
   const wasPut = (n) => (n.placed ? 'exact' : !n.hint ? 'auto' : inZoneOnly(n) ? 'zone' : zoneOf(n.hint) ? 'rough' : 'auto');   // before this drag (a circle outside every zone: only where it was dropped)
   function down(e) {
+    if (!loaded || !M.view) return;                // the saved layout isn't here yet
     if (readOnly) { homeDown(e); return; }         // Home: the view moves, nothing on the map does
     try { cv.setPointerCapture(e.pointerId); } catch (err) { /* a synthetic or ended pointer: fine without */ }
     const [x, y] = pos(e);
@@ -2772,13 +2820,12 @@ window.AckMap = (() => {
       autoFit = false; viewByUser = true;
       return;
     }
-    const fh = tool ? null : facingHit(x, y);       // a board's arrow: aim it
-    if (fh) { drag = { facing: fh }; autoFit = false; return; }
     const n = tool ? null : hit(x, y);              // while scaling or aligning, taps mark points
     if (!n && !tool && Math.hypot(X(0) - x, Y(0) - y) <= 18) {
       // the board: everything is measured from it, so moving it shifts the rest the other way
       drag = { board: true, x0: x, y0: y, vx: M.view.x, vy: M.view.y,
-        nodes: [...M.nodes.values()].map((m) => [m, m.x, m.y]), plans: M.plans.map((p) => [p, p.x, p.y]) };
+        nodes: [...M.nodes.values()].flatMap((m) => [m, m.hint, m.fit].filter(Boolean).map((q) => [q, q.x, q.y])),
+        zones: M.zones.filter((z) => !z.near).map((z) => [z, z.x, z.y]), plans: M.plans.map((p) => [p, p.x, p.y]) };
       return;
     }
     const zh = !n && !tool ? zoneHit(x, y) : null;  // a zone: its corner resizes it, inside moves it
@@ -2841,11 +2888,6 @@ window.AckMap = (() => {
       if (drag.corner) { z.w = Math.max(0.5, drag.zw + wx - drag.wx); z.h = Math.max(0.5, drag.zhh + wy - drag.wy); }
       else { z.x = drag.zx + wx - drag.wx; z.y = drag.zy + wy - drag.wy; }
       dirty = true;
-    } else if (drag.facing) {
-      const m = drag.facing, deg = Math.round(Math.atan2(y - Y(m.y), x - X(m.x)) * 180 / Math.PI / 5) * 5;
-      const f = deg * Math.PI / 180;                 // 5-degree steps
-      if (m === HUB) M.hubFacing = f; else m.facing = f;
-      heatKey = ''; locAt = 0; dirty = true;
     } else if (drag.key) {
       const n = M.nodes.get(drag.key), [wx, wy] = toWorld(x, y);
       n.x = wx; n.y = wy; drag.moved = true;
@@ -2857,7 +2899,8 @@ window.AckMap = (() => {
       renderList();
     } else if (drag.board) {
       const dx = (x - drag.x0) / M.view.s, dy = (y - drag.y0) / M.view.s;
-      for (const [m, mx, my] of drag.nodes) { m.x = mx - dx; m.y = my - dy; }
+      for (const [m, mx, my] of [...drag.nodes, ...drag.zones]) { m.x = mx - dx; m.y = my - dy; }
+      for (const n of M.nodes.values()) if (n.fit) n.fitHere = true;   // sent, or the Pi would put it back
       for (const [p, px, py] of drag.plans) { p.x = px - dx; p.y = py - dy; }
       M.view.x = drag.vx - dx; M.view.y = drag.vy - dy;   // the rest stays put on screen
       dirty = true;
@@ -2881,8 +2924,8 @@ window.AckMap = (() => {
       if (isThing(n)) tapCard(n); else hint('');
     }
     if (drag && drag.key && drag.moved && M.nodes.get(drag.key)) dropped(M.nodes.get(drag.key), drag.was);
-    if (drag && drag.zdraw) finishZone(drag);
-    if (!readOnly && drag && (drag.key || drag.pan || drag.layer || drag.board || drag.facing || drag.zone)) { scheduleSave(); if (drag.facing) renderList(); }
+    if (drag && drag.zdraw) { if (e.type === 'pointerup') finishZone(drag); else setZoneDraw(false); }
+    if (!readOnly && drag && (drag.key || drag.pan || drag.layer || drag.board || drag.zone)) scheduleSave();
     drag = ptrs.size === 1 && !readOnly ? { pan: true, x0: [...ptrs.values()][0].x, y0: [...ptrs.values()][0].y, vx: M.view.x, vy: M.view.y } : null;
   }
 
@@ -2904,12 +2947,17 @@ window.AckMap = (() => {
   const zoneSer = (z) => Object.assign({ id: z.id, name: String(z.name).slice(0, 32),
     notify: !!z.notify, night: !!z.night, light: !!z.light, watch: !!z.watch && !z.near },
   z.near ? { near: z.near } : { x: z.x, y: z.y, w: z.w, h: z.h, ...(z.net ? { net: String(z.net).slice(0, 32) } : {}) });
+  // the Map page's view; on Home, the one it left (Home's own view is never saved)
+  function myView() {
+    if (readOnly) return pageView && pageView.byUser ? { x: pageView.x, y: pageView.y, s: pageView.s, w: pageView.w, h: pageView.h } : null;
+    return M.view && viewByUser ? { x: M.view.x, y: M.view.y, s: M.view.s, w: Math.round(W), h: Math.round(H) } : null;
+  }
   const sections = () => ({
     zones: (M.zones || []).map(zoneSer),
     track_off: [...M.trackOff].sort(),
     plans: M.plans.map((p) => ({ id: p.id, name: String(p.name).slice(0, 64), x: p.x, y: p.y, w: p.w, rot: p.rot, opacity: p.opacity, hidden: !!p.hidden, ...(p.north ? { north: true } : {}), ...(p.scaled ? { scaled: true } : {}), ...(p.credit ? { credit: p.credit } : {}) })),
     unit: M.unit, env: M.env, hub: [M.hubFloor, M.floorH, typeof M.hubFacing === 'number' ? M.hubFacing : null],
-    view: M.view && viewByUser ? { x: M.view.x, y: M.view.y, s: M.view.s, w: Math.round(W), h: Math.round(H) } : null,
+    view: myView(),
   });
   const base = { nodes: new Map(), secs: {} };
   // what a saved layout says, in the same shapes as above (to compare)
@@ -2926,26 +2974,39 @@ window.AckMap = (() => {
       view: JSON.stringify(m.view || null),
     };
   }
+  const changed = (n) => JSON.stringify(nodeSer(n)) !== base.nodes.get(n.key);
+  // An automatic spot that moved by itself is not your edit: sent as one, it would replace a
+  // spot you just placed on another page
+  function drift(n) {
+    if (byHand(n) || n.fitHere) return false;
+    const was = base.nodes.has(n.key) ? JSON.parse(base.nodes.get(n.key)) : {};
+    return !was.placed && !was.hint && (was.floor || 0) === (n.floor || 0);
+  }
   function localEdits() {
     const edits = [];
-    for (const n of M.nodes.values()) if (JSON.stringify(nodeSer(n)) !== base.nodes.get(n.key)) edits.push('node:' + n.key);
+    for (const n of M.nodes.values()) if (changed(n) && !drift(n)) edits.push('node:' + n.key);
     const sc = sections();
     for (const [k, v] of Object.entries(sc)) if (JSON.stringify(v) !== base.secs[k]) edits.push(k);
     return edits;
   }
   let saving = null;                                  // the save under way: an undo waits for it
-  const save = () => (undoing || stale ? null : (saving = sendMap()));
+  const save = () => (undoing || stale || !loaded ? null : (saving = sendMap()));
   async function sendMap() {
     clearTimeout(saveRetry);
-    const sc = sections();
+    const sc = sections(), edits = localEdits();
+    if (!edits.length && ![...M.nodes.values()].some(changed)) { saveFails = 0; return; }   // nothing new
     const body = { unit: M.unit, env: M.env, nodes: [...M.nodes.values()].slice(0, 64).map(nodeSer),
-      hub_floor: M.hubFloor, floor_h: M.floorH, track_off: sc.track_off, zones: sc.zones, plans: sc.plans, edits: localEdits() };
+      hub_floor: M.hubFloor, floor_h: M.floorH, track_off: sc.track_off, zones: sc.zones, plans: sc.plans, edits };
     if (typeof M.hubFacing === 'number') body.hub_facing = M.hubFacing;
     if (sc.view) body.view = sc.view;
     try {
       const r = await fetch('api/map', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ackwave': '1' }, body: JSON.stringify(body) });
       if (!r.ok) throw new Error(`the Pi answered ${r.status}`);
       const j = await r.json().catch(() => null);
+      // what was just stored is the new baseline: then the Pi's answer (arrows, a zone's network) is
+      // taken, and only what you changed while it was on its way still counts as yours
+      for (const n of body.nodes) base.nodes.set(n.key, JSON.stringify(n));
+      for (const k of edits) if (k in sc) base.secs[k] = JSON.stringify(sc[k]);
       if (j && j.map) takeRemote(j.map);
       saveFails = 0;
     } catch (e) {                                      // said, and tried again (not only at the next change)
@@ -3004,16 +3065,18 @@ window.AckMap = (() => {
   function takeRemote(m) {
     if (drag) return;                                  // never under your finger
     const edits = new Set(localEdits());
+    M.hubFacing = typeof m.hub_facing === 'number' ? m.hub_facing : null;   // arrows: always the Pi's (aim_boards)
     for (const n of m.nodes || []) {
-      if (edits.has('node:' + n.key)) continue;
       const loc = M.nodes.get(n.key);
+      if (loc) loc.facing = typeof n.facing === 'number' ? n.facing : undefined;
+      if (edits.has('node:' + n.key)) continue;
       const hint = Array.isArray(n.hint) && n.hint.length === 3 ? { x: n.hint[0], y: n.hint[1], r: n.hint[2] } : null;
       if (!loc) { M.nodes.set(n.key, { key: n.key, name: n.name || n.key, x: n.x, y: n.y, placed: !!n.placed, floor: n.floor || 0,
         facing: typeof n.facing === 'number' ? n.facing : undefined, hint }); continue; }
+      loc.fitHere = false; loc.floor = n.floor || 0;
       loc.fit = Array.isArray(n.fit) ? { x: n.fit[0], y: n.fit[1] } : null;   // the Pi's fitted spot
       if (n.placed || hint || loc.placed || loc.hint) {   // a placement: as the Pi has it
-        Object.assign(loc, { x: n.x, y: n.y, placed: !!n.placed, floor: n.floor || 0, hint,
-          facing: typeof n.facing === 'number' ? n.facing : undefined });
+        Object.assign(loc, { x: n.x, y: n.y, placed: !!n.placed, hint });
       }
     }
     if (!edits.has('zones')) M.zones = Array.isArray(m.zones) ? m.zones.map((z) => ({ ...z })) : [];
@@ -3021,7 +3084,6 @@ window.AckMap = (() => {
     if (!edits.has('hub')) {
       if (m.hub_floor) M.hubFloor = m.hub_floor;
       if (m.floor_h) M.floorH = m.floor_h;
-      M.hubFacing = typeof m.hub_facing === 'number' ? m.hub_facing : null;
     }
     if (!edits.has('unit') && m.unit) M.unit = m.unit;
     if (!edits.has('env') && m.env) M.env = m.env;
@@ -3030,7 +3092,7 @@ window.AckMap = (() => {
     // page's own edit: it would be sent back and undo another page's change (a picture removed there)
     const sc = sections();
     for (const k of ['plans', 'view', 'unit', 'env']) if (!edits.has(k) && k in sc) base.secs[k] = JSON.stringify(sc[k]);
-    floorsEl = null; zonesEl = null; locAt = 0; heatKey = ''; dirty = true;
+    locAt = 0; heatKey = ''; dirty = true;          // the floors and zones panels redo themselves if what they show changed
   }
   async function pollMap() {
     if (!loaded || !visible || drag || undoing) return;
@@ -3294,8 +3356,9 @@ window.AckMap = (() => {
     if (walkFrom) { walkFrom = false; location.href = 'simple.html#setup'; }
   }
   async function walkMark(x, y) {
-    const near = track.people.filter((p) => p.est).sort((a, b) => Math.hypot(a.est.x - x, a.est.y - y) - Math.hypot(b.est.x - x, b.est.y - y))[0];
-    const m = { x, y, ex: near ? near.est.x : null, ey: near ? near.est.y : null };
+    const at = (p) => p.spot || p.est, far = (p) => Math.hypot(at(p).x - x, at(p).y - y);   // the tracker's own spot: that is what a tap measures
+    const near = track.people.filter((p) => p.est).sort((a, b) => far(a) - far(b))[0];
+    const m = { x, y, ex: near ? at(near).x : null, ey: near ? at(near).y : null };
     m.err = near ? Math.hypot(m.ex - x, m.ey - y) : null;
     walk.marks.push(m);
     let pi = '';
@@ -3544,17 +3607,30 @@ window.AckMap = (() => {
         el('button', { type: 'button', className: 'ghost', textContent: 'Remove', onclick: () => removePicture(p) }));
     }));
   }
+  // No layout from the Pi: nothing is drawn or saved until there is one (guesses sent
+  // back in its place would replace your zones, pictures and placements)
+  let loading = false;
   async function load() {
-    let saved = {};
+    if (loading || loaded) return;
+    loading = true;
+    let saved;
     try {
       const r = await fetch('api/map', { headers: { 'X-Ackwave': '1' } });
-      saved = r.ok ? await r.json() : {};
-      apply(saved);
-      baselineFrom(saved);
-    } catch (e) { /* start fresh */ }
+      if (!r.ok) throw new Error(r.status);
+      saved = await r.json();
+      if (!saved || typeof saved !== 'object') throw new Error('no layout');
+    } catch (e) {
+      $('#map-msg').textContent = 'Could not load your saved map: trying again…';
+      setTimeout(() => { loading = false; if (visible) load(); }, 4000);
+      return;
+    }
+    loading = false;
+    M.nodes.clear();                                 // only what the Pi has: no guesses from before it
+    apply(saved);
+    baselineFrom(saved);
     if (!saved.view) { M.view = null; autoFit = true; viewByUser = false; }   // fit to the real layout, not first guesses
     else if (readOnly && !homeTouched) {        // Home: its own fit; the saved view is the Map page's
-      pageView = { ...M.view }; M.view = null; autoFit = true; homeFit = false;
+      pageView = { ...saved.view, byUser: true }; savedWH = null; M.view = null; autoFit = true; homeFit = false;
     }
     loaded = true;
     renderHot();                                   // the lengths in the layout's unit
@@ -3575,12 +3651,12 @@ window.AckMap = (() => {
     for (const [k, v] of Object.entries(ENVS)) $('#map-env').append(el('option', { value: k, textContent: v.label }));
     $('#map-env').onchange = (e) => { M.env = e.target.value; dirty = true; renderList(); scheduleSave(); };
     for (const b of $('#map-unit').children) b.onclick = () => { M.unit = b.dataset.u; syncControls(); renderHot(); dirty = true; renderList(); scheduleSave(); };
-    $('#map-fit').onclick = () => { fit(); viewByUser = true; scheduleSave(); };
+    $('#map-fit').onclick = () => { if (!loaded) return; fit(); viewByUser = true; scheduleSave(); };
     $('#map-walk').onclick = walkToggle;
     $('#walk-done').onclick = walkDone;
     const trustBtn = $('#map-trust');
     if (trustBtn) {
-      const syncTrust = () => { trustBtn.classList.toggle('on', trustedOnly); trustBtn.textContent = trustedOnly ? 'Trusted only' : 'Showing all'; };
+      const syncTrust = () => { trustBtn.classList.toggle('on', trustedOnly); trustBtn.setAttribute('aria-pressed', String(trustedOnly)); };
       trustBtn.onclick = () => {
         trustedOnly = !trustedOnly; syncTrust(); heatKey = ''; dirty = true;
         if (window.AckPref) window.AckPref.set('trusted', trustedOnly ? '1' : '0');
@@ -3634,7 +3710,8 @@ window.AckMap = (() => {
     };
     renderLayers();
     $('#map-reset').onclick = () => {
-      if (!confirm('Put every dot back where its signal suggests (and forget where you placed them)?')) return;
+      if (!confirm('Put every board, router and device back where its signal suggests, and forget where you placed them? Zones and pictures stay. Undo takes it back.')) return;
+      if (!loaded) return;
       M.nodes.clear(); M.view = null; dirty = true; renderList(); scheduleSave();
     };
     cv.addEventListener('pointerdown', down);
@@ -3686,11 +3763,15 @@ window.AckMap = (() => {
       const hp = document.getElementById('hot-panel');   // the hot spots' range and list: right under the map
       if (hp) (box || stageMark).after(hp);
       if (ro && !readOnly) {                     // Home: its own view, fitted to its box every visit
-        pageView = M.view && { ...M.view };
+        pageView = M.view && { ...M.view, w: Math.round(W), h: Math.round(H), byUser: viewByUser };
         homeFit = true; homeTouched = false;
       }
       if (!ro && readOnly) {                     // back: the page's view
-        if (pageView) { M.view = pageView; pageView = null; }
+        if (pageView) {                          // as it was, at the size it was: resize() fits it to the box
+          M.view = { x: pageView.x, y: pageView.y, s: pageView.s };
+          viewByUser = pageView.byUser; autoFit = !viewByUser;
+          W = pageView.w || 0; H = pageView.h || 0; pageView = null;
+        } else { M.view = null; autoFit = true; viewByUser = false; }
       }
       readOnly = !!ro;
       if (readOnly) { setTool(null); if (zoneDraw) setZoneDraw(false); }   // Home: no half-done placing over it
@@ -3718,11 +3799,12 @@ window.AckMap = (() => {
     // slow payload (once a second) and the header (the board's verdict)
     update(slow, header, quick) {                // quick: a fast event (10/s) only moves the picture, the list waits for slow
       if (slow && slow.tracked && slow.tracked.model_err) modelErr = slow.tracked.model_err;
-      if (slow && slow.tracked && Array.isArray(slow.tracked.people)) piPeople = slow.tracked.people;
+      if (slow && slow.tracked && Array.isArray(slow.tracked.people)) { piPeople = slow.tracked.people.filter((p) => !p.line).map(asArea); piLines = slow.tracked.people.filter((p) => p.line); dirty = true; }
       if (slow && slow.tracked && Array.isArray(slow.tracked.still)) stillSpots = slow.tracked.still;
       if (slow && slow.wires) wireView = slow.wires;
       if (slow && slow.tracked) { yourSide = !!slow.tracked.your_side; unclear = !!slow.tracked.unclear; zoneIn = slow.tracked.zones || {}; breathing = slow.tracked.breathing || {}; learned = slow.tracked.learned || {}; }
       if (slow && slow.map_boards) for (const b of slow.map_boards) if (b.state === 'motion') lastMv.set(b.key, Date.now());
+      if (slow && !quick) liveAt = performance.now();
       if (slow) { takeNet(slow); radio = slow.radio || []; others = slow.map_boards || []; routersInfo = slow.routers || []; hearings = slow.hearings || {}; located = slow.located || {}; locCheck = slow.loc_check || null; devUse = slow.devices_in_use || {}; demoPeople = slow.demo_people || []; if (slow.channel) channel = slow.channel; }
       if (header) {
         boardMotion = hubMoving(header);
@@ -3773,7 +3855,7 @@ window.AckMap = (() => {
     _nodeRef: (k) => M.nodes.get(k),             // tests: one node itself
     zoomBy(k) { if (M.view) { zoomAt(W / 2, H / 2, k); homeTouched = true; } },   // Home's + / − buttons
     walkStart,
-    refit() { homeTouched = false; viewByUser = false; fit(); },                   // Home's fit button
+    refit() { if (!loaded) return; homeTouched = false; fit(); },                   // Home's fit button
     placeCheckText,
     placeCheckMean: () => (locCheck && locCheck.rows && locCheck.rows.length ? fmtLen(locCheck.mean_err) : ''),
     setDetails: (on) => { homeDetails = !!on; heatKey = ''; dirty = true; },

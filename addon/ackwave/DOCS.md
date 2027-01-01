@@ -66,8 +66,8 @@ Home Assistant starts it again, which also picks up a re-created USB device.
   activity model) are folded underneath.
 - **Diagnostics**: the live charts, links, stats, raw data and the classic
   view, as tabs.
-- **Map**: place the hub and the boards (square, floor, the way each faces:
-  drag the small arrow). Routers are optional: leave them on *automatic*, or
+- **Map**: place the hub and the boards (square, floor;
+  their arrows point to the watched zone's router by themselves). Routers are optional: leave them on *automatic*, or
   give a rough spot (a circle) or an exact one. *Satellite picture* fetches a
   picture of your property once, from your browser (Esri World Imagery),
   given the hub's latitude and longitude; nothing else is sent. *Accuracy*

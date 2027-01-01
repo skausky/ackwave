@@ -493,6 +493,7 @@ class Dashboard:
         self.refused = deque(maxlen=50)          # (wall, board line, last command sent before it)
         self.calibs = deque(maxlen=100)          # dict(t, phase, why, floor) at each phase change
         self.lock = threading.Lock()
+        self._map_lock = threading.RLock()       # the map's read-change-write (taken after self.lock, never before)
         self.version = 0                         # bumps on every line fed
         self.settings_path = settings
         self.cfg = dict(SETTINGS, tz='', clock='auto', sound=None, sens=None, alerts=[], router_names={}, board_names={}, act_place=0, act_log_off={}, hub=None, paired=[],
@@ -1845,7 +1846,7 @@ class Dashboard:
                 continue
             _mv, _lv, f, o, L, half = best
             (kx, ky), (ox, oy) = pos[k], pos[o]
-            p.est = dict(e, x=kx + (ox - kx) * f, y=ky + (oy - ky) * f, r=max(e.get('r') or 0, half), by='line')
+            p.est = dict(e, x=kx + (ox - kx) * f, y=ky + (oy - ky) * f, r=max(e.get('r') or 0, half), by='line', line=[k, o])
 
     def _track_links(self):
         """The live links as the Map draws them, with their ends from the saved
@@ -1960,7 +1961,9 @@ class Dashboard:
         self._line_fix(self.tracker.people, self.wv, m)
         pos = {n['key']: (n['x'], n['y']) for n in m.get('nodes', []) if n['key'].startswith('sat:')}
         pos['hub'] = (0.0, 0.0)
-        self.selfcheck.step(links, [(p.est['x'], p.est['y']) for p in self.tracker.people if p.est], pos, now)
+        for p in self.tracker.people:
+            p.settle(pos, now)
+        self.selfcheck.step(links, [(p.est['x'], p.est['y']) for p in self.tracker.people if p.est and not p.est.get('line')], pos, now)
         lv = {l['key']: l['level'] for l in links if l['level'] is not None}
         self._track_log(now, lv)
         if len(lv) >= 3 and max(lv.values()) >= 0.8 and (not self.snaps or now - self.snaps[-1]['t'] >= 3):
@@ -1974,12 +1977,16 @@ class Dashboard:
         self.hot.add(now, [(far['x'], far['y'], far['r'], True)] if far else [(*solo[0], math.hypot(SOLO_R, self.tracker.model_err), False)] if solo else
                      [(p.est['x'], p.est['y'], p.est.get('r') or 0, p.est.get('by') == 'line') for p in ppl], self.tracker.model_err, near)
         zones = m.get('zones', [])
+        at = dict({n['key']: (n['x'], n['y']) for n in m.get('nodes', [])}, hub=(0.0, 0.0))
+
+        def within(z, e):                                # only which line is known: in it when the whole line is
+            return all(k in at and in_zone(z, *at[k]) for k in e['line']) if e.get('line') else in_zone(z, e['x'], e['y'])
         for z in zones:
             if 'near' in z:
                 inside = [1] if near == z['near'] else []
             else:
                 inside = [p for p in self.tracker.people if p.est and (p.est.get('r') or 0) <= visits_mod.RMAX
-                          and in_zone(z, p.est['x'], p.est['y'])]   # a wide guess (a haze) is no one *in* it
+                          and within(z, p.est)]   # a wide guess (a haze) is no one *in* it
             was = self.zone_in.get(z['id'], 0)
             self.zone_in[z['id']] = len(inside)
             if inside and not was:
@@ -2951,7 +2958,7 @@ class Dashboard:
         if getattr(self, '_contacts_at', -1) != tr.at:
             self._contacts_at = tr.at
             self._contacts_v = [dict(p.view(), cloud=cloud(p, tr.grid, tr.model_err),
-                                     age=r2(max(0.0, (tr.at or 0) - p.seen))) for p in tr.people if p.est]
+                                     age=r2(max(0.0, (tr.at or 0) - p.seen))) for p in tr.people if p.est]   # (line: which line, not where)
             far = self._far_spot()
             got = self._solo_spot([p for p in tr.people if p.est])
             if far:                                      # in the watched zone: that, not a dot on your side
@@ -3175,7 +3182,7 @@ class Dashboard:
                 t_fit = time.time()
                 moved, note = self._autofit_run(layout, snaps, skip, heard)
                 print(f"router fit: {note} ({len(moved)} to move, {time.time() - t_fit:.0f} s in its own process)", flush=True)
-                with self.lock:
+                with self.lock, self._map_lock:
                     self.autofit_state = dict(at=time.time(), note=note, moved={})
                     if moved:
                         cur = self.map_load()
@@ -4327,7 +4334,7 @@ class Dashboard:
         if not t or now - t['at'] < self.TOF_EVERY_S or t['at'] > t['until'] + 180:
             return
         t['at'] = now
-        got, raw = t['tot'].got(), tof.parse(t['raw'])[1]
+        got, raw = tof.sharpen(t['tot'].got(), t['tot'].spread()), tof.parse(t['raw'])[1]
         me = (self.s.me or '').lower()
         if got:
             lines, t['found'] = tof.report(got, raw, self._layout(), hub=me)
@@ -4989,7 +4996,7 @@ class Dashboard:
                     x, y = _num(c.get('x'), -10000, 10000), _num(c.get('y'), -10000, 10000)
                 except ValueError:
                     return False, 'bad spot'
-                ppl = [p for p in self.tracker.people if p.est]
+                ppl = [p for p in self.tracker.people if p.est and not p.est.get('line')]   # (a line's middle is no one's spot)
                 near = min(ppl, key=lambda p: math.hypot(p.est['x'] - x, p.est['y'] - y)) if ppl else None
                 err = math.hypot(near.est['x'] - x, near.est['y'] - y) if near else None
                 links, _m = self._track_links()
@@ -5005,7 +5012,7 @@ class Dashboard:
                         pass
                 self._walk_err()
                 msg = (f"Marked · the Pi's tracking was {err:.1f} m off [pi {err:.2f}]" if err is not None
-                       else 'Marked · the Pi tracks nobody right now')
+                       else 'Marked · the Pi has no position for anyone right now')
             elif what == 'out':                          # the hub's own light output pin
                 got = out_line(c)
                 if not got:
@@ -5326,13 +5333,15 @@ class Dashboard:
             try:
                 os.makedirs(os.path.dirname(self.settings_path), exist_ok=True)
                 # The light URLs hold secret tokens: owner-only from the start
-                fd = os.open(self.settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                tmp = self.settings_path + '.tmp'    # whole or not at all: a full disk or a power cut keeps the old one
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 os.fchmod(fd, 0o600)                 # an older file may have been readable
                 with os.fdopen(fd, 'w') as f:
                     json.dump(dict(self.cfg, light=self.light.config(), notify=self.notify.config(),
                                    **keys), f)
-            except OSError:
-                pass
+                os.replace(tmp, self.settings_path)
+            except OSError as e:
+                print(f'settings not saved: {e}', file=sys.stderr)
 
     def _save_prefs(self):
         if self.prefs:
@@ -5531,7 +5540,7 @@ class Dashboard:
         try:
             with open(p) as f:
                 got = json.load(f)
-            return clean_map(got)
+            return aim_boards(clean_map(got))
         except (OSError, ValueError, TypeError):
             return {}
 
@@ -5574,6 +5583,11 @@ class Dashboard:
         return out
 
     def map_save(self, m, who='', internal=False):
+        """One at a time: two pages saving at once each read the old map, and one change was lost."""
+        with self._map_lock:
+            return self._map_save(m, who, internal)
+
+    def _map_save(self, m, who, internal):
         """Validate and store a layout; (ok, message). Written atomically. With
         'edits' (what this page changed), merged into what is stored (_map_merge)."""
         edits = m.pop('edits', None) if isinstance(m, dict) else None
@@ -5662,14 +5676,15 @@ class Dashboard:
         watched = next((z for z in zones if z.get('watch')), None)
         if mine is not None and mine is watched or mine is None and (watched is None or watched.get('net')):
             return
-        m = self.map_load()
-        pick = (mine or watched)['id']               # a watched zone from before this had no network: it is this one's
-        for z in m.get('zones', []):
-            if z['id'] == pick:
-                z['watch'], z['net'] = True, net
-            else:
-                z.pop('watch', None)
-        ok, _msg = self._map_write(m)
+        with self._map_lock:
+            m = self.map_load()
+            pick = (mine or watched)['id']           # a watched zone from before this had no network: it is this one's
+            for z in m.get('zones', []):
+                if z['id'] == pick:
+                    z['watch'], z['net'] = True, net
+                else:
+                    z.pop('watch', None)
+            ok, _msg = self._map_write(m)
         if ok and mine is not None:
             print(f"map: now watching {mine['name']!r}, the house of the network listened to", flush=True)
 
@@ -5700,10 +5715,10 @@ class Dashboard:
     @staticmethod
     def _undo_sig(m):
         """What you decide in a layout; the Pi's own guesses, the view and the unit are not."""
-        nodes = sorted((n['key'], bool(n.get('placed')), n.get('hint'), n.get('floor'), n.get('facing'),
+        nodes = sorted((n['key'], bool(n.get('placed')), n.get('hint'), n.get('floor'),
                         (n['x'], n['y']) if n.get('placed') else None) for n in m.get('nodes', [])
-                       if n.get('placed') or n.get('hint') or 'facing' in n or n.get('floor'))
-        return json.dumps([nodes] + [m.get(k) for k in ('zones', 'track_off', 'plans', 'hub_floor', 'floor_h', 'hub_facing')],
+                       if n.get('placed') or n.get('hint') or n.get('floor'))   # (not the arrows: aim_boards sets them)
+        return json.dumps([nodes] + [m.get(k) for k in ('zones', 'track_off', 'plans', 'hub_floor', 'floor_h')],
                           sort_keys=True)
 
     def _undo_note(self, before, after, edits):
@@ -5721,6 +5736,10 @@ class Dashboard:
             print(f"map undo: {e}", file=sys.stderr)
 
     def map_command(self, what):
+        with self._map_lock:
+            return self._map_command(what)
+
+    def _map_command(self, what):
         """map_undo: the layout from before the last change. map_auto: every router and device
         back to automatic, in the watched house (boards stay where you put them)."""
         cur = self.map_load()
@@ -6316,6 +6335,25 @@ def _text(v, n=64):
     if not isinstance(v, str) or len(v) > n or any(ord(c) < 0x20 for c in v):
         raise ValueError('bad text in the map')
     return v
+
+
+def aim_boards(m):
+    """Every board's arrow towards the router: the one in the watched zone (placed by you first, else
+    the nearest to the hub). Set here, never dragged, so it follows when the router or a board moves.
+    Without such a router the arrows stay as they are. On the walk check's taps (2026-12-31) arrows
+    towards the router placed people 0.37 m closer than away from it, and as well as no arrows."""
+    z = next((z for z in m.get('zones', []) if z.get('watch') and 'w' in z), None)
+    at = lambda n: n['fit'] if n.get('fit') and not n.get('placed') else (n['x'], n['y'])
+    rs = [n for n in m.get('nodes', []) if n['key'].startswith('r:') and z and in_zone(z, *at(n))]
+    if not rs:
+        return m
+    rx, ry = at(min(rs, key=lambda n: (not n.get('placed'), math.hypot(*at(n)))))
+    aim = lambda x, y: round(math.atan2(ry - y, rx - x), 3)
+    m['hub_facing'] = aim(0.0, 0.0)
+    for n in m['nodes']:
+        if n['key'].startswith('sat:'):
+            n['facing'] = aim(n['x'], n['y'])
+    return m
 
 
 def clean_map(m):

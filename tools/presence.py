@@ -92,11 +92,17 @@ class StillSpots:
     def step(self, now, people, boards):
         """people: [dict(id, x, y, r)] moving now; boards: {key: (x, y, here)}. The spots now."""
         for p in people:
+            if p.get('line'):               # somewhere along a line: no spot to have stopped at
+                if p['id'] in self.live:    # still the same person: a dot again later takes no one else's spot
+                    self.live[p['id']] = dict(line=True, at=now)
+                continue
             if p['id'] not in self.live and self.spots:
                 self.spots.remove(min(self.spots, key=lambda s: math.hypot(s['x'] - p['x'], s['y'] - p['y'])))
             self.live[p['id']] = dict(x=p['x'], y=p['y'], r=p['r'], at=now)
         for i in [i for i, v in self.live.items() if now - v['at'] > self.GONE_S]:
             v = self.live.pop(i)
+            if v.get('line'):
+                continue
             near = [(math.hypot(b[0] - v['x'], b[1] - v['y']), k) for k, b in boards.items()]
             if near:
                 self.spots = (self.spots + [dict(x=v['x'], y=v['y'], r=v['r'], since=v['at'], board=min(near)[1])])[-self.MAX:]

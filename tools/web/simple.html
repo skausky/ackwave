@@ -26,8 +26,8 @@
 
 <main>
   <section id="v-now" class="view">
-    <div id="hero" class="hero" aria-live="polite">
-      <div class="grow"><h1 id="hero-word">Connecting…</h1><p id="hero-sub"></p></div>
+    <div id="hero" class="hero">
+      <div class="grow"><h1 id="hero-word" aria-live="polite">Connecting…</h1><p id="hero-sub"></p></div>
       <dl id="facts" class="facts"></dl>
     </div>
     <p id="now-warn" class="warn-box" hidden></p>
@@ -37,7 +37,7 @@
         <div class="map-in"><canvas id="map" role="img" aria-label="Radar"></canvas>
           <div class="map-zoom" role="group" aria-label="Zoom"><button type="button" id="map-in" aria-label="Zoom in">+</button><button type="button" id="map-out" aria-label="Zoom out">&minus;</button><button type="button" id="map-fit" disabled>Fit</button></div></div>
         <div id="map-full" class="map-full" hidden></div>
-        <div class="heat-key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span><button type="button" class="btn text" id="map-house" hidden>House</button><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></div>
+        <div class="heat-key"><span class="key"><span id="key-lo">Unlikely</span><i></i><span id="key-hi">Likely</span></span><span class="key-links"><button type="button" class="btn text" id="map-house" hidden>House</button><button type="button" class="btn text" id="map-photo">House photo</button><a href="index.html#/map">Edit map</a></span></div>
         <ul id="radar-list" class="radar-list"></ul>
       </figure>
       <div>
@@ -129,8 +129,8 @@
   </section>
 </main>
 
-<dialog id="sheet" class="sheet"><div id="sheet-body"></div></dialog>
-<dialog id="ask" class="sheet ask"><form method="dialog"><h2 id="ask-title"></h2><p id="ask-text"></p><div class="btns end"><button value="no" class="btn ghost">Cancel</button><button value="yes" class="btn" id="ask-ok"></button></div></form></dialog>
+<dialog id="sheet" class="sheet" aria-labelledby="sheet-title"><div id="sheet-body"></div></dialog>
+<dialog id="ask" class="sheet ask" aria-labelledby="ask-title"><form method="dialog"><h2 id="ask-title"></h2><p id="ask-text"></p><div class="btns end"><button value="no" class="btn ghost">Cancel</button><button value="yes" class="btn" id="ask-ok"></button></div></form></dialog>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="simple.js"></script>
 <script src="simple-tune.js"></script>
