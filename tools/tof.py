@@ -200,6 +200,16 @@ def parse(lines, listener=None):
     return sharpen(got, tot.spread()), raw
 
 
+def read_run(path):
+    """(head, got, raw) of one run the dashboard kept in tof-runs/: head says when, on which
+    channels and where the boards stood ({mac: [x, y, z]})."""
+    with open(path, errors='replace') as f:
+        lines = f.readlines()
+    if not lines or not lines[0].startswith('# {'):
+        raise ValueError(f'{path}: no first line saying where the boards stood')
+    return (json.loads(lines[0][2:]), *parse(lines[1:]))
+
+
 def spots(layout, hub=None, macs=()):
     """{mac: (x, y, z)} of everything you placed. hub: its MAC (else the one board heard that isn't in the map)."""
     fh, hf = layout.get('floor_h') or 3.0, layout.get('hub_floor') or 1

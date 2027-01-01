@@ -4438,6 +4438,31 @@ class Dashboard:
                 f.writelines(ln + '\n' for ln in t['tot'].lines())
                 f.writelines(r + '\n' for r in t['raw'])
             os.replace(p + '.part', p)
+            self._tof_keep(t, now, me)
+
+    def _tof_keep(self, t, now, me):
+        """Each run in its own file, tof-runs/<when it started>.log, never written over by the next: the same
+        lines under one of what they need to be read later (tof.read_run): when, the channels, and where
+        everything you placed stood at the start and now. (lock held)"""
+        lay, ch = self._layout() or {}, self.s.channel[0] if self.s.channel else None
+        spots = {m: [round(v, 2) for v in p] for m, p in tof.spots(lay, me).items()}
+        t.setdefault('spots', spots)
+        chans = t.setdefault('channels', [])
+        if ch and (not chans or chans[-1][1] != ch):
+            chans.append([round(now), ch])
+        head = dict(since=round(t['since']), last=round(min(now, t['until'])), channels=chans, hub=me, spots=t['spots'],
+                    moved=spots != t['spots'], floor_h=lay.get('floor_h') or 3.0, hub_floor=lay.get('hub_floor') or 1)
+        where = os.path.join(os.path.dirname(self.settings_path), 'tof-runs')
+        try:
+            os.makedirs(where, exist_ok=True)
+            p = os.path.join(where, t.setdefault('file', time.strftime('%Y-%m-%d_%H%M%S', time.localtime(t['since'])) + '.log'))
+            with open(p + '.part', 'w') as f:
+                f.write('# ' + json.dumps(head) + '\n')
+                f.writelines(ln + '\n' for ln in t['tot'].lines())
+                f.writelines(r + '\n' for r in t['raw'])
+            os.replace(p + '.part', p)
+        except OSError as e:                     # a full card must not stop the measuring
+            print(f'this timing run could not be kept: {e}')
 
     def _tof_path(self):
         return os.path.join(os.path.dirname(self.settings_path), 'tof.json') if self.settings_path else None

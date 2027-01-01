@@ -308,6 +308,7 @@ def updates():
 def time_of_flight():
     """Settings, Measure distances: every board gets TOF,<min>; their totals are worked out and kept, names not MACs."""
     import tempfile
+    import tof
     from web import Dashboard
     S1, T = mac(0xc4, 0x9e, 0x7e, 1, 1, 1), mac(0x10, 0, 0, 0, 0, 9)
     sent, where = [], tempfile.mkdtemp()
@@ -335,6 +336,10 @@ def time_of_flight():
     assert v['lines'][0] == '1 listening, 1 poking, 1 poked, 6000 answers timed', v
     assert not any(FIRST in ln or S1 in ln for ln in v['lines'])
     assert open(os.path.join(where, 'tof.log')).read().startswith(f'TOFT,{S1},{FIRST},{T},6000,')
+    kept = os.listdir(os.path.join(where, 'tof-runs'))       # and each run in a file of its own
+    head, got, _raw = tof.read_run(os.path.join(where, 'tof-runs', kept[0]))
+    assert len(kept) == 1 and head['hub'] == FIRST and not head['moved'] and FIRST in head['spots'], head
+    assert {k[2] for k in got} == {T}, got
     tot = d.tof['tot']
     assert d.command(dict(cmd='tof', minutes=60))[0] and d.tof['tot'] is tot, 'longer: it goes on'
     assert d.command(dict(cmd='tof', minutes=0))[0] and d.tof['until'] <= time.time()
